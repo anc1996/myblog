@@ -1,0 +1,123 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}站点 AI 路由设置{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'content_ai/css/admin-content-ai.css' %}?v=20261128.1">
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'content_ai/js/admin-ai-channel.js' %}?v=20261128.1" defer></script>
+{% endblock %}
+
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="站点 AI 路由与总开关设置" subtitle="仅限超级管理员配置；关闭总开关时整站零外发" icon="cogs" %}
+
+<div class="nice-padding cai-shell" data-ai-routing-form="true">
+    {% include "content_ai/admin/_nav.html" %}
+
+    {% if sites|length > 1 %}
+    <div class="cai-toolbar">
+        <form method="get" class="cai-actions-row">
+            <label for="cai-site-selector"><strong>当前配置站点：</strong></label>
+            <select id="cai-site-selector" name="site_id" class="cai-select">
+                {% for s in sites %}
+                <option value="{{ s.id }}" {% if site and s.id == site.id %}selected{% endif %}>{{ s.site_name|default:s.hostname }}</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="button button-secondary">切换站点</button>
+        </form>
+        <a href="{% url 'content_ai_channel_list' %}" class="button button-secondary">管理上游渠道</a>
+    </div>
+    {% endif %}
+
+    <div class="cai-banner {% if settings_obj.ai_enabled %}cai-banner--ok{% else %}cai-banner--warn{% endif %}">
+        <span>
+            当前站点（{{ site.site_name|default:site.hostname }}）AI 总开关状态：
+            <strong>{% if settings_obj.ai_enabled %}已开启（允许受控外发纯文本摘要）{% else %}已关闭（一票否决，强制走本地确定性提取）{% endif %}</strong>
+        </span>
+    </div>
+
+    {{ channels_meta|json_script:"content-ai-channels-meta" }}
+
+    <div class="cai-card">
+        <div class="cai-card-head">
+            <h2 class="cai-card-title">默认模型路由配置</h2>
+            <span class="cai-note">选择渠道后下方模型下拉框将自动联动该渠道已启用的模型列表</span>
+        </div>
+
+        <form method="post" novalidate>
+            {% csrf_token %}
+            <input type="hidden" name="site_id" value="{{ site.id }}">
+
+            {% if form.non_field_errors %}
+            <div class="cai-banner cai-banner--danger" role="alert">
+                <ul class="cai-error-list">
+                    {% for err in form.non_field_errors %}<li>{{ err }}</li>{% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+
+            <div class="cai-field-check">
+                {{ form.ai_enabled }}
+                <div>
+                    <label for="{{ form.ai_enabled.id_for_label }}">{{ form.ai_enabled.label }}</label>
+                    <p class="cai-note">{{ form.ai_enabled.help_text }}</p>
+                </div>
+            </div>
+
+            <div class="cai-grid-2">
+                <div class="cai-card">
+                    <div class="cai-card-head">
+                        <h3 class="cai-card-title">纯文本能力默认渠道</h3>
+                    </div>
+                    <div class="cai-field">
+                        <label for="{{ form.text_channel.id_for_label }}">{{ form.text_channel.label }}</label>
+                        {{ form.text_channel }}
+                        {% if form.text_channel.errors %}<ul class="cai-error-list">{% for e in form.text_channel.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                    <div class="cai-field">
+                        <label for="{{ form.text_model.id_for_label }}">{{ form.text_model.label }}</label>
+                        <select class="cai-select" data-ai-cascade-select="text" aria-label="从渠道已启用模型中选择纯文本模型"></select>
+                        {{ form.text_model }}
+                        <p class="cai-note">可从上方联动下拉选择渠道模型，或直接在文本框输入自定义模型名。</p>
+                        {% if form.text_model.errors %}<ul class="cai-error-list">{% for e in form.text_model.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                </div>
+
+                <div class="cai-card">
+                    <div class="cai-card-head">
+                        <h3 class="cai-card-title">视觉识图能力默认渠道（第 3 期预留）</h3>
+                    </div>
+                    <div class="cai-field-check">
+                        {{ form.vision_enabled }}
+                        <div>
+                            <label for="{{ form.vision_enabled.id_for_label }}">{{ form.vision_enabled.label }}</label>
+                        </div>
+                    </div>
+                    <div class="cai-field">
+                        <label for="{{ form.vision_channel.id_for_label }}">{{ form.vision_channel.label }}</label>
+                        {{ form.vision_channel }}
+                        {% if form.vision_channel.errors %}<ul class="cai-error-list">{% for e in form.vision_channel.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                    <div class="cai-field">
+                        <label for="{{ form.vision_model.id_for_label }}">{{ form.vision_model.label }}</label>
+                        <select class="cai-select" data-ai-cascade-select="vision" aria-label="从渠道已启用模型中选择视觉识图模型"></select>
+                        {{ form.vision_model }}
+                        <p class="cai-note">可从上方联动下拉选择渠道模型，或直接在文本框输入自定义模型名。</p>
+                        {% if form.vision_model.errors %}<ul class="cai-error-list">{% for e in form.vision_model.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                </div>
+            </div>
+
+            <div class="cai-submit-bar">
+                <button type="submit" class="button button-primary">保存站点 AI 路由设置</button>
+                <a href="{% url 'content_ai_channel_list' %}" class="button button-secondary">返回渠道列表</a>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}

@@ -1,0 +1,135 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}AI 上游渠道管理{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'content_ai/css/admin-content-ai.css' %}?v=20261128.1">
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'content_ai/js/admin-ai-channel.js' %}?v=20261128.1" defer></script>
+{% endblock %}
+
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="AI 上游渠道池管理" subtitle="仅限超级管理员维护；API 密钥经 MultiFernet 加密保存" icon="globe" %}
+
+<div class="nice-padding cai-shell">
+    {% include "content_ai/admin/_nav.html" %}
+
+    {% if not encryption_ready %}
+    <div class="cai-banner cai-banner--danger" role="alert">
+        <strong>加密主密钥未就绪：</strong>
+        <span>{{ encryption_error }}</span>
+    </div>
+    {% endif %}
+
+    <div class="cai-toolbar">
+        <div class="cai-toolbar-meta">
+            <span class="cai-badge cai-badge--info">共 {{ rows|length }} 个渠道</span>
+            {% if site_settings and site_settings.ai_enabled %}
+                <span class="cai-badge cai-badge--ok">站点总开关：已开启</span>
+            {% else %}
+                <span class="cai-badge cai-badge--warn">站点总开关：已关闭（整站零外发）</span>
+            {% endif %}
+            {% if site_settings and site_settings.text_channel %}
+                <span class="cai-badge">默认文本渠道：{{ site_settings.text_channel.name }}{% if site_settings.text_model %} / {{ site_settings.text_model }}{% endif %}</span>
+            {% endif %}
+        </div>
+        <div class="cai-actions-row">
+            <a href="{% url 'content_ai_channel_create' %}" class="button button-primary">新建上游渠道</a>
+            <a href="{% url 'content_ai_settings' %}" class="button button-secondary">前往站点 AI 路由设置</a>
+        </div>
+    </div>
+
+    <div class="cai-card">
+        <div class="cai-card-head">
+            <h2 class="cai-card-title">已配置的上游 AI 渠道</h2>
+            <span class="cai-note">页面仅展示脱敏密钥尾号，绝不输出明文或加密密文；删除操作仅接受 POST + CSRF</span>
+        </div>
+
+        {% if rows %}
+        <div class="cai-table-wrap">
+            <table class="cai-table">
+                <thead>
+                    <tr>
+                        <th>渠道名称</th>
+                        <th>状态</th>
+                        <th>规范化接口地址</th>
+                        <th>密钥尾号</th>
+                        <th class="num">已启用模型</th>
+                        <th>最近测试</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                    <tr>
+                        <td>
+                            <strong>{{ row.channel.name }}</strong>
+                            <div class="cai-note">
+                                {{ row.channel.get_driver_display }} · {{ row.channel.protocol_mode }}
+                            </div>
+                        </td>
+                        <td>
+                            {% if row.channel.is_active %}
+                                <span class="cai-badge cai-badge--ok">启用</span>
+                            {% else %}
+                                <span class="cai-badge cai-badge--warn">停用</span>
+                            {% endif %}
+                            {% if not row.channel.allow_store_false %}
+                                <span class="cai-badge cai-badge--danger">禁止外发</span>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <code>{{ row.effective_base }}</code>
+                        </td>
+                        <td>
+                            {% if row.channel.has_api_key %}
+                                <code>{{ row.channel.api_key_hint|default:"已加密保存" }}</code>
+                            {% else %}
+                                <span class="cai-badge cai-badge--warn">未配置</span>
+                            {% endif %}
+                        </td>
+                        <td class="num">
+                            <strong>{{ row.models_count }}</strong>
+                            {% if row.models_preview %}
+                            <div class="cai-note">
+                                {% for m in row.models_preview %}<code>{{ m }}</code>{% if not forloop.last %}, {% endif %}{% endfor %}{% if row.models_count > 4 %} 等{% endif %}
+                            </div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            {% if row.channel.last_test_status == "ok" %}
+                                <span class="cai-badge cai-badge--ok">连通正常</span>
+                            {% elif row.channel.last_test_status == "error" %}
+                                <span class="cai-badge cai-badge--danger">测试异常</span>
+                            {% else %}
+                                <span class="cai-badge">未测试</span>
+                            {% endif %}
+                            {% if row.channel.last_test_message %}
+                                <div class="cai-note">{{ row.channel.last_test_message }}</div>
+                            {% endif %}
+                        </td>
+                        <td>
+                            <div class="cai-actions-row">
+                                <a href="{% url 'content_ai_channel_edit' row.channel.pk %}" class="button button-small button-secondary">编辑 / 测试</a>
+                                <form method="post" action="{% url 'content_ai_channel_delete' row.channel.pk %}" class="cai-inline-form" data-ai-confirm="确认永久删除渠道“{{ row.channel.name }}”？已引用此渠道的站点设置将自动置空。">
+                                    {% csrf_token %}
+                                    <button type="submit" class="button button-small no">删除</button>
+                                </form>
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="cai-note">尚未配置任何上游 AI 渠道。请点击右上角「新建上游渠道」添加，或在关闭站点 AI 总开关时使用本地确定性规则。</p>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

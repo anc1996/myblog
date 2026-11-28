@@ -1,0 +1,660 @@
+/* ============================================================================
+   全站 AI 创作助手后台工作台 & 编辑页抽屉统一样式 (admin-content-ai.css)
+   严格使用 Wagtail 8.1 原生 CSS 语义变量，自动适配浅/深色主题；
+   禁止裸色值，禁止通配 transition，遵守 prefers-reduced-motion。
+   ============================================================================ */
+
+.cai-shell {
+    color: var(--w-color-text-label);
+    padding-bottom: 48px;
+}
+
+.cai-nav-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 16px;
+    padding: 8px 12px;
+    background-color: var(--w-color-surface-header);
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+}
+
+.cai-nav-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 14px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    color: var(--w-color-text-label);
+    background-color: transparent;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-nav-tab:hover {
+    background-color: var(--w-color-surface-page);
+    border-color: var(--w-color-border-furniture);
+    color: var(--w-color-text-label);
+}
+
+.cai-nav-tab.is-active {
+    background-color: var(--w-color-secondary-50);
+    border-color: var(--w-color-secondary);
+    color: var(--w-color-secondary-600);
+}
+
+.cai-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding: 12px 16px;
+    background-color: var(--w-color-surface-header);
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+}
+
+.cai-toolbar-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.cai-card {
+    background-color: var(--w-color-surface-page);
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+    padding: 18px 20px;
+    margin-bottom: 18px;
+}
+
+.cai-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 12px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--w-color-border-furniture);
+}
+
+.cai-card-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--w-color-text-label);
+}
+
+.cai-note {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--w-color-text-context);
+}
+
+.cai-note--block {
+    margin-top: 6px;
+}
+
+.cai-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
+    border-radius: 6px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-info-panel);
+    color: var(--w-color-text-label);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.cai-banner--warn {
+    background-color: color-mix(in srgb, var(--w-color-warning-100) 14%, var(--w-color-surface-page));
+    border-color: var(--w-color-warning-100);
+    color: var(--w-color-text-label);
+}
+
+.cai-banner--danger {
+    background-color: color-mix(in srgb, var(--w-color-critical-200) 16%, var(--w-color-surface-page));
+    border-color: var(--w-color-critical-100);
+}
+
+.cai-banner--ok {
+    background-color: color-mix(in srgb, var(--w-color-positive-100) 18%, var(--w-color-surface-page));
+    border-color: var(--w-color-positive-100);
+}
+
+.cai-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.4;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-header);
+    color: var(--w-color-text-label);
+    white-space: nowrap;
+}
+
+.cai-badge--ok {
+    background-color: color-mix(in srgb, var(--w-color-positive-100) 20%, var(--w-color-surface-page));
+    border-color: var(--w-color-positive-100);
+}
+
+.cai-badge--warn {
+    background-color: color-mix(in srgb, var(--w-color-warning-100) 16%, var(--w-color-surface-page));
+    border-color: var(--w-color-warning-100);
+    color: var(--w-color-text-label);
+}
+
+.cai-badge--danger {
+    background-color: color-mix(in srgb, var(--w-color-critical-200) 18%, var(--w-color-surface-page));
+    border-color: var(--w-color-critical-200);
+}
+
+.cai-badge--info {
+    background-color: color-mix(in srgb, var(--w-color-info-100) 20%, var(--w-color-surface-page));
+    border-color: var(--w-color-info-100);
+}
+
+.cai-table-wrap {
+    overflow-x: auto;
+}
+
+.cai-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.cai-table th,
+.cai-table td {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--w-color-border-furniture);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.cai-table th {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--w-color-text-context);
+    background-color: var(--w-color-surface-header);
+}
+
+.cai-table .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.cai-actions-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.cai-inline-form {
+    display: inline;
+}
+
+/* 表单网格与控件 */
+.cai-grid-2 {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 16px;
+}
+
+.cai-layout-split {
+    display: grid;
+    grid-template-columns: minmax(340px, 1.25fr) minmax(300px, 1fr);
+    gap: 18px;
+    align-items: start;
+}
+
+@media (max-width: 1024px) {
+    .cai-layout-split {
+        grid-template-columns: 1fr;
+    }
+}
+
+.cai-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+}
+
+.cai-field label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--w-color-text-label);
+}
+
+.cai-field-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.cai-field-check label {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--w-color-text-label);
+    cursor: pointer;
+}
+
+.cai-input,
+.cai-select,
+.cai-textarea {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 38px;
+    padding: 7px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--w-color-border-field-default);
+    background-color: var(--w-color-surface-field);
+    color: var(--w-color-text-label);
+    font-size: 13px;
+    transition: border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-input:hover,
+.cai-select:hover,
+.cai-textarea:hover {
+    border-color: var(--w-color-border-field-hover);
+}
+
+.cai-input:focus,
+.cai-select:focus,
+.cai-textarea:focus {
+    outline: 2px solid var(--w-color-focus);
+    outline-offset: 1px;
+}
+
+.cai-error-list {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 12px;
+    color: var(--w-color-text-error);
+}
+
+.cai-key-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 5px;
+    background-color: var(--w-color-surface-header);
+    border: 1px solid var(--w-color-border-furniture);
+    font-size: 12px;
+    color: var(--w-color-text-context);
+}
+
+/* 模型标签片 (Chips) 与上游模型发现区 */
+.cai-chips-box {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-height: 40px;
+    padding: 8px;
+    border-radius: 5px;
+    border: 1px solid var(--w-color-border-field-default);
+    background-color: var(--w-color-surface-field);
+}
+
+.cai-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-secondary-50);
+    color: var(--w-color-text-label);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.cai-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background-color: transparent;
+    color: var(--w-color-text-context);
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+}
+
+.cai-chip-remove:hover {
+    background-color: color-mix(in srgb, var(--w-color-critical-200) 18%, var(--w-color-surface-page));
+    color: var(--w-color-text-error);
+}
+
+.cai-input-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-top: 8px;
+}
+
+.cai-input-row .cai-input,
+.cai-input-row .cai-select {
+    flex: 1 1 200px;
+}
+
+.cai-discovered-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 6px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 8px;
+    margin-top: 10px;
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 5px;
+    background-color: var(--w-color-surface-header);
+}
+
+.cai-discovered-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-page);
+    color: var(--w-color-text-label);
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-discovered-item:hover {
+    border-color: var(--w-color-secondary);
+}
+
+.cai-discovered-item.is-selected {
+    background-color: var(--w-color-secondary-50);
+    border-color: var(--w-color-secondary);
+    font-weight: 600;
+}
+
+.cai-discovered-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cai-probe-result {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 5px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-header);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.cai-probe-result.is-ok {
+    background-color: color-mix(in srgb, var(--w-color-positive-100) 18%, var(--w-color-surface-page));
+    border-color: var(--w-color-positive-100);
+}
+
+.cai-probe-result.is-error {
+    background-color: color-mix(in srgb, var(--w-color-critical-200) 16%, var(--w-color-surface-page));
+    border-color: var(--w-color-critical-200);
+}
+
+.cai-submit-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid var(--w-color-border-furniture);
+}
+
+/* ============================================================================
+   页面编辑页 AI 创作助手触发按钮 & 侧边抽屉
+   ============================================================================ */
+
+.cai-trigger-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: 5px;
+    border: 1px solid var(--w-color-border-button-outline-default);
+    background-color: var(--w-color-surface-page);
+    color: var(--w-color-text-button-outline-default);
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-trigger-btn:hover {
+    background-color: var(--w-color-surface-button-outline-hover);
+    border-color: var(--w-color-border-button-outline-hover);
+}
+
+.cai-trigger-btn--floating {
+    position: fixed;
+    right: 20px;
+    bottom: 76px;
+    z-index: 450;
+    height: 38px;
+    box-shadow: 0 4px 14px var(--w-color-black-25);
+}
+
+.cai-icon {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+}
+
+.cai-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 950;
+    display: none;
+    justify-content: flex-end;
+    background-color: var(--w-color-black-35);
+}
+
+.cai-drawer-backdrop.is-open {
+    display: flex;
+}
+
+.cai-drawer-panel {
+    width: min(540px, 96vw);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background-color: var(--w-color-surface-page);
+    color: var(--w-color-text-label);
+    border-left: 1px solid var(--w-color-border-furniture);
+    box-shadow: -8px 0 28px var(--w-color-black-25);
+    overflow: hidden;
+}
+
+.cai-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 18px;
+    background-color: var(--w-color-surface-header);
+    border-bottom: 1px solid var(--w-color-border-furniture);
+}
+
+.cai-drawer-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.cai-drawer-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--w-color-text-label);
+}
+
+.cai-drawer-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.cai-drawer-footer {
+    padding: 12px 18px;
+    border-top: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-header);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cai-drawer-footer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.cai-drawer-section {
+    padding: 12px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-header);
+}
+
+.cai-field-card {
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-page);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cai-field-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.cai-field-check-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--w-color-text-label);
+    cursor: pointer;
+}
+
+.cai-preview-text {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 4px;
+    background-color: var(--w-color-surface-header);
+    border: 1px solid var(--w-color-border-furniture);
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--w-color-text-label);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.cai-tag-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+}
+
+.cai-tag-group-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--w-color-text-context);
+}
+
+.cai-tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cai-tag-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--w-color-border-furniture);
+    background-color: var(--w-color-surface-header);
+    font-size: 12px;
+    color: var(--w-color-text-label);
+    cursor: pointer;
+}
+
+.cai-tag-option--new {
+    background-color: color-mix(in srgb, var(--w-color-warning-100) 16%, var(--w-color-surface-page));
+    border-color: var(--w-color-warning-100);
+}
+
+.cai-results-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cai-nav-tab,
+    .cai-input,
+    .cai-select,
+    .cai-textarea,
+    .cai-discovered-item,
+    .cai-trigger-btn {
+        transition: none;
+    }
+}

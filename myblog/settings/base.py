@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     "content_blocks.apps.ContentBlocksConfig",
     "external_content.apps.ExternalContentConfig",
     "discovery.apps.DiscoveryConfig",
+    "content_ai.apps.ContentAiConfig",
     "people.apps.PeopleConfig",
     "taxonomy.apps.TaxonomyConfig",
     "blog.apps.BlogConfig",
@@ -304,6 +305,11 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024  # 显式放宽到 20 MiB，避�
 
 # 站点对外名称
 WAGTAIL_SITE_NAME = "myblog"
+
+# 显式关闭 Wagtail 8.1 后台 500ms 自动保存草稿：
+# 本项目正文外置于 MongoDB，草稿保存为全量 Revision + 完整正文快照（非增量）；
+# 关闭自动保存避免产生大量冗余草稿与存储膨胀，同时保留浏览器关页未保存提醒（w-unsaved）。
+WAGTAIL_AUTOSAVE_INTERVAL = 0
 
 # 全站作者专栏与按作者搜索统一发布开关（切换与回退保护）
 AUTHOR_DISCOVERY_ENABLED = os.environ.get("MYBLOG_AUTHOR_DISCOVERY_ENABLED", "1").strip().lower() not in {

@@ -1,0 +1,226 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}{% if is_create %}新建 AI 上游渠道{% else %}编辑渠道：{{ channel.name }}{% endif %}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'content_ai/css/admin-content-ai.css' %}?v=20261128.1">
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'content_ai/js/admin-ai-channel.js' %}?v=20261128.1" defer></script>
+{% endblock %}
+
+{% block content %}
+{% if is_create %}
+    {% include "wagtailadmin/shared/header.html" with title="新建 AI 上游渠道" subtitle="配置 OpenAI 兼容网关、API 密钥与可用模型池" icon="globe" %}
+{% else %}
+    {% include "wagtailadmin/shared/header.html" with title=channel.name subtitle="编辑 AI 上游渠道配置、拉取模型并执行单模型连通性探针" icon="globe" %}
+{% endif %}
+
+<div class="nice-padding cai-shell" data-ai-channel-editor="true">
+    {% include "content_ai/admin/_nav.html" %}
+
+    {% if not encryption_ready %}
+    <div class="cai-banner cai-banner--danger" role="alert">
+        <strong>加密主密钥未就绪：</strong>
+        <span>{{ encryption_error }}</span>
+    </div>
+    {% endif %}
+
+    <div class="cai-layout-split">
+        <div class="cai-card">
+            <div class="cai-card-head">
+                <h2 class="cai-card-title">基础配置与密钥</h2>
+                <a href="{% url 'content_ai_channel_list' %}" class="button button-small button-secondary">返回渠道列表</a>
+            </div>
+
+            <form method="post" novalidate>
+                {% csrf_token %}
+
+                {% if form.non_field_errors %}
+                <div class="cai-banner cai-banner--danger" role="alert">
+                    <ul class="cai-error-list">
+                        {% for err in form.non_field_errors %}<li>{{ err }}</li>{% endfor %}
+                    </ul>
+                </div>
+                {% endif %}
+
+                <div class="cai-grid-2">
+                    <div class="cai-field">
+                        <label for="{{ form.name.id_for_label }}">{{ form.name.label }}</label>
+                        {{ form.name }}
+                        {% if form.name.errors %}<ul class="cai-error-list">{% for e in form.name.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+
+                    <div class="cai-field">
+                        <label for="{{ form.provider_type.id_for_label }}">{{ form.provider_type.label }}</label>
+                        {{ form.provider_type }}
+                        {% if form.provider_type.errors %}<ul class="cai-error-list">{% for e in form.provider_type.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+
+                    <div class="cai-field">
+                        <label for="{{ form.driver.id_for_label }}">{{ form.driver.label }}</label>
+                        {{ form.driver }}
+                        {% if form.driver.errors %}<ul class="cai-error-list">{% for e in form.driver.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+
+                    <div class="cai-field">
+                        <label for="{{ form.protocol_mode.id_for_label }}">{{ form.protocol_mode.label }}</label>
+                        {{ form.protocol_mode }}
+                        {% if form.protocol_mode.errors %}<ul class="cai-error-list">{% for e in form.protocol_mode.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                </div>
+
+                <div class="cai-grid-2">
+                    <div class="cai-field">
+                        <label for="{{ form.base_url.id_for_label }}">{{ form.base_url.label }}</label>
+                        {{ form.base_url }}
+                        <p class="cai-note">{{ form.base_url.help_text }}{% if effective_base %}（当前规范化接口根地址：<code>{{ effective_base }}</code>）{% endif %}</p>
+                        {% if form.base_url.errors %}<ul class="cai-error-list">{% for e in form.base_url.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+
+                    <div class="cai-field">
+                        <label for="{{ form.api_path_prefix.id_for_label }}">{{ form.api_path_prefix.label }}</label>
+                        {{ form.api_path_prefix }}
+                        <p class="cai-note">{{ form.api_path_prefix.help_text }}</p>
+                        {% if form.api_path_prefix.errors %}<ul class="cai-error-list">{% for e in form.api_path_prefix.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                </div>
+
+                <div class="cai-field">
+                    <label for="{{ form.api_key_input.id_for_label }}">{{ form.api_key_input.label }}</label>
+                    {{ form.api_key_input }}
+                    <div class="cai-key-status">
+                        {% if channel and channel.has_api_key %}
+                            <span class="cai-badge cai-badge--ok">已加密保存</span>
+                            <span>当前密钥：已加密保存（尾号 <code>{{ channel.api_key_hint|default:"••••" }}</code>）</span>
+                        {% else %}
+                            <span class="cai-badge cai-badge--warn">未配置</span>
+                            <span>尚未配置密钥</span>
+                        {% endif %}
+                    </div>
+                    <p class="cai-note">{{ form.api_key_input.help_text }}</p>
+                    {% if form.api_key_input.errors %}<ul class="cai-error-list">{% for e in form.api_key_input.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                </div>
+
+                <div class="cai-field">
+                    <label>已启用模型列表（Chips）</label>
+                    {{ form.models_json }}
+                    <div class="cai-chips-box" data-ai-chips-list="true" aria-live="polite"></div>
+                    <div class="cai-input-row">
+                        <input type="text" class="cai-input" data-ai-model-add-input="true" placeholder="手动输入模型名，例如 gpt-4o-mini / deepseek-chat">
+                        <button type="button" class="button button-secondary" data-ai-model-add-btn="true">添加模型</button>
+                        <button type="button" class="button button-secondary" data-ai-model-clear-btn="true">清空</button>
+                    </div>
+                    <p class="cai-note">可手动输入任意模型名，或在右侧「从上游获取模型」后一键勾选加入。保存渠道后生效。</p>
+                    {% if form.models_json.errors %}<ul class="cai-error-list">{% for e in form.models_json.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                </div>
+
+                <div class="cai-grid-2">
+                    <div class="cai-field">
+                        <label for="{{ form.timeout_seconds.id_for_label }}">{{ form.timeout_seconds.label }}</label>
+                        {{ form.timeout_seconds }}
+                        {% if form.timeout_seconds.errors %}<ul class="cai-error-list">{% for e in form.timeout_seconds.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+
+                    <div class="cai-field">
+                        <label for="{{ form.max_input_chars.id_for_label }}">{{ form.max_input_chars.label }}</label>
+                        {{ form.max_input_chars }}
+                        {% if form.max_input_chars.errors %}<ul class="cai-error-list">{% for e in form.max_input_chars.errors %}<li>{{ e }}</li>{% endfor %}</ul>{% endif %}
+                    </div>
+                </div>
+
+                <div class="cai-field-check">
+                    {{ form.allow_store_false }}
+                    <div>
+                        <label for="{{ form.allow_store_false.id_for_label }}">{{ form.allow_store_false.label }}</label>
+                        <p class="cai-note">{{ form.allow_store_false.help_text }}</p>
+                    </div>
+                </div>
+
+                <div class="cai-field-check">
+                    {{ form.is_active }}
+                    <div>
+                        <label for="{{ form.is_active.id_for_label }}">{{ form.is_active.label }}</label>
+                        <p class="cai-note">停用后所有绑定此渠道的模板与站点路由将拒绝漂移到其他渠道，改为安全回退本地规则。</p>
+                    </div>
+                </div>
+
+                <div class="cai-submit-bar">
+                    <button type="submit" class="button button-primary">保存渠道配置</button>
+                    <a href="{% url 'content_ai_channel_list' %}" class="button button-secondary">取消</a>
+                </div>
+            </form>
+        </div>
+
+        <div>
+            {% if channel and channel.pk %}
+            <div class="cai-card" data-ai-discovery-box="true" data-fetch-url="{% url 'content_ai_channel_fetch_models' channel.pk %}">
+                <div class="cai-card-head">
+                    <h2 class="cai-card-title">从上游获取模型</h2>
+                    <button type="button" class="button button-small button-primary" data-ai-fetch-models-btn="true">从上游获取模型</button>
+                </div>
+                <p class="cai-note">向已保存渠道的 <code>/models</code> 端点发起受控请求，禁止 HTTP 重定向并限制响应上限为 2 MiB。</p>
+                <div class="cai-input-row">
+                    <input type="search" class="cai-input" data-ai-discovered-filter="true" placeholder="按关键词筛选上游模型（如 gpt / deepseek / qwen）">
+                </div>
+                <div class="cai-note cai-note--block" data-ai-fetch-status="true">
+                    {% if channel.models_synced_at %}
+                        最近同步：{{ channel.models_synced_at|date:"Y-m-d H:i:s" }}（共 {{ discovered_models|length }} 个缓存模型）
+                    {% else %}
+                        点击「从上游获取模型」后可点击模型一键加入左侧启用列表。
+                    {% endif %}
+                </div>
+                {{ discovered_models|json_script:"content-ai-discovered-models" }}
+                <div class="cai-discovered-list" data-ai-discovered-list="true"></div>
+            </div>
+
+            <div class="cai-card" data-ai-probe-box="true" data-test-url="{% url 'content_ai_channel_test' channel.pk %}">
+                <div class="cai-card-head">
+                    <h2 class="cai-card-title">单模型连通性探针</h2>
+                    {% if channel.last_test_status == "ok" %}
+                        <span class="cai-badge cai-badge--ok">上次正常</span>
+                    {% elif channel.last_test_status == "error" %}
+                        <span class="cai-badge cai-badge--danger">上次异常</span>
+                    {% else %}
+                        <span class="cai-badge">未测试</span>
+                    {% endif %}
+                </div>
+                <p class="cai-note">按当前渠道协议模式发起最小真实推理请求（<code>max_output_tokens=16, store=False</code>）以实测可用性与耗时。</p>
+                <div class="cai-field cai-note--block">
+                    <label for="cai-probe-model-select">选择待测模型</label>
+                    <select id="cai-probe-model-select" class="cai-select" data-ai-probe-select="true">
+                        {% for m in probe_models %}
+                        <option value="{{ m }}">{{ m }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="cai-input-row">
+                    <input type="text" class="cai-input" data-ai-probe-custom="true" placeholder="或直接输入任意模型名覆盖测试">
+                    <button type="button" class="button button-primary" data-ai-probe-btn="true">测试选中模型</button>
+                </div>
+                <div class="cai-probe-result {% if channel.last_test_status == 'ok' %}is-ok{% elif channel.last_test_status == 'error' %}is-error{% endif %}" data-ai-probe-result="true" aria-live="polite">
+                    {% if channel.last_test_message %}
+                        {{ channel.last_test_message }}{% if channel.last_tested_at %}（{{ channel.last_tested_at|date:"Y-m-d H:i:s" }}）{% endif %}
+                    {% else %}
+                        尚未执行过单模型连通性测试。
+                    {% endif %}
+                </div>
+            </div>
+            {% else %}
+            <div class="cai-card">
+                <div class="cai-card-head">
+                    <h2 class="cai-card-title">上游模型拉取与连通性测试</h2>
+                </div>
+                <div class="cai-banner">
+                    <span>保存渠道后即可一键从上游拉取模型与连通性测试。为防止 SSRF 风险，仅允许对已入库保存的受控渠道发起探测请求。</span>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endblock %}

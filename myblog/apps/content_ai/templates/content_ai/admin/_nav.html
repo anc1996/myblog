@@ -1,0 +1,14 @@
+{% if cai_nav %}
+<nav class="cai-nav-tabs" aria-label="AI 创作助手工作台导航">
+    {% if cai_nav.can_channels %}
+    <a href="{% url 'content_ai_channel_list' %}" class="cai-nav-tab {% if active_tab == 'channels' %}is-active{% endif %}">AI 渠道管理</a>
+    {% endif %}
+    {% if cai_nav.can_settings %}
+    <a href="{% url 'content_ai_settings' %}" class="cai-nav-tab {% if active_tab == 'settings' %}is-active{% endif %}">站点 AI 路由设置</a>
+    {% endif %}
+    {% if cai_nav.can_prompts %}
+    <a href="{% url 'wagtailsnippets_content_ai_aiprompttemplate:list' %}" class="cai-nav-tab">提示词模板</a>
+    <a href="{% url 'wagtailsnippets_content_ai_aipromptbinding:list' %}" class="cai-nav-tab">模板自动绑定</a>
+    {% endif %}
+</nav>
+{% endif %}

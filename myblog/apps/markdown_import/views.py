@@ -9,11 +9,14 @@
 
 from dataclasses import asdict
 import json
+import os
 import uuid
 from typing import Any
 
+from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
+from django.db import DatabaseError
 from django.http import JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.views.decorators.cache import never_cache
@@ -22,9 +25,9 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from taggit.models import Tag
 from wagtail.models import Site
 
-from .ai.httpx_provider import HttpxProvider
-from .ai.openai_provider import OpenAISDKProvider
-from .ai.service import generate_metadata_with_fallback
+from content_ai.engine.httpx_provider import HttpxProvider
+from content_ai.engine.openai_provider import OpenAISDKProvider
+from content_ai.engine.service import generate_metadata_with_fallback
 from .auth import (
     authenticate_import_request,
     exchange_pair_code,
@@ -128,11 +131,7 @@ def catalog_view(request):
                 all_adapters=all_adapters,
             )
 
-    ai_enabled = bool(
-        getattr(settings, "AI_METADATA_API_KEY", "")
-        and getattr(settings, "AI_METADATA_BASE_URL", "")
-        and getattr(settings, "AI_METADATA_MODEL", "")
-    )
+    ai_enabled = _is_markdown_import_ai_enabled(site)
 
     return JsonResponse(
         {
@@ -307,64 +306,182 @@ def job_commit_view(request, job_id: uuid.UUID):
 @require_GET
 def ai_templates_view(request):
     try:
-        _enforce_auth_and_csrf(request, require_csrf_for_session=False)
+        _, site, _ = _enforce_auth_and_csrf(request, require_csrf_for_session=False)
     except PermissionDenied as exc:
         return _error_response("permission_denied", str(exc), status=403)
 
-    ai_enabled = bool(
-        getattr(settings, "AI_METADATA_API_KEY", "")
-        and getattr(settings, "AI_METADATA_BASE_URL", "")
-        and getattr(settings, "AI_METADATA_MODEL", "")
-    )
+    runtime_info = _resolve_import_ai_runtime(site)
+    templates_out = _list_import_ai_templates()
     return JsonResponse(
         {
-            "provider_enabled": ai_enabled,
-            "templates": [
-                {
-                    "id": "tech_guide",
-                    "version": 1,
-                    "label": "技术文章核心讲解与导读（推荐）",
-                    "supported_fields": ["title", "summary", "tags"],
-                },
-                {
-                    "id": "beginner_friendly",
-                    "version": 1,
-                    "label": "通俗易懂新手导读风",
-                    "supported_fields": ["title", "summary", "tags"],
-                },
-            ],
+            "provider_enabled": runtime_info["enabled"],
+            "templates": templates_out,
             "limits": {
-                "max_digest_chars": 16_000,
+                "max_digest_chars": runtime_info["max_input_chars"],
                 "max_markdown_bytes": MAX_MARKDOWN_BYTES,
             },
         }
     )
 
 
-def _build_configured_llm_client():
-    api_key = getattr(settings, "AI_METADATA_API_KEY", "")
-    base_url = getattr(settings, "AI_METADATA_BASE_URL", "")
-    model = getattr(settings, "AI_METADATA_MODEL", "")
+def _resolve_env_only_ai_runtime() -> dict[str, Any]:
+    """在 content_ai 尚未启用或无数据库渠道时的环境变量兼容回退读取。"""
+    def _pick(*names: str, default: str = "") -> str:
+        for n in names:
+            val = getattr(settings, n, None)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+            ev = os.environ.get(n, "")
+            if ev.strip():
+                return ev.strip()
+        return default
+
+    api_key = _pick("CONTENT_AI_API_KEY", "MARKDOWN_IMPORT_AI_API_KEY", "AI_METADATA_API_KEY")
+    base_url = _pick("CONTENT_AI_BASE_URL", "MARKDOWN_IMPORT_AI_BASE_URL", "AI_METADATA_BASE_URL")
+    model = _pick("CONTENT_AI_MODEL", "MARKDOWN_IMPORT_AI_MODEL", "AI_METADATA_MODEL")
     if not (api_key and base_url and model):
-        return None
-    driver = str(getattr(settings, "AI_METADATA_DRIVER", "openai")).lower()
-    mode = str(getattr(settings, "AI_METADATA_MODE", "responses")).lower()
+        return {
+            "enabled": False,
+            "source": "unconfigured",
+            "client": None,
+            "max_input_chars": 16_000,
+            "timeout_seconds": 15,
+            "channel_name": "",
+            "model": "",
+            "reason": "",
+        }
+    driver = _pick("CONTENT_AI_DRIVER", "MARKDOWN_IMPORT_AI_DRIVER", "AI_METADATA_DRIVER", default="openai_sdk").lower()
+    mode = _pick("CONTENT_AI_PROTOCOL_MODE", "MARKDOWN_IMPORT_AI_MODE", "AI_METADATA_MODE", default="responses").lower()
     allow_store_false = bool(getattr(settings, "AI_METADATA_ALLOW_STORE_FALSE", True))
-    if driver == "httpx":
-        return HttpxProvider(
+    client = (
+        HttpxProvider(
             api_key=api_key,
             base_url=base_url,
             model=model,
             mode=mode,
             allow_store_false=allow_store_false,
         )
-    return OpenAISDKProvider(
-        api_key=api_key,
-        base_url=base_url,
-        model=model,
-        mode=mode,
-        allow_store_false=allow_store_false,
+        if driver == "httpx"
+        else OpenAISDKProvider(
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            mode=mode,
+            allow_store_false=allow_store_false,
+        )
     )
+    return {
+        "enabled": True,
+        "source": "env_fallback",
+        "client": client,
+        "max_input_chars": 16_000,
+        "timeout_seconds": 15,
+        "channel_name": "环境变量兼容通道",
+        "model": model,
+        "reason": "",
+    }
+
+
+def _resolve_import_ai_runtime(site, *, template=None, build_client: bool = False) -> dict[str, Any]:
+    """
+    优先共享 content_ai 数据库渠道与站点总开关配置，平滑兼容旧环境变量。
+    安全边界：当 content_ai 已安装且站点总开关关闭（disabled）或读取配置异常（config_error / DatabaseError）时，
+    严格 Fail-Closed 禁止外发，绝不回退读取环境变量。
+    """
+    if apps.is_installed("content_ai"):
+        try:
+            from content_ai.services import build_llm_client_from_config, resolve_runtime_ai_config
+
+            cfg = resolve_runtime_ai_config(
+                site,
+                ability_key="metadata",
+                template=template,
+                allow_env_when_no_site_settings=True,
+            )
+            if cfg.source in {"disabled", "config_error"}:
+                return {
+                    "enabled": False,
+                    "source": cfg.source,
+                    "client": None,
+                    "max_input_chars": int(cfg.max_input_chars or 16_000),
+                    "timeout_seconds": int(cfg.timeout_seconds or 15),
+                    "channel_name": "",
+                    "model": "",
+                    "reason": cfg.reason,
+                }
+            return {
+                "enabled": cfg.enabled,
+                "source": cfg.source,
+                "client": build_llm_client_from_config(cfg) if (build_client and cfg.enabled) else None,
+                "max_input_chars": int(cfg.max_input_chars or 16_000),
+                "timeout_seconds": int(cfg.timeout_seconds or 15),
+                "channel_name": cfg.channel_name,
+                "model": cfg.model,
+                "reason": cfg.reason,
+            }
+        except DatabaseError:
+            return {
+                "enabled": False,
+                "source": "config_error",
+                "client": None,
+                "max_input_chars": 16_000,
+                "timeout_seconds": 15,
+                "channel_name": "",
+                "model": "",
+                "reason": "读取站点 AI 配置失败，已禁止外部请求并切换本地兜底。",
+            }
+    env_info = _resolve_env_only_ai_runtime()
+    if not build_client:
+        env_info["client"] = None
+    return env_info
+
+
+def _is_markdown_import_ai_enabled(site) -> bool:
+    return bool(_resolve_import_ai_runtime(site, build_client=False)["enabled"])
+
+
+def _list_import_ai_templates() -> list[dict[str, Any]]:
+    if apps.is_installed("content_ai"):
+        try:
+            from content_ai.models import AIPromptTemplate
+
+            rows = list(
+                AIPromptTemplate.objects.filter(ability_key="metadata", is_active=True)
+                .order_by("name")
+                .values("template_key", "version", "name", "description")
+            )
+            if rows:
+                return [
+                    {
+                        "id": row["template_key"],
+                        "version": int(row["version"]),
+                        "label": row["name"],
+                        "description": row["description"],
+                        "supported_fields": ["title", "summary", "tags"],
+                    }
+                    for row in rows
+                ]
+        except DatabaseError:
+            pass
+    return [
+        {
+            "id": "tech_guide",
+            "version": 1,
+            "label": "技术文章核心讲解与导读（推荐）",
+            "supported_fields": ["title", "summary", "tags"],
+        },
+        {
+            "id": "beginner_friendly",
+            "version": 1,
+            "label": "通俗易懂新手导读风",
+            "supported_fields": ["title", "summary", "tags"],
+        },
+    ]
+
+
+def _build_configured_llm_client(site=None, *, template=None):
+    """兼容辅助函数：按全站共享 AI 配置构建底层大模型驱动。"""
+    return _resolve_import_ai_runtime(site, template=template, build_client=True)["client"]
 
 
 @csrf_exempt
@@ -373,19 +490,40 @@ def _build_configured_llm_client():
 def ai_suggest_view(request):
     """
     为无头/无简介/缺标签的超长文提供 AI（或自动降级本地）元数据建议。
-    模型 API Key 与 Base URL 仅从服务端配置读取，绝不接收客户端传入的 base_url。
+    安全约束：
+    - 强制校验有效的目标父栏目 parent_id 及创建权限，防止绕过父栏目校验直接消耗付费 AI 额度；
+    - 复用 content_ai 数据库加密渠道配置、栏目提示词模板与轻量化限流；
+    - 当 vocabulary_tags 为空且 allow_new_tags=False 时严格返回空标签，绝不放行模型自由造词。
     """
     try:
         actor, site, _ = _enforce_auth_and_csrf(request)
+        if apps.is_installed("content_ai") and not (
+            getattr(actor, "is_superuser", False) or actor.has_perm("content_ai.use_ai_assistant")
+        ):
+            return _error_response(
+                "permission_denied",
+                "当前账号没有使用后台 AI 创作助手的权限（需授予 content_ai.use_ai_assistant）。",
+                status=403,
+            )
         data = _parse_json_body(request)
         type_key = str(data.get("type_key") or "blog_page").strip()
         adapter = get_import_adapter(type_key)
         if not adapter:
             return _error_response("unknown_type_key", f"未知页面类型: {type_key}", status=422)
-        parent_id = int(data.get("parent_id") or 0)
-        if parent_id > 0:
-            target_model = resolve_model_from_label(adapter.model_label)
-            validate_import_target_parent(actor, parent_id, target_model, site)
+
+        try:
+            parent_id = int(data.get("parent_id") or 0)
+        except (TypeError, ValueError):
+            return _error_response("invalid_parent_id", "目标父栏目 ID 必须为正整数。", status=422)
+        if parent_id <= 0:
+            return _error_response(
+                "parent_required",
+                "调用元数据建议前必须指定有效的目标父栏目（parent_id）。",
+                status=422,
+            )
+
+        target_model = resolve_model_from_label(adapter.model_label)
+        parent_page = validate_import_target_parent(actor, parent_id, target_model, site)
 
         raw_markdown = str(data.get("markdown") or "")
         if len(raw_markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
@@ -396,19 +534,76 @@ def ai_suggest_view(request):
         existing_tags = data.get("existing_tags") if isinstance(data.get("existing_tags"), list) else []
         allow_external = bool(data.get("allow_external_processing", False))
         allow_new_tags = bool(data.get("allow_new_tags", False))
+        explicit_template_key = str(data.get("template_key") or "").strip() or None
+        user_instruction = str(data.get("user_instruction") or "").strip()[:300]
         vocab_names = list(Tag.objects.order_by("name").values_list("name", flat=True)[:2000])
 
-        client = _build_configured_llm_client() if allow_external else None
-        sug = generate_metadata_with_fallback(
-            raw_markdown,
-            source_name=source_name,
-            existing_title=existing_title,
-            existing_tags=existing_tags,
-            allow_external_ai=allow_external,
-            llm_client=client,
-            vocabulary_tags=vocab_names,
-            allow_new_tags=allow_new_tags,
-        )
+        resolved_tpl = None
+        if apps.is_installed("content_ai"):
+            try:
+                from content_ai.services import resolve_prompt_template
+
+                tpl_res = resolve_prompt_template(
+                    site,
+                    ability_key="metadata",
+                    page_model=target_model,
+                    parent_page=parent_page,
+                    explicit_template_key=explicit_template_key,
+                )
+                resolved_tpl = tpl_res.template
+            except DatabaseError:
+                resolved_tpl = None
+
+        runtime_info = _resolve_import_ai_runtime(site, template=resolved_tpl, build_client=allow_external)
+        policy_blocked = runtime_info.get("source") in {"disabled", "config_error"}
+        client = runtime_info["client"] if (allow_external and not policy_blocked) else None
+        rate_decision = None
+        extra_warnings: list[str] = []
+        effective_allow_external = bool(allow_external and not policy_blocked and client is not None)
+        total_deadline_seconds = float(min(max(runtime_info["timeout_seconds"] + 5, 10), 45))
+
+        if effective_allow_external and apps.is_installed("content_ai"):
+            from content_ai.ratelimit import acquire_rate_limit
+
+            rate_decision = acquire_rate_limit(
+                site_id=int(getattr(site, "id", 0) or 0),
+                user_id=int(getattr(actor, "id", 0) or 0),
+                ability_key="metadata",
+                lock_ttl_seconds=int(total_deadline_seconds) + 5,
+            )
+            if not rate_decision.allowed:
+                effective_allow_external = False
+                client = None
+                extra_warnings.append(rate_decision.message)
+        elif allow_external and not runtime_info["enabled"] and runtime_info.get("reason"):
+            extra_warnings.append(runtime_info["reason"])
+
+        try:
+            sug = generate_metadata_with_fallback(
+                raw_markdown,
+                source_name=source_name,
+                existing_title=existing_title,
+                existing_tags=existing_tags,
+                allow_external_ai=effective_allow_external,
+                llm_client=client,
+                vocabulary_tags=vocab_names,
+                allow_new_tags=allow_new_tags,
+                total_deadline_seconds=total_deadline_seconds,
+                initial_budget_chars=int(runtime_info["max_input_chars"] or 16_000),
+                system_persona=(resolved_tpl.system_persona if resolved_tpl is not None else ""),
+                field_prompts=(resolved_tpl.field_prompts if resolved_tpl is not None else None),
+                user_instruction=user_instruction,
+                template_key=(resolved_tpl.template_key if resolved_tpl is not None else ""),
+                template_version=(int(resolved_tpl.version) if resolved_tpl is not None else 1),
+                channel_name=runtime_info.get("channel_name", ""),
+                model_name=runtime_info.get("model", ""),
+            )
+        finally:
+            if rate_decision is not None:
+                from content_ai.ratelimit import release_inflight_lock
+
+                release_inflight_lock(rate_decision)
+
         return JsonResponse(
             {
                 "suggestions": {
@@ -416,8 +611,12 @@ def ai_suggest_view(request):
                     "summary": sug.summary,
                     "tags": sug.tags,
                 },
+                "matched_tags": sug.matched_tags,
+                "suggested_new_tags": sug.suggested_new_tags,
+                "template_key": sug.template_key,
+                "template_version": sug.template_version,
                 "source": sug.source,
-                "warnings": sug.warnings,
+                "warnings": extra_warnings + list(sug.warnings),
                 "digest_stats": sug.digest_stats,
             }
         )

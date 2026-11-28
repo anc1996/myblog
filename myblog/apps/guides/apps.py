@@ -14,9 +14,12 @@ class GuidesConfig(AppConfig):
         from .listing import register_guide_listing_filters
         from markdown_import.registry import register_import_adapter
         from .import_adapter import GuidePageImportAdapter
+        from content_ai.registry import register_ai_page_adapter
+        from .ai_adapter import build_guide_ai_adapter
         from .models import GuideTopic
         register_type_adapter(GuidePageAdapter())
         register_type_adapter(GuideIndexPageAdapter())
         register_epoch_dimension_model(GuideTopic)
         register_guide_listing_filters()
         register_import_adapter(GuidePageImportAdapter())
+        register_ai_page_adapter(build_guide_ai_adapter(), replace=True)

@@ -1,11 +1,14 @@
 """
-10 万字超长文 AI 元数据引擎与可升级大模型薄封装层。
+markdown_import AI 薄转发兼容层。
+
+底层已升格为全站共享的 `content_ai.engine`，本包保留全部历史导出路径以确保
+桌面导入工具与既有单元测试 100% 兼容。
 """
 
-from .contracts import LLMClientProtocol, LLMRequest, LLMResult, MetadataSuggestion
-from .digest import DigestOutput, StratifiedDigestBuilder
-from .errors import LLMProviderError
-from .service import generate_metadata_with_fallback
+from content_ai.engine.contracts import LLMClientProtocol, LLMRequest, LLMResult, MetadataSuggestion
+from content_ai.engine.digest import DigestOutput, StratifiedDigestBuilder, redact_sensitive_tokens
+from content_ai.engine.errors import LLMProviderError
+from content_ai.engine.service import generate_metadata_with_fallback
 
 __all__ = [
     "DigestOutput",
@@ -16,4 +19,5 @@ __all__ = [
     "MetadataSuggestion",
     "StratifiedDigestBuilder",
     "generate_metadata_with_fallback",
+    "redact_sensitive_tokens",
 ]
