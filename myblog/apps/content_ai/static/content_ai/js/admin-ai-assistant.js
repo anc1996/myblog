@@ -882,16 +882,34 @@
                 var nextVal = suggestions[fname];
                 if (nextVal === undefined || nextVal === null) return;
                 var beforeVal = String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : "");
+                var shouldSyncNewSlug = false;
+                var slugEl = null;
+                if (fname === "title" && routeCtx.mode === "create") {
+                    slugEl = document.querySelector("#id_slug");
+                    if (slugEl && !String(slugEl.value || "").trim()) {
+                        shouldSyncNewSlug = true;
+                        // 先派发 focus 触发 Wagtail 8.1 原生 w-sync#check，允许后续由 title 自动推导新建页 slug
+                        targetEl.dispatchEvent(new Event("focus", { bubbles: true }));
+                    }
+                }
                 targetEl.value = String(nextVal);
                 targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+                if (shouldSyncNewSlug) {
+                    targetEl.dispatchEvent(new Event("keyup", { bubbles: true }));
+                }
                 targetEl.dispatchEvent(new Event("change", { bubbles: true }));
+                if (shouldSyncNewSlug) {
+                    targetEl.dispatchEvent(new Event("blur", { bubbles: true }));
+                }
                 snapshotItems.push({
                     kind: "input",
                     fieldName: fname,
                     label: spec.label || fname,
                     el: targetEl,
                     before: beforeVal,
-                    applied: String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : "")
+                    applied: String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : ""),
+                    syncedNewSlug: shouldSyncNewSlug,
+                    slugEl: slugEl
                 });
                 appliedCount += 1;
             });
@@ -939,9 +957,18 @@
                         skippedLabels.push(item.label || item.fieldName);
                         return;
                     }
+                    if (item.syncedNewSlug && item.slugEl) {
+                        item.el.dispatchEvent(new Event("focus", { bubbles: true }));
+                    }
                     item.el.value = item.before;
                     item.el.dispatchEvent(new Event("input", { bubbles: true }));
+                    if (item.syncedNewSlug && item.slugEl) {
+                        item.el.dispatchEvent(new Event("keyup", { bubbles: true }));
+                    }
                     item.el.dispatchEvent(new Event("change", { bubbles: true }));
+                    if (item.syncedNewSlug && item.slugEl) {
+                        item.el.dispatchEvent(new Event("blur", { bubbles: true }));
+                    }
                     restoredCount += 1;
                 }
             });
