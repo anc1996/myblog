@@ -82,7 +82,7 @@ Mongo 认证读写、Redis DB9/11 读写及 RustFS 私有上传、Range、读取
 dev 与 `MYBLOG_ENV_FILE=.env.test` 的 `manage.py check --database default --fail-level WARNING` 均为 0 issues。
 服务脚本测试曾覆盖本地凭据，已从切换前备份恢复并逐一核对运行容器；
 修复临时目录隔离和 `prepare` 防覆盖后，11 项离线测试及真实文件哈希不变检查通过，
-事件详情见[切换记录](../说明书/myblog_PostgreSQL切换记录_2026-11-04.md)。
+事件详情见[切换记录](../说明书/archive/myblog_PostgreSQL切换记录_2026-11-04.md)（现行原生生产部署与备份规范见[运维指南](../说明书/operations/01_原生部署与三库联合备份恢复指南.md)）。
 
 ## RustFS 版本与备份
 
@@ -119,12 +119,12 @@ dev 与 `MYBLOG_ENV_FILE=.env.test` 的 `manage.py check --database default --fa
 MongoDB 9.0.4、Redis、RustFS 保持；PostgreSQL 18.6 镜像与依赖准备进展见《PostgreSQL 切换记录》。
 最新 `pip check` 仍失败，仅报告一条冲突：`wagtailblog2==0.1.0` 要求 `wagtail==8.0.1`，实际安装为 8.1。
 PostgreSQL 原生完美支持条件唯一索引（Partial Index），完全消除了旧引擎下的 `models.W036` 警告。
-需求书和任务书的原业务与权限要求保留。本轮验证见[切换记录](../说明书/myblog_PostgreSQL切换记录_2026-11-04.md)，环境准备记录正文仅保留历史证据。
+需求书和任务书的原业务与权限要求保留。本轮验证见[切换记录](../说明书/archive/myblog_PostgreSQL切换记录_2026-11-04.md)，环境准备记录正文仅保留历史证据。
 
 ## PostgreSQL 备份与回退边界
 
 本地回退目录为 `/opt/myblog-services/postgres-switch-current`，其中含凭据，只留本地，不提交。
-镜像固定摘要及最新进展见[切换记录](../说明书/myblog_PostgreSQL切换记录_2026-11-04.md)。
+镜像固定摘要及最新进展见[切换记录](../说明书/archive/myblog_PostgreSQL切换记录_2026-11-04.md)。
 业务备份计划采用 `pg_dump` 自定义格式与 `pg_restore` 恢复到另一个隔离库；
 同时保存 Mongo 字段版本、RustFS 对象和 SQL 引用清单，协调备份时间，恢复后逐条对账。
 SQL 恢复不会回滚 Mongo/RustFS，额外对象保留待核对，不能立即物理删除。

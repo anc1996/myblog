@@ -1,0 +1,69 @@
+# 05 · AI 创作助手与 Markdown 导入实现
+
+> **适用范围**：`content_ai`（第 1–3 期全量已落地）与 `markdown_import` 共用底座。
+> **架构定位**：借鉴 WordPress 7.0 三层解耦思路（统一连接器 + 能力注册表 + 人工把关编辑器），不引入 `wagtail-ai` 等重型插件，全站零页面硬编码。
+
+---
+
+## 一、 三层解耦架构与共享底座
+
+```text
+第 3 层：交互入口层
+  ├─ 页面新建/编辑页右侧「AI 创作助手」5 Tab 抽屉（元数据 / 生成大纲 / 段落改写 / 发布体检 / 插图注释）
+  ├─ 媒体库独立编辑/上传页 & 全站「选择一个图片 → 上传」弹窗「AI 图片注释助手」卡片
+  ├─ 超管工作台：/admin/content-ai/channels/（渠道池）与 /admin/content-ai/settings/（站点路由）
+  └─ 桌面端/CLI Markdown 批量导入工具（/api/markdown-import/*，共用同一渠道与引擎）
+             │
+第 2 层：能力注册表与编排层（content_ai，零硬编码具体 Page 类）
+  ├─ AIAuthoringRegistry：BlogPage / GuidePage / ProjectPage 在各自 apps.py 自注册适配器
+  ├─ AIPromptTemplate（10 套预置模板，修改内容事务内原子自增 version）+ AIPromptBinding（三层自动继承）
+  ├─ services.py（元数据）/ writing.py（大纲/改写/体检）/ vision.py（双场景视觉注释）
+  └─ text_extractor.py（多积木纯文本提取）+ ratelimit.py（Redis 限流与 Lua 原子 CAS 释锁）
+             │
+第 1 层：安全连接器与渠道路由层（content_ai/engine/）
+  ├─ AIChannel（MultiFernet 加密存密钥，禁 RevisionMixin）+ AIServiceSettings（文本/视觉路由解耦）
+  ├─ network_guard.py（URL 标准化 + PinnedSSRFNetworkBackend 建连钉死 IP + 禁 3xx 重定向 + 有界流式读取）
+  └─ OpenAISDKProvider / HttpxProvider（纯文本 + 多模态 JPEG Data URL，强制 store=False，max_retries=0）
+```
+
+---
+
+## 二、 后台 AI 渠道管理与密钥/SSRF 安全设计
+
+1. **数据库加密渠道池（`/admin/content-ai/channels/`，仅 `is_superuser` 可访问）**：
+   - 支持自定义 API 域名（自动剥离多余 `/` 或重复 `/v1`，支持自定义 `api_path_prefix` 如 `/coding/v1`）、驱动（`openai_sdk`/`httpx`）、协议模式（`chat_completions` / `chat_json_object` / `responses`）、单次超时（3–60 秒）与摘要预算；
+   - **零明文落库与零回显**：密钥通过 `cryptography.fernet.MultiFernet` 加密存库（主密钥由服务端 `CONTENT_AI_ENCRYPTION_KEYS` 注入，`DEBUG=False` 未配置时 Fail-Closed 拒绝操作，**绝不退回 Django `SECRET_KEY`**）；编辑页留空保留原密钥（使用 `update_fields` 防并发覆盖），仅只读展示脱敏尾号，无明文显示按钮，且全链路标注 `@sensitive_post_parameters` / `@sensitive_variables`；
+   - **一键拉取上游模型与单模型探针**：`POST /admin/content-ai/channels/<id>/fetch-models/` 仅认已落库渠道 ID，2 MiB 流式上限拉取 `/models` 并支持关键词搜索多选或手填模型名；`POST .../test/` 发送 `max_output_tokens=16`、`store=False` 真实探针返回耗时与诊断；
+   - 提供密钥管理命令：`python manage.py generate_ai_encryption_key` 与 `python manage.py rotate_ai_channel_keys`（行级锁零停机轮换）。
+2. **站点 AI 总开关与路由（`/admin/content-ai/settings/`，仅 `is_superuser` 可访问，已移除 Wagtail 原生 `@register_setting` 防绕过）**：
+   - `ai_enabled` 总开关一票否决（关闭或数据库查询异常时一律 Fail-Closed 禁外发，绝不偷调旧环境变量）；
+   - 纯文本与视觉识图渠道/模型彻底解耦，级联下拉选择（如选定 `cpa gemini` → `gemini-3.8-flash-tiered`）；
+   - **SSRF 全链路硬防线**：`PinnedSSRFNetworkBackend` 每次 TCP 建连前校验 DNS 全部 IP 并直接钉死合法 IP（保留原始 `Host` 与 TLS SNI），永久封禁 `169.254.0.0/16`、`fe80::/10`、`0.0.0.0/8` 与 3xx 重定向；仅当服务端显式开启 `CONTENT_AI_ALLOW_PRIVATE_ENDPOINTS=1` 且命中白名单 CIDR 时允许内网自建端点。
+
+---
+
+## 三、 五大创作能力与三期完整功能清单
+
+| Tab / 入口 | 接口端点 | 核心能力与安全保护 |
+| --- | --- | --- |
+| **1. 元数据（第 1 期）** | `POST /admin/content-ai/editor/generate/` | 严读当前屏幕 `body` 实时纯文本（不读旧 `intro` 或数据库），10 万字四区采样 + 脱敏 + 三级折半降级 + 本地兜底；按栏目祖先链 → 页面类型 → 站点默认自动选中 10 套预置模板（`init_ai_prompt_presets --with-bindings`）；区分站内规范标签与建议新词；`BlogPage.intro` 空时一键插单块、非空仅对比复制；新建页回填标题自动经 `w-sync` 联动生成 `slug`；冲突感知撤销 |
+| **2. 生成大纲（第 2 期）** | `POST /admin/content-ai/editor/outline/` | 5 套结构风格（通用长文 / 技术复盘 / 公文行测 / 实操指南 / 项目介绍）；安全追加到 `body` 末尾绝不覆盖已有积木；`GuidePage` 支持输出「导读 `lead` + 步骤 `step`」卡片并自动转为合法 Draftail `ContentState` JSON；支持撤销插入 |
+| **3. 段落改写（第 2 期）** | `POST /admin/content-ai/editor/rewrite/` | 一键读取当前 Vditor 选区或下拉载入单个 Markdown 块；6 种动作（润色 / 精简 / 扩写 / 严谨公文或技术风 / 纠错 / 转表格或列表）；发前将 `asset://` 等媒体引用替换为安全占位符、回传无损还原并检测丢图告警；服务端计算行级 Diff，前端提供「行级 Diff / 双栏对比」与冲突感知替换/撤销 |
+| **4. 发布体检（第 2 期）** | `POST /admin/content-ai/editor/structure-check/` | 毫秒级本地规则体检（标题/摘要/标签/封面/字数/标题跳级含代码块防误报/空章节/超长段/`TODO` 占位词）+ 页面适配器专属门禁预检（如指南缺 `step`/`topic`）+ 可选 AI 深度可读性审读；纯只读参考，不阻断发布校验 |
+| **5. 图片注释（第 3 期）** | `POST /admin/content-ai/images/annotate/`<br>`POST /admin/content-ai/editor/image-annotate/` | 覆盖媒体库编辑/上传页、**全站「选择一个图片 → 上传」弹窗**（一键填标题/描述 Alt/词库对齐标签/图注）及文章正文 `image`/`media_text`/`step` 插图块上下文注释（结合前后 ~300 字脱敏上下文，**绝不修改全站共享媒体库**）；Pillow 纯内存先限流再解码、先缩放 ≤1024px 再重建像素彻底剥离 EXIF/GPS；受限图与未保存上传强制 HTTP `409` 二次确认；跨作者实例权限严格隔离；前端插图块绑定 `blockId + imageId` 防排序删块错位 |
+
+---
+
+## 四、 多页面 Markdown 批量导入（`markdown_import`）
+
+- 路由前缀 `/api/markdown-import/`，支持一次性短期配对码兑换 Bearer Token（与 `User.session_epoch` 联动吊销）、三步幂等流程（`preflight` → `jobs` + SHA-256 附件校验上传 → `commit` 建脱水草稿）；
+- `markdown_import/ai/*` 已收敛为指向 `content_ai/engine/*` 的薄兼容转发层，`/api/markdown-import/ai/suggest/` 统一复用 `content_ai` 后台加密渠道配置、站点总开关、限流与 `content_ai.use_ai_assistant` + 目标 `parent_id` 双重权限校验；
+- 配套桌面/CLI 客户端位于 `tools/markdown_import/`，导入结果统一创建未发布草稿，绝不绕过发布校验。
+
+---
+
+## 五、 核心验证方式
+
+```bash
+MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests.test_content_ai tests.test_markdown_import_ai tests.test_markdown_import_parser tests.test_markdown_import_integration --noinput
+```
