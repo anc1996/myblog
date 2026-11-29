@@ -38,6 +38,13 @@ from .services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
+from .writing import (
+    OUTLINE_STYLES,
+    REWRITE_ACTIONS,
+    check_page_structure,
+    generate_page_outline,
+    rewrite_page_selection,
+)
 
 MAX_GENERATE_BODY_BYTES = 2 * 1024 * 1024  # 2 MiB
 
@@ -394,7 +401,7 @@ def ai_settings_view(request: HttpRequest) -> HttpResponse:
 
 
 # ==============================================================================
-# 3. 后台编辑页 AI 创作助手接口（bootstrap & generate）
+# 3. 后台编辑页 AI 创作助手接口（bootstrap / generate / outline / rewrite / structure-check）
 # ==============================================================================
 
 
@@ -558,13 +565,25 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
                 "reason": runtime_cfg.reason,
                 "will_fallback_local": not runtime_cfg.enabled,
             },
+            "outline_styles": list(OUTLINE_STYLES),
+            "rewrite_actions": list(REWRITE_ACTIONS),
+            "endpoints": {
+                "generate": reverse("content_ai_editor_generate"),
+                "outline": reverse("content_ai_editor_outline"),
+                "rewrite": reverse("content_ai_editor_rewrite"),
+                "structure_check": reverse("content_ai_editor_structure_check"),
+            },
         }
     )
 
 
-@require_admin_access
-@require_POST
-def editor_generate_view(request: HttpRequest) -> JsonResponse:
+def _execute_editor_ai_post(request: HttpRequest, runner) -> JsonResponse:
+    """
+    编辑页 AI 写作/元数据 POST 端点公共骨架：
+    1. 校验请求体 JSON 合法性与 2 MiB 体积上限；
+    2. 解析 page_id / parent_id / type_key 并执行对象级细粒度权限检查；
+    3. 调用对应核心能力并返回统一 `{ok, ...}` JSON 响应。
+    """
     try:
         payload = _parse_json_body(request)
     except ValueError as exc:
@@ -594,7 +613,7 @@ def editor_generate_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"ok": False, "error": str(exc)}, status=403)
 
     try:
-        result = generate_page_metadata_suggestion(
+        result = runner(
             user=request.user,
             site=site,
             adapter=auth_ctx.adapter,
@@ -606,3 +625,27 @@ def editor_generate_view(request: HttpRequest) -> JsonResponse:
         return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
     return JsonResponse({"ok": True, **result})
+
+
+@require_admin_access
+@require_POST
+def editor_generate_view(request: HttpRequest) -> JsonResponse:
+    return _execute_editor_ai_post(request, generate_page_metadata_suggestion)
+
+
+@require_admin_access
+@require_POST
+def editor_outline_view(request: HttpRequest) -> JsonResponse:
+    return _execute_editor_ai_post(request, generate_page_outline)
+
+
+@require_admin_access
+@require_POST
+def editor_rewrite_view(request: HttpRequest) -> JsonResponse:
+    return _execute_editor_ai_post(request, rewrite_page_selection)
+
+
+@require_admin_access
+@require_POST
+def editor_structure_check_view(request: HttpRequest) -> JsonResponse:
+    return _execute_editor_ai_post(request, check_page_structure)

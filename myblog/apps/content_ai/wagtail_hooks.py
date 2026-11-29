@@ -42,11 +42,14 @@ from .admin_views import (
     channel_test_view,
     editor_bootstrap_view,
     editor_generate_view,
+    editor_outline_view,
+    editor_rewrite_view,
+    editor_structure_check_view,
 )
 from .forms import AIPromptBindingAdminForm, AIPromptTemplateAdminForm
 from .models import AIPromptBinding, AIPromptTemplate, AIServiceSettings
 
-CONTENT_AI_ASSET_VERSION = "20261128.3"
+CONTENT_AI_ASSET_VERSION = "20261129.4"
 
 
 def _ai_static(asset_path: str) -> str:
@@ -232,6 +235,21 @@ def register_content_ai_admin_urls():
             editor_generate_view,
             name="content_ai_editor_generate",
         ),
+        path(
+            "content-ai/editor/outline/",
+            editor_outline_view,
+            name="content_ai_editor_outline",
+        ),
+        path(
+            "content-ai/editor/rewrite/",
+            editor_rewrite_view,
+            name="content_ai_editor_rewrite",
+        ),
+        path(
+            "content-ai/editor/structure-check/",
+            editor_structure_check_view,
+            name="content_ai_editor_structure_check",
+        ),
     ]
 
 
@@ -351,9 +369,22 @@ def insert_content_ai_admin_css():
 
 @hooks.register("insert_editor_js")
 def insert_content_ai_editor_js():
+    generate_url = reverse("content_ai_editor_generate")
+    outline_url = reverse("content_ai_editor_outline")
+    rewrite_url = reverse("content_ai_editor_rewrite")
+    structure_check_url = reverse("content_ai_editor_structure_check")
     config = {
         "bootstrapUrl": reverse("content_ai_editor_bootstrap"),
-        "generateUrl": reverse("content_ai_editor_generate"),
+        "generateUrl": generate_url,
+        "outlineUrl": outline_url,
+        "rewriteUrl": rewrite_url,
+        "structureCheckUrl": structure_check_url,
+        "endpoints": {
+            "generate": generate_url,
+            "outline": outline_url,
+            "rewrite": rewrite_url,
+            "structure_check": structure_check_url,
+        },
     }
     config_json = mark_safe(json.dumps(config).replace("<", "\\u003c"))
     return format_html(

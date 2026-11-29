@@ -100,6 +100,9 @@ class AIPageAdapter:
     default_template_key: str = ""
     extra_schema_properties: dict[str, dict[str, Any]] = field(default_factory=dict)
     extra_field_sanitizer: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None
+    supports_guide_steps: bool = False
+    default_outline_style: str = ""
+    structure_check_rules: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
 
     def __post_init__(self) -> None:
         self.type_key = str(self.type_key or "").strip()
@@ -113,6 +116,8 @@ class AIPageAdapter:
             raise ValueError(f"AIPageAdapter '{self.type_key}' 必须声明中文 label。")
         if not self.source_fields:
             self.source_fields = ("body",)
+        self.supports_guide_steps = bool(self.supports_guide_steps)
+        self.default_outline_style = str(self.default_outline_style or "").strip()
 
     @property
     def normalized_model_label(self) -> str:
@@ -159,6 +164,8 @@ class AIPageAdapter:
             "source_fields": list(self.source_fields),
             "supported_abilities": list(self.supported_abilities),
             "default_template_key": self.default_template_key,
+            "supports_guide_steps": bool(self.supports_guide_steps),
+            "default_outline_style": self.default_outline_style,
             "target_fields": [spec.to_client_dict() for spec in self.target_fields],
         }
 

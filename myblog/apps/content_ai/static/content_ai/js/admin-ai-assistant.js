@@ -145,6 +145,230 @@
         return null;
     }
 
+    function getBodyFieldName(adapter) {
+        if (adapter && Array.isArray(adapter.source_fields) && adapter.source_fields.length > 0) {
+            return String(adapter.source_fields[0] || "body");
+        }
+        return "body";
+    }
+
+    function isMarkdownBlockType(btype) {
+        var low = String(btype || "").toLowerCase();
+        return low === "markdown" || low === "markdown_block" || low === "md";
+    }
+
+    function listLiveMarkdownBlocks(fieldName) {
+        var out = [];
+        var rootBlock = getStreamFieldRootBlock(fieldName);
+        if (rootBlock && Array.isArray(rootBlock.children)) {
+            rootBlock.children.forEach(function (child, idx) {
+                if (!child || !isMarkdownBlockType(child.type)) return;
+                var text = "";
+                if (child.block && typeof child.block.getValue === "function") {
+                    text = child.block.getValue();
+                } else if (typeof child.getValue === "function") {
+                    text = child.getValue();
+                } else if (child.element) {
+                    var ta = child.element.querySelector("textarea");
+                    text = ta ? ta.value : "";
+                }
+                text = String(text || "").replace(UPLOAD_TOKEN_RE, "");
+                out.push({
+                    index: idx,
+                    id: child.id ? String(child.id) : ("idx-" + idx),
+                    type: String(child.type),
+                    text: text,
+                    element: child.element || null,
+                    child: child,
+                    textarea: child.element ? child.element.querySelector("textarea") : null
+                });
+            });
+            return out;
+        }
+        var countInput = document.querySelector('input[name="' + fieldName + '-count"]');
+        var count = countInput ? parseInt(countInput.value || "0", 10) : 0;
+        for (var i = 0; i < count; i += 1) {
+            var prefix = fieldName + "-" + i;
+            var deletedEl = document.querySelector('input[name="' + prefix + '-deleted"]');
+            if (deletedEl && deletedEl.value === "1") continue;
+            var typeEl = document.querySelector('input[name="' + prefix + '-type"]');
+            if (!typeEl || !isMarkdownBlockType(typeEl.value)) continue;
+            var taEl = document.querySelector('textarea[name="' + prefix + '-value"]');
+            if (!taEl) continue;
+            out.push({
+                index: i,
+                id: "dom-" + i,
+                type: String(typeEl.value),
+                text: String(taEl.value || "").replace(UPLOAD_TOKEN_RE, ""),
+                element: taEl.closest("[data-streamfield-child]") || taEl.parentElement,
+                child: null,
+                textarea: taEl
+            });
+        }
+        return out;
+    }
+
+    function findLiveMarkdownBlock(fieldName, targetId, targetIndex) {
+        var blocks = listLiveMarkdownBlocks(fieldName);
+        var i;
+        if (targetId) {
+            for (i = 0; i < blocks.length; i += 1) {
+                if (blocks[i].id === targetId) return blocks[i];
+            }
+        }
+        if (typeof targetIndex === "number" && targetIndex >= 0) {
+            for (i = 0; i < blocks.length; i += 1) {
+                if (blocks[i].index === targetIndex) return blocks[i];
+            }
+        }
+        return null;
+    }
+
+    function setMarkdownBlockText(fieldName, blockRef, nextText) {
+        var blk = findLiveMarkdownBlock(fieldName, blockRef && blockRef.id, blockRef && blockRef.index);
+        if (!blk) return false;
+        var val = String(nextText == null ? "" : nextText);
+        if (blk.child) {
+            if (blk.child.block && typeof blk.child.block.setState === "function") {
+                blk.child.block.setState(val);
+            } else if (typeof blk.child.setState === "function") {
+                blk.child.setState(val);
+            }
+        }
+        var ta = (blk.child && blk.child.block && blk.child.block.input) || blk.textarea;
+        if (ta) {
+            ta.value = val;
+            ta.dispatchEvent(new Event("input", { bubbles: true }));
+            ta.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        return true;
+    }
+
+    function locateSelectionInMarkdown(fullText, rawSelected, approxStart) {
+        var source = String(fullText || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        var needle = String(rawSelected || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        if (!needle) return null;
+
+        function findBestMatch(targetStr) {
+            if (!targetStr) return null;
+            if (
+                typeof approxStart === "number" &&
+                approxStart >= 0 &&
+                source.slice(approxStart, approxStart + targetStr.length) === targetStr
+            ) {
+                return { start: approxStart, end: approxStart + targetStr.length, matched: targetStr };
+            }
+            var matches = [];
+            var pos = 0;
+            while (pos <= source.length) {
+                var foundIdx = source.indexOf(targetStr, pos);
+                if (foundIdx === -1) break;
+                matches.push(foundIdx);
+                pos = foundIdx + Math.max(1, targetStr.length);
+            }
+            if (matches.length === 0) return null;
+            var best = matches[0];
+            if (typeof approxStart === "number" && matches.length > 1) {
+                var bestDist = Math.abs(best - approxStart);
+                for (var k = 1; k < matches.length; k += 1) {
+                    var d = Math.abs(matches[k] - approxStart);
+                    if (d < bestDist) {
+                        best = matches[k];
+                        bestDist = d;
+                    }
+                }
+            }
+            return { start: best, end: best + targetStr.length, matched: targetStr };
+        }
+
+        var hit = findBestMatch(needle);
+        if (!hit && needle.trim() && needle.trim() !== needle) {
+            hit = findBestMatch(needle.trim());
+        }
+        return hit;
+    }
+
+    function captureActiveVditorSelection(bodyFieldName) {
+        var mdBlocks = listLiveMarkdownBlocks(bodyFieldName);
+        if (mdBlocks.length === 0) return null;
+
+        var sel = window.getSelection ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+            var anchorEl = sel.anchorNode
+                ? (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement)
+                : null;
+            var editableEl = anchorEl && anchorEl.closest
+                ? anchorEl.closest(".vditor-sv, .vditor-ir, .vditor-wysiwyg")
+                : null;
+            if (editableEl) {
+                var fieldRoot = editableEl.closest("[data-cb-vditor-field]");
+                var ownerBlock = null;
+                for (var i = 0; i < mdBlocks.length; i += 1) {
+                    var blk = mdBlocks[i];
+                    if (
+                        (blk.element && fieldRoot && blk.element.contains(fieldRoot)) ||
+                        (blk.textarea && fieldRoot && fieldRoot.contains(blk.textarea))
+                    ) {
+                        ownerBlock = blk;
+                        break;
+                    }
+                }
+                if (ownerBlock) {
+                    var range = sel.getRangeAt(0);
+                    var rawSelected = sel.toString();
+                    var approxStart = 0;
+                    try {
+                        var preRange = document.createRange();
+                        preRange.selectNodeContents(editableEl);
+                        preRange.setEnd(range.startContainer, range.startOffset);
+                        approxStart = preRange.toString().length;
+                    } catch (_e) {
+                        approxStart = 0;
+                    }
+                    var fullText = String(ownerBlock.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+                    var located = locateSelectionInMarkdown(fullText, rawSelected, approxStart);
+                    if (located) {
+                        return {
+                            blockId: ownerBlock.id,
+                            blockIndex: ownerBlock.index,
+                            fullText: fullText,
+                            selectedText: located.matched,
+                            matchStart: located.start,
+                            matchEnd: located.end,
+                            contextBefore: fullText.slice(Math.max(0, located.start - 400), located.start),
+                            contextAfter: fullText.slice(located.end, Math.min(fullText.length, located.end + 400))
+                        };
+                    }
+                }
+            }
+        }
+
+        var activeEl = document.activeElement;
+        if (activeEl && activeEl.tagName === "TEXTAREA" && typeof activeEl.selectionStart === "number") {
+            var sStart = activeEl.selectionStart;
+            var sEnd = activeEl.selectionEnd;
+            if (sEnd > sStart) {
+                for (var j = 0; j < mdBlocks.length; j += 1) {
+                    var mblk = mdBlocks[j];
+                    if (mblk.textarea === activeEl || (mblk.element && mblk.element.contains(activeEl))) {
+                        var taText = String(activeEl.value || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+                        return {
+                            blockId: mblk.id,
+                            blockIndex: mblk.index,
+                            fullText: taText,
+                            selectedText: taText.slice(sStart, sEnd),
+                            matchStart: sStart,
+                            matchEnd: sEnd,
+                            contextBefore: taText.slice(Math.max(0, sStart - 400), sStart),
+                            contextAfter: taText.slice(sEnd, Math.min(taText.length, sEnd + 400))
+                        };
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
     function collectStreamFieldBlocksFromDom(fieldName) {
         var countInput = document.querySelector('input[name="' + fieldName + '-count"]');
         var count = countInput ? parseInt(countInput.value || "0", 10) : 0;
@@ -280,6 +504,85 @@
         }
     }
 
+    function htmlOrTextToDraftailStateJson(raw) {
+        var str = String(raw == null ? "" : raw).trim();
+        if (!str) {
+            return JSON.stringify({ blocks: [], entityMap: {} });
+        }
+        if (str.charAt(0) === "{") {
+            try {
+                var parsed = JSON.parse(str);
+                if (parsed && Array.isArray(parsed.blocks)) {
+                    return str;
+                }
+            } catch (_e) {
+                // fall through to parse as HTML/text
+            }
+        }
+        var blocks = [];
+        var keySeq = 0;
+        function pushBlock(text, blockType) {
+            var clean = String(text || "").replace(/\s+/g, " ").trim();
+            if (!clean) return;
+            keySeq += 1;
+            blocks.push({
+                key: "ai" + keySeq.toString(36) + Math.random().toString(36).slice(2, 6),
+                text: clean,
+                type: blockType || "unstyled",
+                depth: 0,
+                inlineStyleRanges: [],
+                entityRanges: [],
+                data: {}
+            });
+        }
+        if (str.indexOf("<") !== -1 && typeof window.DOMParser === "function") {
+            try {
+                var doc = new window.DOMParser().parseFromString(str, "text/html");
+                var nodes = doc.body ? Array.from(doc.body.children) : [];
+                nodes.forEach(function (node) {
+                    var tag = String(node.tagName || "").toLowerCase();
+                    if (tag === "ul" || tag === "ol") {
+                        var bType = tag === "ol" ? "ordered-list-item" : "unordered-list-item";
+                        Array.from(node.querySelectorAll("li")).forEach(function (li) {
+                            pushBlock(li.textContent, bType);
+                        });
+                    } else {
+                        pushBlock(node.textContent, "unstyled");
+                    }
+                });
+            } catch (_e) {
+                // fallback to plain lines below
+            }
+        }
+        if (blocks.length === 0) {
+            str.replace(/<[^>]+>/g, "\n").split(/\r?\n/).forEach(function (line) {
+                pushBlock(line, "unstyled");
+            });
+        }
+        return JSON.stringify({ blocks: blocks, entityMap: {} });
+    }
+
+    function prepareBlockForStreamInsert(blk) {
+        var copy = cloneJsonValue(blk);
+        if (!copy || !copy.type) return copy;
+        if (copy.type === "rich_text") {
+            copy.value = htmlOrTextToDraftailStateJson(copy.value);
+        } else if (copy.type === "lead" && copy.value && typeof copy.value === "object") {
+            ["overview", "summary", "prerequisites"].forEach(function (k) {
+                if (Object.prototype.hasOwnProperty.call(copy.value, k)) {
+                    copy.value[k] = htmlOrTextToDraftailStateJson(copy.value[k]);
+                }
+            });
+        } else if (copy.type === "step" && copy.value && typeof copy.value === "object") {
+            ["content", "body"].forEach(function (k) {
+                if (Object.prototype.hasOwnProperty.call(copy.value, k)) {
+                    copy.value[k] = htmlOrTextToDraftailStateJson(copy.value[k]);
+                }
+            });
+        }
+        return copy;
+    }
+
     function areStringArraysEqual(a, b) {
         if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
         for (var i = 0; i < a.length; i += 1) {
@@ -339,14 +642,195 @@
         return String(code || "");
     }
 
+    function applyTitleWithOptionalSlugSync(titleEl, nextTitle, isCreateMode) {
+        if (!titleEl) return null;
+        var beforeVal = String(titleEl.value !== undefined && titleEl.value !== null ? titleEl.value : "");
+        var shouldSyncNewSlug = false;
+        var slugEl = null;
+        if (isCreateMode) {
+            slugEl = document.querySelector("#id_slug");
+            if (slugEl && !String(slugEl.value || "").trim()) {
+                shouldSyncNewSlug = true;
+                // 先派发 focus 触发 Wagtail 8.1 原生 w-sync#check，允许后续由 title 自动推导新建页 slug
+                titleEl.dispatchEvent(new Event("focus", { bubbles: true }));
+            }
+        }
+        titleEl.value = String(nextTitle);
+        titleEl.dispatchEvent(new Event("input", { bubbles: true }));
+        if (shouldSyncNewSlug) {
+            titleEl.dispatchEvent(new Event("keyup", { bubbles: true }));
+        }
+        titleEl.dispatchEvent(new Event("change", { bubbles: true }));
+        if (shouldSyncNewSlug) {
+            titleEl.dispatchEvent(new Event("blur", { bubbles: true }));
+        }
+        return {
+            before: beforeVal,
+            applied: String(titleEl.value !== undefined && titleEl.value !== null ? titleEl.value : ""),
+            syncedNewSlug: shouldSyncNewSlug,
+            slugEl: slugEl
+        };
+    }
+
+    function collectLivePageMeta(adapter) {
+        var targetFields = Array.isArray(adapter.target_fields) ? adapter.target_fields : [];
+        var specMap = {};
+        targetFields.forEach(function (spec) {
+            if (spec && spec.field_name) specMap[spec.field_name] = spec;
+        });
+
+        var titleEl = specMap.title
+            ? findFieldElement(specMap.title)
+            : document.querySelector('#id_title, [name="title"]');
+        var titleVal = titleEl ? String(titleEl.value || "").trim() : "";
+
+        var summaryOrIntro = "";
+        var extra = {};
+        if (specMap.summary) {
+            var sumEl = findFieldElement(specMap.summary);
+            summaryOrIntro = sumEl ? String(sumEl.value || "").trim() : "";
+        } else if (specMap.intro) {
+            if (specMap.intro.kind === "streamfield_single_markdown") {
+                var introBlocks = collectLiveSourceBlocks(["intro"]);
+                extra.intro = introBlocks;
+                summaryOrIntro = introBlocks.map(function (blk) {
+                    if (!blk) return "";
+                    if (typeof blk.value === "string") return blk.value.trim();
+                    if (blk.value && typeof blk.value === "object") {
+                        return String(blk.value.markdown || blk.value.text || blk.value.content || "").trim();
+                    }
+                    return "";
+                }).filter(Boolean).join("\n");
+            } else {
+                var introEl = findFieldElement(specMap.intro);
+                summaryOrIntro = introEl ? String(introEl.value || "").trim() : "";
+                extra.intro = summaryOrIntro;
+            }
+        }
+
+        var tagEl = specMap.tags
+            ? findFieldElement(specMap.tags)
+            : document.querySelector('#id_tags, [name="tags"]');
+        var tagsList = tagEl ? readTagsFromInput(tagEl) : [];
+
+        var coverEl = document.querySelector('#id_featured_image, [name="featured_image"]');
+        var hasCover = coverEl ? Boolean(String(coverEl.value || "").trim()) : null;
+
+        var topicEl = document.querySelector('#id_topic, [name="topic"]');
+        if (topicEl) {
+            extra.topic = String(topicEl.value || "").trim();
+        }
+        var repoEl = document.querySelector('#id_repo_url, [name="repo_url"]');
+        if (repoEl) {
+            extra.repo_url = String(repoEl.value || "").trim();
+        }
+
+        return {
+            title: titleVal,
+            summary_or_intro: summaryOrIntro,
+            tags: tagsList,
+            has_cover: hasCover,
+            extra: extra
+        };
+    }
+
     function mountAssistantUI(routeCtx, bootstrapData) {
         var cfg = getConfig();
         var adapter = bootstrapData.adapter || {};
         var templates = bootstrapData.templates || [];
         var defaultTpl = bootstrapData.default_template || {};
         var aiStatus = bootstrapData.ai_status || {};
+        var outlineStyles = Array.isArray(bootstrapData.outline_styles) ? bootstrapData.outline_styles : [];
+        var rewriteActions = Array.isArray(bootstrapData.rewrite_actions) ? bootstrapData.rewrite_actions : [];
+        var endpoints = Object.assign({}, cfg.endpoints || {}, bootstrapData.endpoints || {});
+        var generateUrl = endpoints.generate || cfg.generateUrl || "";
+        var outlineUrl = endpoints.outline || cfg.outlineUrl || "";
+        var rewriteUrl = endpoints.rewrite || cfg.rewriteUrl || "";
+        var structureCheckUrl = endpoints.structure_check || cfg.structureCheckUrl || "";
+        var bodyFieldName = getBodyFieldName(adapter);
+        var supportedAbilities = Array.isArray(adapter.supported_abilities) && adapter.supported_abilities.length
+            ? adapter.supported_abilities
+            : ["metadata"];
+
         var lastSnapshot = null;
         var lastResponse = null;
+        var lastOutlineResponse = null;
+        var lastOutlineSnapshot = null;
+        var lastRewriteResponse = null;
+        var lastRewriteSnapshot = null;
+        var cachedVditorSelection = null;
+        var rewriteTarget = { mode: "manual", blockId: "", blockIndex: -1, originalBlockText: "", matchStart: 0, matchEnd: 0, contextBefore: "", contextAfter: "" };
+        var activeDiffView = "both";
+        var activeTabKey = "";
+
+        function buildBasePayload() {
+            var p = {
+                type_key: adapter.type_key
+            };
+            if (routeCtx.mode === "edit") {
+                p.page_id = routeCtx.pageId;
+            } else {
+                p.parent_id = routeCtx.parentId;
+                p.app_label = routeCtx.appLabel;
+                p.model = routeCtx.model;
+            }
+            return p;
+        }
+
+        function setBoxFeedback(boxEl, text, tone) {
+            if (!text) {
+                boxEl.hidden = true;
+                boxEl.textContent = "";
+                return;
+            }
+            boxEl.hidden = false;
+            boxEl.className = "cai-banner" + (tone ? " cai-banner--" + tone : "");
+            boxEl.textContent = text;
+        }
+
+        function clearContainer(el) {
+            while (el.firstChild) {
+                el.removeChild(el.firstChild);
+            }
+        }
+
+        function appendRuntimeMeta(container, data, sourceTextMap) {
+            var warnings = Array.isArray(data.warnings) ? data.warnings : [];
+            if (warnings.length > 0) {
+                var warnCard = document.createElement("div");
+                warnCard.className = "cai-banner cai-banner--warn";
+                warnCard.textContent = warnings.join(" ");
+                container.appendChild(warnCard);
+            }
+            var rt = data.runtime || {};
+            var metaLine = document.createElement("div");
+            metaLine.className = "cai-note";
+            var sourceLabel = (sourceTextMap && sourceTextMap[data.source]) ||
+                (data.source === "ai" ? "外部模型" : "本地确定性规则");
+            metaLine.textContent =
+                "生成来源：" + sourceLabel +
+                (rt.channel_name ? (" · 渠道：" + rt.channel_name) : "") +
+                (rt.model_name ? (" / " + rt.model_name) : "") +
+                (rt.latency_ms ? (" · 耗时 " + rt.latency_ms + " ms") : "");
+            container.appendChild(metaLine);
+        }
+
+        function postJson(url, payload) {
+            return window.fetch(url, {
+                method: "POST",
+                credentials: "same-origin",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-CSRFToken": getCsrfToken(),
+                    "Accept": "application/json"
+                },
+                body: JSON.stringify(payload)
+            }).then(function (resp) {
+                return resp.json().then(function (data) {
+                    return { httpOk: resp.ok, data: data };
+                });
+            });
+        }
 
         // 1. 注入页面顶栏触发按钮（不覆盖任何 Wagtail 原生模板）
         var triggerBtn = document.createElement("button");
@@ -391,7 +875,7 @@
         var drawerTitle = document.createElement("h2");
         drawerTitle.id = "cai-drawer-title";
         drawerTitle.className = "cai-drawer-title";
-        drawerTitle.textContent = "AI 创作助手 · " + (adapter.label || "页面元数据");
+        drawerTitle.textContent = "AI 创作助手 · " + (adapter.label || "页面写作辅助");
         titleWrap.appendChild(drawerTitle);
         drawerHeader.appendChild(titleWrap);
 
@@ -402,12 +886,34 @@
         drawerHeader.appendChild(closeBtn);
         panel.appendChild(drawerHeader);
 
+        // Tab 切换栏（仅渲染当前适配器 supported_abilities 支持的 Tab）
+        var tabSpecs = [
+            { key: "metadata", label: "元数据" },
+            { key: "outline", label: "生成大纲" },
+            { key: "rewrite_selection", label: "段落改写" },
+            { key: "structure_check", label: "发布体检" }
+        ].filter(function (item) {
+            return supportedAbilities.indexOf(item.key) !== -1;
+        });
+        if (tabSpecs.length === 0) {
+            tabSpecs = [{ key: "metadata", label: "元数据" }];
+        }
+        activeTabKey = tabSpecs[0].key;
+
+        var tabBar = document.createElement("div");
+        tabBar.className = "cai-drawer-tabs";
+        tabBar.setAttribute("role", "tablist");
+        tabBar.setAttribute("aria-label", "AI 创作助手功能切换");
+        var tabButtons = {};
+        var tabPanels = {};
+        panel.appendChild(tabBar);
+
         // Body
         var drawerBody = document.createElement("div");
         drawerBody.className = "cai-drawer-body";
         panel.appendChild(drawerBody);
 
-        // AI 运行状态区
+        // AI 运行状态区（共享提示）
         var statusSection = document.createElement("div");
         statusSection.className = "cai-drawer-section";
         var statusBadge = document.createElement("span");
@@ -429,7 +935,29 @@
         }
         drawerBody.appendChild(statusSection);
 
-        // 模板选择与临时微调指令
+        tabSpecs.forEach(function (spec) {
+            var tBtn = document.createElement("button");
+            tBtn.type = "button";
+            tBtn.className = "cai-drawer-tab";
+            tBtn.setAttribute("role", "tab");
+            tBtn.setAttribute("data-cai-tab", spec.key);
+            tBtn.textContent = spec.label;
+            tabButtons[spec.key] = tBtn;
+            tabBar.appendChild(tBtn);
+
+            var tPanel = document.createElement("div");
+            tPanel.className = "cai-tab-panel";
+            tPanel.setAttribute("role", "tabpanel");
+            tPanel.setAttribute("data-cai-tabpanel", spec.key);
+            tPanel.hidden = true;
+            tabPanels[spec.key] = tPanel;
+            drawerBody.appendChild(tPanel);
+        });
+
+        // ====================================================================
+        // Tab 1: 元数据（完整保留第 1 期逻辑）
+        // ====================================================================
+        var metaPanel = tabPanels.metadata || document.createElement("div");
         var controlSection = document.createElement("div");
         controlSection.className = "cai-drawer-section";
 
@@ -492,18 +1020,326 @@
         generateBtn.textContent = "读取当前正文并生成";
         controlSection.appendChild(generateBtn);
 
-        drawerBody.appendChild(controlSection);
+        metaPanel.appendChild(controlSection);
 
         // 消息提示与建议预览容器
         var feedbackBox = document.createElement("div");
         feedbackBox.hidden = true;
-        drawerBody.appendChild(feedbackBox);
+        metaPanel.appendChild(feedbackBox);
 
         var resultsBox = document.createElement("div");
         resultsBox.className = "cai-results-stack";
-        drawerBody.appendChild(resultsBox);
+        metaPanel.appendChild(resultsBox);
 
-        // Footer
+        // ====================================================================
+        // Tab 2: 生成大纲 (outline)
+        // ====================================================================
+        var outlinePanel = tabPanels.outline || document.createElement("div");
+        var outlineControl = document.createElement("div");
+        outlineControl.className = "cai-drawer-section";
+
+        var outlineStyleField = document.createElement("div");
+        outlineStyleField.className = "cai-field";
+        var outlineStyleLabel = document.createElement("label");
+        outlineStyleLabel.setAttribute("for", "cai-outline-style");
+        outlineStyleLabel.textContent = "写作结构风格";
+        var outlineStyleSelect = document.createElement("select");
+        outlineStyleSelect.id = "cai-outline-style";
+        outlineStyleSelect.className = "cai-select";
+        var outlineStyleDescMap = {};
+        outlineStyles.forEach(function (st) {
+            var opt = document.createElement("option");
+            opt.value = st.id;
+            opt.textContent = st.label;
+            outlineStyleDescMap[st.id] = st.description || "";
+            if (adapter.default_outline_style && st.id === adapter.default_outline_style) {
+                opt.selected = true;
+            }
+            outlineStyleSelect.appendChild(opt);
+        });
+        var outlineStyleDesc = document.createElement("p");
+        outlineStyleDesc.className = "cai-note";
+        outlineStyleDesc.textContent = outlineStyleDescMap[outlineStyleSelect.value] || "";
+        outlineStyleSelect.addEventListener("change", function () {
+            outlineStyleDesc.textContent = outlineStyleDescMap[outlineStyleSelect.value] || "";
+        });
+        outlineStyleField.appendChild(outlineStyleLabel);
+        outlineStyleField.appendChild(outlineStyleSelect);
+        outlineStyleField.appendChild(outlineStyleDesc);
+        outlineControl.appendChild(outlineStyleField);
+
+        var outlineTopicField = document.createElement("div");
+        outlineTopicField.className = "cai-field";
+        var outlineTopicRow = document.createElement("div");
+        outlineTopicRow.className = "cai-field-label-row";
+        var outlineTopicLabel = document.createElement("label");
+        outlineTopicLabel.setAttribute("for", "cai-outline-topic");
+        outlineTopicLabel.textContent = "文章主题（必填）";
+        var fillTitleBtn = document.createElement("button");
+        fillTitleBtn.type = "button";
+        fillTitleBtn.className = "button button-small button-secondary";
+        fillTitleBtn.textContent = "从标题栏填入";
+        outlineTopicRow.appendChild(outlineTopicLabel);
+        outlineTopicRow.appendChild(fillTitleBtn);
+
+        var outlineTopicInput = document.createElement("input");
+        outlineTopicInput.id = "cai-outline-topic";
+        outlineTopicInput.type = "text";
+        outlineTopicInput.maxLength = 300;
+        outlineTopicInput.className = "cai-input";
+        outlineTopicInput.placeholder = "例如：PostgreSQL 18 并发锁排查实录";
+        outlineTopicField.appendChild(outlineTopicRow);
+        outlineTopicField.appendChild(outlineTopicInput);
+        outlineControl.appendChild(outlineTopicField);
+
+        var outlinePointsField = document.createElement("div");
+        outlinePointsField.className = "cai-field";
+        var outlinePointsLabel = document.createElement("label");
+        outlinePointsLabel.setAttribute("for", "cai-outline-key-points");
+        outlinePointsLabel.textContent = "零散要点与素材（可选，每行一条）";
+        var outlinePointsInput = document.createElement("textarea");
+        outlinePointsInput.id = "cai-outline-key-points";
+        outlinePointsInput.rows = 4;
+        outlinePointsInput.maxLength = 4000;
+        outlinePointsInput.className = "cai-textarea";
+        outlinePointsInput.placeholder = "例如：\n- 现象：发布瞬间报错\n- 根因：锁顺序不一致\n- 修复：按页 ID 升序加锁";
+        outlinePointsField.appendChild(outlinePointsLabel);
+        outlinePointsField.appendChild(outlinePointsInput);
+        outlineControl.appendChild(outlinePointsField);
+
+        var outlineInstrField = document.createElement("div");
+        outlineInstrField.className = "cai-field";
+        var outlineInstrLabel = document.createElement("label");
+        outlineInstrLabel.setAttribute("for", "cai-outline-instruction");
+        outlineInstrLabel.textContent = "临时微调指令（可选，上限 300 字）";
+        var outlineInstrInput = document.createElement("input");
+        outlineInstrInput.id = "cai-outline-instruction";
+        outlineInstrInput.type = "text";
+        outlineInstrInput.maxLength = 300;
+        outlineInstrInput.className = "cai-input";
+        outlineInstrInput.placeholder = "例如：控制为 4 个二级章节，重点突出排查命令";
+        outlineInstrField.appendChild(outlineInstrLabel);
+        outlineInstrField.appendChild(outlineInstrInput);
+        outlineControl.appendChild(outlineInstrField);
+
+        var outlineInsertMode = "markdown";
+        if (adapter.supports_guide_steps) {
+            var modeField = document.createElement("div");
+            modeField.className = "cai-field";
+            var modeLabel = document.createElement("label");
+            modeLabel.textContent = "插入形态";
+            var modeGroup = document.createElement("div");
+            modeGroup.className = "cai-pill-group";
+            var modeOptions = [
+                { value: "markdown", label: "Markdown 整篇骨架" },
+                { value: "guide_steps", label: "指南导读+步骤积木" }
+            ];
+            var modePills = [];
+            modeOptions.forEach(function (opt, idx) {
+                var pill = document.createElement("label");
+                pill.className = "cai-pill-radio" + (idx === 0 ? " is-selected" : "");
+                var radio = document.createElement("input");
+                radio.type = "radio";
+                radio.name = "cai-outline-insert-mode";
+                radio.value = opt.value;
+                radio.checked = idx === 0;
+                radio.addEventListener("change", function () {
+                    if (!radio.checked) return;
+                    outlineInsertMode = opt.value;
+                    modePills.forEach(function (p) { p.classList.remove("is-selected"); });
+                    pill.classList.add("is-selected");
+                });
+                var span = document.createElement("span");
+                span.textContent = opt.label;
+                pill.appendChild(radio);
+                pill.appendChild(span);
+                modePills.push(pill);
+                modeGroup.appendChild(pill);
+            });
+            modeField.appendChild(modeLabel);
+            modeField.appendChild(modeGroup);
+            outlineControl.appendChild(modeField);
+        }
+
+        var outlineGenBtn = document.createElement("button");
+        outlineGenBtn.type = "button";
+        outlineGenBtn.className = "button button-primary";
+        outlineGenBtn.textContent = "生成文章大纲";
+        outlineControl.appendChild(outlineGenBtn);
+        outlinePanel.appendChild(outlineControl);
+
+        var outlineFeedbackBox = document.createElement("div");
+        outlineFeedbackBox.hidden = true;
+        outlinePanel.appendChild(outlineFeedbackBox);
+
+        var outlineResultsBox = document.createElement("div");
+        outlineResultsBox.className = "cai-results-stack";
+        outlinePanel.appendChild(outlineResultsBox);
+
+        // ====================================================================
+        // Tab 3: 段落改写 (rewrite_selection)
+        // ====================================================================
+        var rewritePanel = tabPanels.rewrite_selection || document.createElement("div");
+        var rewriteControl = document.createElement("div");
+        rewriteControl.className = "cai-drawer-section";
+
+        var rewriteSourceField = document.createElement("div");
+        rewriteSourceField.className = "cai-field";
+        var rewriteSourceLabelRow = document.createElement("div");
+        rewriteSourceLabelRow.className = "cai-field-label-row";
+        var rewriteSourceLabel = document.createElement("label");
+        rewriteSourceLabel.setAttribute("for", "cai-rewrite-source-text");
+        rewriteSourceLabel.textContent = "待改写文本来源";
+        var readSelBtn = document.createElement("button");
+        readSelBtn.type = "button";
+        readSelBtn.className = "button button-small button-secondary";
+        readSelBtn.textContent = "读取当前 Vditor 选区";
+        rewriteSourceLabelRow.appendChild(rewriteSourceLabel);
+        rewriteSourceLabelRow.appendChild(readSelBtn);
+        rewriteSourceField.appendChild(rewriteSourceLabelRow);
+
+        var blockPickerRow = document.createElement("div");
+        blockPickerRow.className = "cai-input-row";
+        var blockSelect = document.createElement("select");
+        blockSelect.id = "cai-rewrite-block-select";
+        blockSelect.className = "cai-select";
+        blockSelect.setAttribute("aria-label", "选择正文中的某个 Markdown 块");
+        var loadBlockBtn = document.createElement("button");
+        loadBlockBtn.type = "button";
+        loadBlockBtn.className = "button button-small button-secondary";
+        loadBlockBtn.textContent = "载入整块";
+        blockPickerRow.appendChild(blockSelect);
+        blockPickerRow.appendChild(loadBlockBtn);
+        rewriteSourceField.appendChild(blockPickerRow);
+
+        var rewriteSourceStatus = document.createElement("p");
+        rewriteSourceStatus.className = "cai-note";
+        rewriteSourceStatus.textContent = "可先在编辑器中划选一段文字后点击「读取当前 Vditor 选区」，或从上方下拉选择一个 Markdown 块载入。";
+        rewriteSourceField.appendChild(rewriteSourceStatus);
+
+        var rewriteSourceTextarea = document.createElement("textarea");
+        rewriteSourceTextarea.id = "cai-rewrite-source-text";
+        rewriteSourceTextarea.rows = 5;
+        rewriteSourceTextarea.maxLength = 12000;
+        rewriteSourceTextarea.className = "cai-textarea";
+        rewriteSourceTextarea.placeholder = "在此读取、粘贴或微调需要改写的 Markdown 段落（单次上限 12,000 字）";
+        rewriteSourceField.appendChild(rewriteSourceTextarea);
+        rewriteControl.appendChild(rewriteSourceField);
+
+        var rewriteActionField = document.createElement("div");
+        rewriteActionField.className = "cai-field";
+        var rewriteActionLabel = document.createElement("label");
+        rewriteActionLabel.textContent = "改写目标动作";
+        var rewriteActionGroup = document.createElement("div");
+        rewriteActionGroup.className = "cai-pill-group";
+        var rewriteActionDesc = document.createElement("p");
+        rewriteActionDesc.className = "cai-note";
+        var selectedRewriteAction = rewriteActions.length > 0 ? rewriteActions[0].id : "polish";
+        var actionPills = [];
+        rewriteActions.forEach(function (act, idx) {
+            var pill = document.createElement("label");
+            pill.className = "cai-pill-radio" + (idx === 0 ? " is-selected" : "");
+            var radio = document.createElement("input");
+            radio.type = "radio";
+            radio.name = "cai-rewrite-action";
+            radio.value = act.id;
+            radio.checked = idx === 0;
+            if (idx === 0) {
+                rewriteActionDesc.textContent = act.description || "";
+            }
+            radio.addEventListener("change", function () {
+                if (!radio.checked) return;
+                selectedRewriteAction = act.id;
+                rewriteActionDesc.textContent = act.description || "";
+                actionPills.forEach(function (p) { p.classList.remove("is-selected"); });
+                pill.classList.add("is-selected");
+            });
+            var span = document.createElement("span");
+            span.textContent = act.label;
+            pill.appendChild(radio);
+            pill.appendChild(span);
+            actionPills.push(pill);
+            rewriteActionGroup.appendChild(pill);
+        });
+        rewriteActionField.appendChild(rewriteActionLabel);
+        rewriteActionField.appendChild(rewriteActionGroup);
+        rewriteActionField.appendChild(rewriteActionDesc);
+        rewriteControl.appendChild(rewriteActionField);
+
+        var rewriteInstrField = document.createElement("div");
+        rewriteInstrField.className = "cai-field";
+        var rewriteInstrLabel = document.createElement("label");
+        rewriteInstrLabel.setAttribute("for", "cai-rewrite-instruction");
+        rewriteInstrLabel.textContent = "可选微调指令（上限 300 字）";
+        var rewriteInstrInput = document.createElement("input");
+        rewriteInstrInput.id = "cai-rewrite-instruction";
+        rewriteInstrInput.type = "text";
+        rewriteInstrInput.maxLength = 300;
+        rewriteInstrInput.className = "cai-input";
+        rewriteInstrInput.placeholder = "例如：保留 PostgreSQL 等专有名词，句子再紧凑些";
+        rewriteInstrField.appendChild(rewriteInstrLabel);
+        rewriteInstrField.appendChild(rewriteInstrInput);
+        rewriteControl.appendChild(rewriteInstrField);
+
+        var rewriteGenBtn = document.createElement("button");
+        rewriteGenBtn.type = "button";
+        rewriteGenBtn.className = "button button-primary";
+        rewriteGenBtn.textContent = "生成改写对照";
+        rewriteControl.appendChild(rewriteGenBtn);
+        rewritePanel.appendChild(rewriteControl);
+
+        var rewriteFeedbackBox = document.createElement("div");
+        rewriteFeedbackBox.hidden = true;
+        rewritePanel.appendChild(rewriteFeedbackBox);
+
+        var rewriteResultsBox = document.createElement("div");
+        rewriteResultsBox.className = "cai-results-stack";
+        rewritePanel.appendChild(rewriteResultsBox);
+
+        // ====================================================================
+        // Tab 4: 发布体检 (structure_check)
+        // ====================================================================
+        var checkPanel = tabPanels.structure_check || document.createElement("div");
+        var checkControl = document.createElement("div");
+        checkControl.className = "cai-drawer-section";
+
+        var aiReviewWrap = document.createElement("label");
+        aiReviewWrap.className = "cai-field-check";
+        var aiReviewCheckbox = document.createElement("input");
+        aiReviewCheckbox.type = "checkbox";
+        aiReviewCheckbox.checked = false;
+        var aiReviewSpan = document.createElement("span");
+        aiReviewSpan.textContent = "同时附带 AI 深度逻辑与可读性审读（需站点 AI 已开启）";
+        aiReviewWrap.appendChild(aiReviewCheckbox);
+        aiReviewWrap.appendChild(aiReviewSpan);
+        checkControl.appendChild(aiReviewWrap);
+
+        var checkHint = document.createElement("p");
+        checkHint.className = "cai-note";
+        checkHint.textContent = "默认执行毫秒级零成本本地体检（标题、简介、标签、封面、正文篇幅、标题层级、空章节、长段落、未完成占位词及页面专属门禁预检）。";
+        checkControl.appendChild(checkHint);
+
+        var checkBtnRow = document.createElement("div");
+        checkBtnRow.className = "cai-button-row cai-note--block";
+        var runCheckBtn = document.createElement("button");
+        runCheckBtn.type = "button";
+        runCheckBtn.className = "button button-primary";
+        runCheckBtn.textContent = "开始发布前体检";
+        checkBtnRow.appendChild(runCheckBtn);
+        checkControl.appendChild(checkBtnRow);
+        checkPanel.appendChild(checkControl);
+
+        var checkFeedbackBox = document.createElement("div");
+        checkFeedbackBox.hidden = true;
+        checkPanel.appendChild(checkFeedbackBox);
+
+        var checkResultsBox = document.createElement("div");
+        checkResultsBox.className = "cai-results-stack";
+        checkPanel.appendChild(checkResultsBox);
+
+        // ====================================================================
+        // Footer（按当前激活 Tab 切换操作区）
+        // ====================================================================
         var drawerFooter = document.createElement("div");
         drawerFooter.className = "cai-drawer-footer";
         var footerNote = document.createElement("p");
@@ -511,6 +1347,7 @@
         footerNote.textContent = "采纳回填仅修改当前编辑界面，不会自动保存或发布；请核对后手动点击保存草稿或发布。";
         drawerFooter.appendChild(footerNote);
 
+        // Tab 1 Footer actions
         var footerActions = document.createElement("div");
         footerActions.className = "cai-drawer-footer-actions";
         var applyBtn = document.createElement("button");
@@ -528,13 +1365,123 @@
         footerActions.appendChild(applyBtn);
         footerActions.appendChild(undoBtn);
         drawerFooter.appendChild(footerActions);
+
+        // Tab 2 Footer actions (Outline)
+        var outlineFooterActions = document.createElement("div");
+        outlineFooterActions.className = "cai-drawer-footer-actions";
+        outlineFooterActions.hidden = true;
+        var outlineInsertBtn = document.createElement("button");
+        outlineInsertBtn.type = "button";
+        outlineInsertBtn.className = "button button-primary";
+        outlineInsertBtn.disabled = true;
+        outlineInsertBtn.textContent = "插入到正文末尾";
+        var outlineUndoBtn = document.createElement("button");
+        outlineUndoBtn.type = "button";
+        outlineUndoBtn.className = "button button-secondary";
+        outlineUndoBtn.disabled = true;
+        outlineUndoBtn.textContent = "撤销本次插入";
+        outlineFooterActions.appendChild(outlineInsertBtn);
+        outlineFooterActions.appendChild(outlineUndoBtn);
+        drawerFooter.appendChild(outlineFooterActions);
+
+        // Tab 3 Footer actions (Rewrite)
+        var rewriteFooterActions = document.createElement("div");
+        rewriteFooterActions.className = "cai-drawer-footer-actions";
+        rewriteFooterActions.hidden = true;
+        var rewriteApplyBtn = document.createElement("button");
+        rewriteApplyBtn.type = "button";
+        rewriteApplyBtn.className = "button button-primary";
+        rewriteApplyBtn.disabled = true;
+        rewriteApplyBtn.textContent = "确认替换当前文本";
+        var rewriteUndoBtn = document.createElement("button");
+        rewriteUndoBtn.type = "button";
+        rewriteUndoBtn.className = "button button-secondary";
+        rewriteUndoBtn.disabled = true;
+        rewriteUndoBtn.textContent = "撤销本次替换";
+        rewriteFooterActions.appendChild(rewriteApplyBtn);
+        rewriteFooterActions.appendChild(rewriteUndoBtn);
+        drawerFooter.appendChild(rewriteFooterActions);
+
         panel.appendChild(drawerFooter);
 
         document.body.appendChild(backdrop);
 
+        function refreshBlockPickerOptions() {
+            var prevVal = blockSelect.value;
+            clearContainer(blockSelect);
+            var mdBlocks = listLiveMarkdownBlocks(bodyFieldName);
+            if (mdBlocks.length === 0) {
+                var emptyOpt = document.createElement("option");
+                emptyOpt.value = "";
+                emptyOpt.textContent = "当前正文暂无 Markdown 积木";
+                blockSelect.appendChild(emptyOpt);
+                loadBlockBtn.disabled = true;
+                return;
+            }
+            loadBlockBtn.disabled = false;
+            var hintOpt = document.createElement("option");
+            hintOpt.value = "";
+            hintOpt.textContent = "选择正文中的某个 Markdown 块（共 " + mdBlocks.length + " 块）";
+            blockSelect.appendChild(hintOpt);
+            mdBlocks.forEach(function (blk, seqIdx) {
+                var opt = document.createElement("option");
+                opt.value = blk.id;
+                var snippet = String(blk.text || "").replace(/\s+/g, " ").trim();
+                if (snippet.length > 28) snippet = snippet.slice(0, 28) + "…";
+                opt.textContent = "Markdown 块 #" + (seqIdx + 1) + (snippet ? (" · " + snippet) : " · （空块）");
+                if (prevVal && prevVal === blk.id) opt.selected = true;
+                blockSelect.appendChild(opt);
+            });
+        }
+
+        function syncTopicFromTitleIfEmpty() {
+            var titleEl = document.querySelector('#id_title, [name="title"]');
+            if (titleEl && !String(outlineTopicInput.value || "").trim() && String(titleEl.value || "").trim()) {
+                outlineTopicInput.value = String(titleEl.value || "").trim().slice(0, 300);
+            }
+        }
+
+        function switchTab(nextKey) {
+            if (!tabPanels[nextKey]) return;
+            activeTabKey = nextKey;
+            Object.keys(tabButtons).forEach(function (k) {
+                var active = k === nextKey;
+                tabButtons[k].classList.toggle("is-active", active);
+                tabButtons[k].setAttribute("aria-selected", active ? "true" : "false");
+                tabPanels[k].hidden = !active;
+            });
+            footerActions.hidden = nextKey !== "metadata";
+            outlineFooterActions.hidden = nextKey !== "outline";
+            rewriteFooterActions.hidden = nextKey !== "rewrite_selection";
+
+            if (nextKey === "metadata") {
+                footerNote.textContent = "采纳回填仅修改当前编辑界面，不会自动保存或发布；请核对后手动点击保存草稿或发布。";
+            } else if (nextKey === "outline") {
+                footerNote.textContent = "大纲插入将安全追加到正文末尾，绝不覆盖已有积木；请核对后手动保存。";
+                syncTopicFromTitleIfEmpty();
+            } else if (nextKey === "rewrite_selection") {
+                footerNote.textContent = "确认替换仅更新所选片段或单个 Markdown 块，绝不破坏相邻积木。";
+                refreshBlockPickerOptions();
+            } else if (nextKey === "structure_check") {
+                footerNote.textContent = "体检仅作参考，不阻断也不替代系统发布校验。";
+            }
+        }
+
+        Object.keys(tabButtons).forEach(function (k) {
+            tabButtons[k].addEventListener("click", function () {
+                switchTab(k);
+            });
+        });
+        switchTab(activeTabKey);
+
         function openDrawer() {
             backdrop.classList.add("is-open");
             backdrop.setAttribute("aria-hidden", "false");
+            if (activeTabKey === "outline") {
+                syncTopicFromTitleIfEmpty();
+            } else if (activeTabKey === "rewrite_selection") {
+                refreshBlockPickerOptions();
+            }
             closeBtn.focus();
         }
 
@@ -545,20 +1492,11 @@
         }
 
         function setFeedback(text, tone) {
-            if (!text) {
-                feedbackBox.hidden = true;
-                feedbackBox.textContent = "";
-                return;
-            }
-            feedbackBox.hidden = false;
-            feedbackBox.className = "cai-banner" + (tone ? " cai-banner--" + tone : "");
-            feedbackBox.textContent = text;
+            setBoxFeedback(feedbackBox, text, tone);
         }
 
         function clearResults() {
-            while (resultsBox.firstChild) {
-                resultsBox.removeChild(resultsBox.firstChild);
-            }
+            clearContainer(resultsBox);
         }
 
         function renderSuggestions(data) {
@@ -758,7 +1696,7 @@
         }
 
         function handleGenerate() {
-            if (!cfg.generateUrl) return;
+            if (!generateUrl) return;
             var blocks = collectLiveSourceBlocks(adapter.source_fields);
             if (!blocks || blocks.length === 0) {
                 setFeedback("当前编辑器正文积木为空，请先输入正文内容后再生成 AI 建议。", "warn");
@@ -769,36 +1707,15 @@
             applyBtn.disabled = true;
             setFeedback("正在提取正文摘要并生成元数据建议…", "ok");
 
-            var payload = {
-                type_key: adapter.type_key,
+            var payload = Object.assign(buildBasePayload(), {
                 template_key: tplSelect.value || "",
                 user_instruction: (instrInput.value || "").trim(),
                 allow_new_tags: Boolean(allowNewCheckbox.checked),
                 allow_external_ai: true,
                 blocks: blocks
-            };
-            if (routeCtx.mode === "edit") {
-                payload.page_id = routeCtx.pageId;
-            } else {
-                payload.parent_id = routeCtx.parentId;
-                payload.app_label = routeCtx.appLabel;
-                payload.model = routeCtx.model;
-            }
+            });
 
-            window.fetch(cfg.generateUrl, {
-                method: "POST",
-                credentials: "same-origin",
-                headers: {
-                    "Content-Type": "application/json",
-                    "X-CSRFToken": getCsrfToken(),
-                    "Accept": "application/json"
-                },
-                body: JSON.stringify(payload)
-            }).then(function (resp) {
-                return resp.json().then(function (data) {
-                    return { httpOk: resp.ok, data: data };
-                });
-            }).then(function (res) {
+            postJson(generateUrl, payload).then(function (res) {
                 if (!res.httpOk || !res.data || !res.data.ok) {
                     setFeedback((res.data && res.data.error) || "生成建议失败，请稍后重试。", "danger");
                     return;
@@ -881,35 +1798,30 @@
                 if (!targetEl) return;
                 var nextVal = suggestions[fname];
                 if (nextVal === undefined || nextVal === null) return;
-                var beforeVal = String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : "");
-                var shouldSyncNewSlug = false;
-                var slugEl = null;
-                if (fname === "title" && routeCtx.mode === "create") {
-                    slugEl = document.querySelector("#id_slug");
-                    if (slugEl && !String(slugEl.value || "").trim()) {
-                        shouldSyncNewSlug = true;
-                        // 先派发 focus 触发 Wagtail 8.1 原生 w-sync#check，允许后续由 title 自动推导新建页 slug
-                        targetEl.dispatchEvent(new Event("focus", { bubbles: true }));
-                    }
-                }
-                targetEl.value = String(nextVal);
-                targetEl.dispatchEvent(new Event("input", { bubbles: true }));
-                if (shouldSyncNewSlug) {
-                    targetEl.dispatchEvent(new Event("keyup", { bubbles: true }));
-                }
-                targetEl.dispatchEvent(new Event("change", { bubbles: true }));
-                if (shouldSyncNewSlug) {
-                    targetEl.dispatchEvent(new Event("blur", { bubbles: true }));
+                var titleSyncRes = null;
+                if (fname === "title") {
+                    titleSyncRes = applyTitleWithOptionalSlugSync(targetEl, nextVal, routeCtx.mode === "create");
+                } else {
+                    var beforeOther = String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : "");
+                    targetEl.value = String(nextVal);
+                    targetEl.dispatchEvent(new Event("input", { bubbles: true }));
+                    targetEl.dispatchEvent(new Event("change", { bubbles: true }));
+                    titleSyncRes = {
+                        before: beforeOther,
+                        applied: String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : ""),
+                        syncedNewSlug: false,
+                        slugEl: null
+                    };
                 }
                 snapshotItems.push({
                     kind: "input",
                     fieldName: fname,
                     label: spec.label || fname,
                     el: targetEl,
-                    before: beforeVal,
-                    applied: String(targetEl.value !== undefined && targetEl.value !== null ? targetEl.value : ""),
-                    syncedNewSlug: shouldSyncNewSlug,
-                    slugEl: slugEl
+                    before: titleSyncRes.before,
+                    applied: titleSyncRes.applied,
+                    syncedNewSlug: titleSyncRes.syncedNewSlug,
+                    slugEl: titleSyncRes.slugEl
                 });
                 appliedCount += 1;
             });
@@ -996,6 +1908,701 @@
         generateBtn.addEventListener("click", handleGenerate);
         applyBtn.addEventListener("click", handleApplyBackfill);
         undoBtn.addEventListener("click", handleUndoBackfill);
+
+        // ====================================================================
+        // Tab 2 事件与渲染：生成大纲
+        // ====================================================================
+        fillTitleBtn.addEventListener("click", function () {
+            var titleEl = document.querySelector('#id_title, [name="title"]');
+            var titleVal = titleEl ? String(titleEl.value || "").trim() : "";
+            if (!titleVal) {
+                setBoxFeedback(outlineFeedbackBox, "当前页面标题栏为空，请先填写标题或直接在此输入主题。", "warn");
+                return;
+            }
+            outlineTopicInput.value = titleVal.slice(0, 300);
+            setBoxFeedback(outlineFeedbackBox, "已从表单标题栏填入文章主题。", "ok");
+        });
+
+        function renderOutlineResult(data) {
+            clearContainer(outlineResultsBox);
+            lastOutlineResponse = data;
+            appendRuntimeMeta(outlineResultsBox, data, {
+                ai: "外部模型",
+                local: "本地结构化大纲骨架"
+            });
+
+            var titleCard = document.createElement("div");
+            titleCard.className = "cai-field-card";
+            var titleHead = document.createElement("div");
+            titleHead.className = "cai-field-card-head";
+            var titleLabel = document.createElement("strong");
+            titleLabel.className = "cai-issue-title";
+            titleLabel.textContent = "建议标题";
+            var adoptTitleBtn = document.createElement("button");
+            adoptTitleBtn.type = "button";
+            adoptTitleBtn.className = "button button-small button-secondary";
+            adoptTitleBtn.textContent = "一键采纳填标题";
+            adoptTitleBtn.addEventListener("click", function () {
+                var titleEl = document.querySelector('#id_title, [name="title"]');
+                if (!titleEl || !data.title_suggestion) {
+                    setBoxFeedback(outlineFeedbackBox, "未找到页面标题输入框。", "warn");
+                    return;
+                }
+                applyTitleWithOptionalSlugSync(titleEl, data.title_suggestion, routeCtx.mode === "create");
+                setBoxFeedback(outlineFeedbackBox, "已将建议标题填入当前页面标题栏（尚未保存）。", "ok");
+            });
+            titleHead.appendChild(titleLabel);
+            titleHead.appendChild(adoptTitleBtn);
+            titleCard.appendChild(titleHead);
+
+            var titlePreview = document.createElement("pre");
+            titlePreview.className = "cai-preview-text";
+            titlePreview.textContent = String(data.title_suggestion || "");
+            titleCard.appendChild(titlePreview);
+            outlineResultsBox.appendChild(titleCard);
+
+            var mdCard = document.createElement("div");
+            mdCard.className = "cai-field-card";
+            var mdHead = document.createElement("div");
+            mdHead.className = "cai-field-card-head";
+            var mdTitle = document.createElement("strong");
+            mdTitle.className = "cai-issue-title";
+            mdTitle.textContent = data.insert_mode === "guide_steps"
+                ? "大纲与指南步骤骨架预览"
+                : "文章大纲 Markdown 预览";
+            var copyOutlineBtn = document.createElement("button");
+            copyOutlineBtn.type = "button";
+            copyOutlineBtn.className = "button button-small button-secondary";
+            copyOutlineBtn.textContent = "一键复制";
+            copyOutlineBtn.addEventListener("click", function () {
+                copyTextToClipboard(String(data.outline_markdown || ""), copyOutlineBtn);
+            });
+            mdHead.appendChild(mdTitle);
+            mdHead.appendChild(copyOutlineBtn);
+            mdCard.appendChild(mdHead);
+
+            if (data.insert_mode === "guide_steps" && Array.isArray(data.blocks_to_insert)) {
+                var badgeRow = document.createElement("div");
+                badgeRow.className = "cai-note";
+                var stepCount = data.blocks_to_insert.filter(function (b) { return b && b.type === "step"; }).length;
+                var leadCount = data.blocks_to_insert.filter(function (b) { return b && b.type === "lead"; }).length;
+                badgeRow.textContent = "点击「插入到正文末尾」将顺序追加 " + leadCount + " 个导读卡片 + " + stepCount + " 个实操步骤卡片。";
+                mdCard.appendChild(badgeRow);
+            }
+
+            var mdPre = document.createElement("pre");
+            mdPre.className = "cai-preview-text";
+            mdPre.textContent = String(data.outline_markdown || "");
+            mdCard.appendChild(mdPre);
+            outlineResultsBox.appendChild(mdCard);
+
+            outlineInsertBtn.disabled = false;
+        }
+
+        outlineGenBtn.addEventListener("click", function () {
+            if (!outlineUrl) return;
+            var topic = String(outlineTopicInput.value || "").trim();
+            if (!topic) {
+                setBoxFeedback(outlineFeedbackBox, "请先输入文章主题（或点击「从标题栏填入」）。", "warn");
+                return;
+            }
+            outlineGenBtn.disabled = true;
+            outlineInsertBtn.disabled = true;
+            setBoxFeedback(outlineFeedbackBox, "正在生成文章大纲骨架…", "ok");
+
+            var payload = Object.assign(buildBasePayload(), {
+                style_key: outlineStyleSelect.value || "",
+                topic: topic,
+                key_points: String(outlinePointsInput.value || ""),
+                user_instruction: String(outlineInstrInput.value || "").trim(),
+                insert_mode: adapter.supports_guide_steps ? outlineInsertMode : "markdown",
+                template_key: tplSelect.value || "",
+                allow_external_ai: true
+            });
+
+            postJson(outlineUrl, payload).then(function (res) {
+                if (!res.httpOk || !res.data || !res.data.ok) {
+                    setBoxFeedback(outlineFeedbackBox, (res.data && res.data.error) || "大纲生成失败，请稍后重试。", "danger");
+                    return;
+                }
+                setBoxFeedback(outlineFeedbackBox, "", "");
+                renderOutlineResult(res.data);
+            }).catch(function () {
+                setBoxFeedback(outlineFeedbackBox, "请求大纲生成接口失败，请检查网络连接与登录状态。", "danger");
+            }).finally(function () {
+                outlineGenBtn.disabled = false;
+            });
+        });
+
+        outlineInsertBtn.addEventListener("click", function () {
+            if (!lastOutlineResponse) return;
+            var rootBlock = getStreamFieldRootBlock(bodyFieldName);
+            if (!rootBlock || typeof rootBlock.insert !== "function") {
+                setBoxFeedback(outlineFeedbackBox, "未找到正文 StreamField 编辑容器，请先点击「一键复制」后手动粘贴。", "warn");
+                return;
+            }
+            var blocksToInsert = Array.isArray(lastOutlineResponse.blocks_to_insert) && lastOutlineResponse.blocks_to_insert.length > 0
+                ? lastOutlineResponse.blocks_to_insert
+                : [{ type: "markdown", value: String(lastOutlineResponse.outline_markdown || "") }];
+            var beforeState = cloneJsonValue(rootBlock.getState() || []);
+            var insertedCount = 0;
+
+            blocksToInsert.forEach(function (blk) {
+                if (!blk || !blk.type) return;
+                var insertIndex = Array.isArray(rootBlock.children) ? rootBlock.children.length : 0;
+                var child = rootBlock.insert(prepareBlockForStreamInsert(blk), insertIndex, { animate: true, focus: false });
+                if (child && child.element) {
+                    child.element.querySelectorAll("textarea").forEach(function (ta) {
+                        ta.dispatchEvent(new Event("input", { bubbles: true }));
+                        ta.dispatchEvent(new Event("change", { bubbles: true }));
+                    });
+                }
+                insertedCount += 1;
+            });
+
+            if (insertedCount > 0) {
+                lastOutlineSnapshot = {
+                    fieldName: bodyFieldName,
+                    rootBlock: rootBlock,
+                    beforeState: beforeState,
+                    appliedState: readStreamFieldComparableState(bodyFieldName, rootBlock),
+                    insertedCount: insertedCount
+                };
+                outlineUndoBtn.disabled = false;
+                setBoxFeedback(
+                    outlineFeedbackBox,
+                    "已安全追加 " + insertedCount + " 个积木到正文末尾（未覆盖既有内容，请核对后手动保存）。",
+                    "ok"
+                );
+            }
+        });
+
+        outlineUndoBtn.addEventListener("click", function () {
+            if (!lastOutlineSnapshot || !lastOutlineSnapshot.rootBlock) return;
+            var snap = lastOutlineSnapshot;
+            var curState = readStreamFieldComparableState(snap.fieldName, snap.rootBlock);
+            lastOutlineSnapshot = null;
+            outlineUndoBtn.disabled = true;
+            if (curState !== snap.appliedState) {
+                setBoxFeedback(
+                    outlineFeedbackBox,
+                    "检测到正文在插入大纲后已被手动修改，已跳过撤销以保留你的最新编辑。",
+                    "warn"
+                );
+                return;
+            }
+            snap.rootBlock.setState(cloneJsonValue(snap.beforeState) || []);
+            setBoxFeedback(outlineFeedbackBox, "已撤销本次大纲插入，正文已恢复到插入前状态。", "ok");
+        });
+
+        // ====================================================================
+        // Tab 3 事件与渲染：段落改写
+        // ====================================================================
+        function updateCachedVditorSelection() {
+            var captured = captureActiveVditorSelection(bodyFieldName);
+            if (captured && captured.selectedText && captured.selectedText.trim()) {
+                cachedVditorSelection = captured;
+            }
+        }
+        document.addEventListener("selectionchange", updateCachedVditorSelection);
+        document.addEventListener("mouseup", updateCachedVditorSelection);
+        document.addEventListener("keyup", updateCachedVditorSelection);
+        triggerBtn.addEventListener("mousedown", updateCachedVditorSelection);
+        readSelBtn.addEventListener("mousedown", updateCachedVditorSelection);
+
+        function resetRewriteOutputs() {
+            lastRewriteResponse = null;
+            rewriteApplyBtn.disabled = true;
+            clearContainer(rewriteResultsBox);
+        }
+
+        function loadSelectionIntoRewrite(selObj) {
+            if (!selObj) return false;
+            var liveBlk = findLiveMarkdownBlock(bodyFieldName, selObj.blockId, selObj.blockIndex);
+            if (!liveBlk) return false;
+            var liveText = String(liveBlk.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            var matchStart = selObj.matchStart;
+            var matchEnd = selObj.matchEnd;
+            if (liveText.slice(matchStart, matchEnd) !== selObj.selectedText) {
+                var relocated = locateSelectionInMarkdown(liveText, selObj.selectedText, matchStart);
+                if (!relocated) return false;
+                matchStart = relocated.start;
+                matchEnd = relocated.end;
+            }
+            rewriteTarget = {
+                mode: "selection",
+                blockId: liveBlk.id,
+                blockIndex: liveBlk.index,
+                originalBlockText: liveText,
+                matchStart: matchStart,
+                matchEnd: matchEnd,
+                contextBefore: liveText.slice(Math.max(0, matchStart - 400), matchStart),
+                contextAfter: liveText.slice(matchEnd, Math.min(liveText.length, matchEnd + 400))
+            };
+            rewriteSourceTextarea.value = selObj.selectedText;
+            blockSelect.value = liveBlk.id;
+            rewriteSourceStatus.textContent = "已锁定：Markdown 块 #" + (liveBlk.index + 1) + " 中的局部选区（已自动抓取前后 400 字上下文）。";
+            resetRewriteOutputs();
+            return true;
+        }
+
+        readSelBtn.addEventListener("click", function () {
+            var liveSel = captureActiveVditorSelection(bodyFieldName);
+            if (liveSel && loadSelectionIntoRewrite(liveSel)) {
+                setBoxFeedback(rewriteFeedbackBox, "已读取当前 Vditor 选区及前后上下文。", "ok");
+                return;
+            }
+            if (cachedVditorSelection && loadSelectionIntoRewrite(cachedVditorSelection)) {
+                setBoxFeedback(rewriteFeedbackBox, "已读取最近一次 Vditor 选区及前后上下文。", "ok");
+                return;
+            }
+            setBoxFeedback(
+                rewriteFeedbackBox,
+                "未检测到 Vditor 编辑区内的选中文本。请先在正文 Markdown 块中拖选一段文字，或从下拉框选择整块载入。",
+                "warn"
+            );
+        });
+
+        function loadBlockIntoRewrite() {
+            var selectedId = blockSelect.value;
+            if (!selectedId) {
+                setBoxFeedback(rewriteFeedbackBox, "请先选择一个 Markdown 块。", "warn");
+                return;
+            }
+            var liveBlk = findLiveMarkdownBlock(bodyFieldName, selectedId, -1);
+            if (!liveBlk) {
+                setBoxFeedback(rewriteFeedbackBox, "所选 Markdown 块已不存在，已刷新列表。", "warn");
+                refreshBlockPickerOptions();
+                return;
+            }
+            var text = String(liveBlk.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            if (!text.trim()) {
+                setBoxFeedback(rewriteFeedbackBox, "所选 Markdown 块内容为空，请先输入文字后再改写。", "warn");
+                return;
+            }
+            rewriteTarget = {
+                mode: "whole_block",
+                blockId: liveBlk.id,
+                blockIndex: liveBlk.index,
+                originalBlockText: text,
+                matchStart: 0,
+                matchEnd: text.length,
+                contextBefore: "",
+                contextAfter: ""
+            };
+            rewriteSourceTextarea.value = text;
+            rewriteSourceStatus.textContent = "已锁定：Markdown 块 #" + (liveBlk.index + 1) + " 整块文本（点击替换将更新该整块）。";
+            resetRewriteOutputs();
+            setBoxFeedback(rewriteFeedbackBox, "已载入所选 Markdown 块全部文本。", "ok");
+        }
+
+        loadBlockBtn.addEventListener("click", loadBlockIntoRewrite);
+        blockSelect.addEventListener("change", function () {
+            if (blockSelect.value) {
+                loadBlockIntoRewrite();
+            }
+        });
+
+        rewriteSourceTextarea.addEventListener("input", function () {
+            if (rewriteTarget.mode !== "manual") {
+                var cur = String(rewriteSourceTextarea.value || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+                var expected = rewriteTarget.originalBlockText.slice(rewriteTarget.matchStart, rewriteTarget.matchEnd);
+                if (cur !== expected) {
+                    rewriteTarget = {
+                        mode: "manual",
+                        blockId: rewriteTarget.blockId,
+                        blockIndex: rewriteTarget.blockIndex,
+                        originalBlockText: "",
+                        matchStart: 0,
+                        matchEnd: 0,
+                        contextBefore: "",
+                        contextAfter: ""
+                    };
+                    rewriteSourceStatus.textContent = "当前为手动编辑原文模式（生成后可通过「一键复制建议稿」手动粘贴，或尝试定位块内唯一匹配）。";
+                }
+            }
+        });
+
+        function renderRewriteResult(data) {
+            clearContainer(rewriteResultsBox);
+            lastRewriteResponse = data;
+            appendRuntimeMeta(rewriteResultsBox, data, {
+                ai: "外部模型",
+                local: "本地确定性规整"
+            });
+
+            if (data.preserved_media_refs === false || (data.missing_media_count && data.missing_media_count > 0)) {
+                var mediaWarn = document.createElement("div");
+                mediaWarn.className = "cai-banner cai-banner--danger";
+                mediaWarn.textContent = "警告：AI 改写结果可能遗漏了原文中的 " + (data.missing_media_count || 1) + " 处图片或附件引用！请仔细核对下方差异后再决定是否替换。";
+                rewriteResultsBox.appendChild(mediaWarn);
+            }
+
+            if (data.change_summary) {
+                var summaryCard = document.createElement("div");
+                summaryCard.className = "cai-banner cai-banner--ok";
+                summaryCard.textContent = "改动说明：" + data.change_summary;
+                rewriteResultsBox.appendChild(summaryCard);
+            }
+
+            var viewBar = document.createElement("div");
+            viewBar.className = "cai-field-label-row";
+            var viewSeg = document.createElement("div");
+            viewSeg.className = "cai-segmented";
+            var diffPane = document.createElement("div");
+            var colsPane = document.createElement("div");
+            var viewButtons = [];
+            var viewModes = [
+                { id: "both", label: "同时显示" },
+                { id: "diff", label: "行级 Diff" },
+                { id: "columns", label: "双栏对比" }
+            ];
+            function applyDiffViewMode(modeId) {
+                activeDiffView = modeId;
+                diffPane.hidden = modeId === "columns";
+                colsPane.hidden = modeId === "diff";
+                viewButtons.forEach(function (item) {
+                    item.btn.classList.toggle("is-active", item.id === modeId);
+                });
+            }
+            viewModes.forEach(function (vm) {
+                var b = document.createElement("button");
+                b.type = "button";
+                b.className = "cai-segmented-btn";
+                b.textContent = vm.label;
+                b.addEventListener("click", function () {
+                    applyDiffViewMode(vm.id);
+                });
+                viewButtons.push({ id: vm.id, btn: b });
+                viewSeg.appendChild(b);
+            });
+            var copyRewriteBtn = document.createElement("button");
+            copyRewriteBtn.type = "button";
+            copyRewriteBtn.className = "button button-small button-secondary";
+            copyRewriteBtn.textContent = "一键复制建议稿";
+            copyRewriteBtn.addEventListener("click", function () {
+                copyTextToClipboard(String(data.rewritten_text || ""), copyRewriteBtn);
+            });
+            viewBar.appendChild(viewSeg);
+            viewBar.appendChild(copyRewriteBtn);
+            rewriteResultsBox.appendChild(viewBar);
+
+            // 行级 Diff 视图（绿增红删）
+            var diffCard = document.createElement("div");
+            diffCard.className = "cai-field-card";
+            var diffHeadTitle = document.createElement("strong");
+            diffHeadTitle.className = "cai-issue-title";
+            diffHeadTitle.textContent = "行级 Diff（绿色新增 / 红色删除）";
+            diffCard.appendChild(diffHeadTitle);
+            var diffBox = document.createElement("div");
+            diffBox.className = "cai-diff-box";
+            var diffLines = Array.isArray(data.diff_lines) ? data.diff_lines : [];
+            if (diffLines.length === 0) {
+                var noDiff = document.createElement("div");
+                noDiff.className = "cai-note";
+                noDiff.textContent = "内容无行级变化。";
+                diffBox.appendChild(noDiff);
+            } else {
+                diffLines.forEach(function (dl) {
+                    var dtype = dl && dl.type ? dl.type : "equal";
+                    var row = document.createElement("div");
+                    row.className = "cai-diff-line cai-diff-line--" + dtype;
+                    var marker = document.createElement("span");
+                    marker.className = "cai-diff-marker";
+                    marker.textContent = dtype === "insert" ? "+" : (dtype === "delete" ? "-" : " ");
+                    var txt = document.createElement("span");
+                    txt.className = "cai-diff-text";
+                    txt.textContent = String((dl && dl.text) || "");
+                    row.appendChild(marker);
+                    row.appendChild(txt);
+                    diffBox.appendChild(row);
+                });
+            }
+            diffCard.appendChild(diffBox);
+            diffPane.appendChild(diffCard);
+            rewriteResultsBox.appendChild(diffPane);
+
+            // 双栏对比视图（390px 窄屏自动上下堆叠）
+            var colsWrap = document.createElement("div");
+            colsWrap.className = "cai-diff-columns";
+            var colOrig = document.createElement("div");
+            colOrig.className = "cai-diff-col";
+            var colOrigTitle = document.createElement("div");
+            colOrigTitle.className = "cai-diff-col-title";
+            colOrigTitle.textContent = "原文";
+            var colOrigPre = document.createElement("pre");
+            colOrigPre.className = "cai-preview-text";
+            colOrigPre.textContent = String(data.original_text || "");
+            colOrig.appendChild(colOrigTitle);
+            colOrig.appendChild(colOrigPre);
+
+            var colNew = document.createElement("div");
+            colNew.className = "cai-diff-col";
+            var colNewTitle = document.createElement("div");
+            colNewTitle.className = "cai-diff-col-title";
+            colNewTitle.textContent = "建议稿";
+            var colNewPre = document.createElement("pre");
+            colNewPre.className = "cai-preview-text";
+            colNewPre.textContent = String(data.rewritten_text || "");
+            colNew.appendChild(colNewTitle);
+            colNew.appendChild(colNewPre);
+
+            colsWrap.appendChild(colOrig);
+            colsWrap.appendChild(colNew);
+            colsPane.appendChild(colsWrap);
+            rewriteResultsBox.appendChild(colsPane);
+
+            applyDiffViewMode(activeDiffView);
+            rewriteApplyBtn.disabled = false;
+        }
+
+        rewriteGenBtn.addEventListener("click", function () {
+            if (!rewriteUrl) return;
+            var selectedText = String(rewriteSourceTextarea.value || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            if (!selectedText.trim()) {
+                setBoxFeedback(rewriteFeedbackBox, "请先读取 Vditor 选区、载入 Markdown 块或输入待改写文本。", "warn");
+                return;
+            }
+            rewriteGenBtn.disabled = true;
+            rewriteApplyBtn.disabled = true;
+            setBoxFeedback(rewriteFeedbackBox, "正在生成改写对比…", "ok");
+
+            var payload = Object.assign(buildBasePayload(), {
+                selected_text: selectedText,
+                action: selectedRewriteAction,
+                context_before: rewriteTarget.contextBefore || "",
+                context_after: rewriteTarget.contextAfter || "",
+                user_instruction: String(rewriteInstrInput.value || "").trim(),
+                template_key: tplSelect.value || "",
+                allow_external_ai: true
+            });
+
+            postJson(rewriteUrl, payload).then(function (res) {
+                if (!res.httpOk || !res.data || !res.data.ok) {
+                    setBoxFeedback(rewriteFeedbackBox, (res.data && res.data.error) || "段落改写失败，请稍后重试。", "danger");
+                    return;
+                }
+                setBoxFeedback(rewriteFeedbackBox, "", "");
+                renderRewriteResult(res.data);
+            }).catch(function () {
+                setBoxFeedback(rewriteFeedbackBox, "请求段落改写接口失败，请检查网络连接与登录状态。", "danger");
+            }).finally(function () {
+                rewriteGenBtn.disabled = false;
+            });
+        });
+
+        rewriteApplyBtn.addEventListener("click", function () {
+            if (!lastRewriteResponse || typeof lastRewriteResponse.rewritten_text !== "string") return;
+            var origText = String(lastRewriteResponse.original_text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            var newText = String(lastRewriteResponse.rewritten_text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            var liveBlk = findLiveMarkdownBlock(bodyFieldName, rewriteTarget.blockId, rewriteTarget.blockIndex);
+            if (!liveBlk) {
+                setBoxFeedback(rewriteFeedbackBox, "未锁定目标正文 Markdown 块，请点击「一键复制建议稿」手动粘贴。", "warn");
+                return;
+            }
+            var curBlockText = String(liveBlk.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            var nextBlockText = "";
+
+            if (rewriteTarget.mode === "whole_block") {
+                if (curBlockText !== origText) {
+                    setBoxFeedback(rewriteFeedbackBox, "检测到目标 Markdown 块内容已变化，为防误覆盖已中止替换，请重新载入或一键复制。", "warn");
+                    return;
+                }
+                nextBlockText = newText;
+            } else if (rewriteTarget.mode === "selection") {
+                if (curBlockText.slice(rewriteTarget.matchStart, rewriteTarget.matchEnd) === origText) {
+                    nextBlockText =
+                        curBlockText.slice(0, rewriteTarget.matchStart) +
+                        newText +
+                        curBlockText.slice(rewriteTarget.matchEnd);
+                } else {
+                    var relocated = locateSelectionInMarkdown(curBlockText, origText, rewriteTarget.matchStart);
+                    if (!relocated) {
+                        setBoxFeedback(rewriteFeedbackBox, "正文选区原文已发生变化，无法精确定位替换位置，请重新读取选区或一键复制。", "warn");
+                        return;
+                    }
+                    nextBlockText =
+                        curBlockText.slice(0, relocated.start) +
+                        newText +
+                        curBlockText.slice(relocated.end);
+                }
+            } else {
+                // 手动编辑模式：仅当目标块内存在唯一精确匹配时安全替换，否则引导手动复制
+                var firstIdx = curBlockText.indexOf(origText);
+                var secondIdx = firstIdx !== -1 ? curBlockText.indexOf(origText, firstIdx + Math.max(1, origText.length)) : -1;
+                if (firstIdx === -1 || secondIdx !== -1) {
+                    setBoxFeedback(rewriteFeedbackBox, "当前文本为手动输入或存在多处重复，请点击「一键复制建议稿」手动替换。", "warn");
+                    return;
+                }
+                nextBlockText =
+                    curBlockText.slice(0, firstIdx) +
+                    newText +
+                    curBlockText.slice(firstIdx + origText.length);
+            }
+
+            if (!setMarkdownBlockText(bodyFieldName, liveBlk, nextBlockText)) {
+                setBoxFeedback(rewriteFeedbackBox, "写入目标 Markdown 块失败，请点击「一键复制建议稿」手动粘贴。", "danger");
+                return;
+            }
+
+            lastRewriteSnapshot = {
+                fieldName: bodyFieldName,
+                blockId: liveBlk.id,
+                blockIndex: liveBlk.index,
+                beforeBlockText: curBlockText,
+                appliedBlockText: nextBlockText
+            };
+            rewriteUndoBtn.disabled = false;
+            refreshBlockPickerOptions();
+            setBoxFeedback(rewriteFeedbackBox, "已替换 Markdown 块 #" + (liveBlk.index + 1) + " 中的对应文本（未破坏相邻积木，请核对后手动保存）。", "ok");
+        });
+
+        rewriteUndoBtn.addEventListener("click", function () {
+            if (!lastRewriteSnapshot) return;
+            var snap = lastRewriteSnapshot;
+            lastRewriteSnapshot = null;
+            rewriteUndoBtn.disabled = true;
+            var liveBlk = findLiveMarkdownBlock(snap.fieldName, snap.blockId, snap.blockIndex);
+            if (!liveBlk) {
+                setBoxFeedback(rewriteFeedbackBox, "目标 Markdown 块已不存在，无法撤销。", "warn");
+                return;
+            }
+            var curText = String(liveBlk.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            if (curText !== snap.appliedBlockText) {
+                setBoxFeedback(rewriteFeedbackBox, "检测到该 Markdown 块在替换后已被手动编辑，已跳过撤销以保留你的最新内容。", "warn");
+                return;
+            }
+            setMarkdownBlockText(snap.fieldName, liveBlk, snap.beforeBlockText);
+            refreshBlockPickerOptions();
+            setBoxFeedback(rewriteFeedbackBox, "已撤销本次段落替换，恢复替换前原文。", "ok");
+        });
+
+        // ====================================================================
+        // Tab 4 事件与渲染：发布体检
+        // ====================================================================
+        function createIssueCard(issue) {
+            var sev = String((issue && issue.severity) || "suggestion");
+            var card = document.createElement("div");
+            card.className = "cai-issue-card cai-issue-card--" + sev;
+            var head = document.createElement("div");
+            head.className = "cai-issue-head";
+            var titleEl = document.createElement("h4");
+            titleEl.className = "cai-issue-title";
+            titleEl.textContent = String((issue && issue.title) || "");
+            var badge = document.createElement("span");
+            badge.className = "cai-badge " + (
+                sev === "warning" ? "cai-badge--warn" : (sev === "pass" ? "cai-badge--ok" : "cai-badge--info")
+            );
+            badge.textContent = sev === "warning" ? "需关注" : (sev === "pass" ? "已通过" : "优化建议");
+            head.appendChild(titleEl);
+            head.appendChild(badge);
+            card.appendChild(head);
+            if (issue && issue.detail) {
+                var detailEl = document.createElement("p");
+                detailEl.className = "cai-issue-detail";
+                detailEl.textContent = String(issue.detail);
+                card.appendChild(detailEl);
+            }
+            return card;
+        }
+
+        function renderStructureCheckResult(data) {
+            clearContainer(checkResultsBox);
+            appendRuntimeMeta(checkResultsBox, data, {
+                "local+ai": "本地确定性规则 + AI 深度审读",
+                "local": "本地确定性规则（零外发）"
+            });
+
+            var stats = data.stats || {};
+            var counts = data.summary_counts || {};
+            var statsGrid = document.createElement("div");
+            statsGrid.className = "cai-stats-grid";
+            [
+                { label: "有效字数", value: stats.plain_text_chars != null ? stats.plain_text_chars : 0 },
+                { label: "积木数", value: stats.block_count != null ? stats.block_count : 0 },
+                { label: "标题数", value: stats.heading_count != null ? stats.heading_count : 0 },
+                { label: "需关注", value: counts.warning != null ? counts.warning : 0 },
+                { label: "优化建议", value: counts.suggestion != null ? counts.suggestion : 0 },
+                { label: "已通过", value: counts.pass != null ? counts.pass : 0 }
+            ].forEach(function (item) {
+                var tile = document.createElement("div");
+                tile.className = "cai-stat-tile";
+                var val = document.createElement("div");
+                val.className = "cai-stat-value";
+                val.textContent = String(item.value);
+                var lbl = document.createElement("div");
+                lbl.className = "cai-stat-label";
+                lbl.textContent = item.label;
+                tile.appendChild(val);
+                tile.appendChild(lbl);
+                statsGrid.appendChild(tile);
+            });
+            checkResultsBox.appendChild(statsGrid);
+
+            var issues = Array.isArray(data.issues) ? data.issues : [];
+            var warnItems = issues.filter(function (i) { return i && i.severity === "warning"; });
+            var suggItems = issues.filter(function (i) { return i && i.severity === "suggestion"; });
+            var passItems = issues.filter(function (i) { return i && i.severity === "pass"; });
+
+            if (warnItems.length > 0) {
+                var warnGroup = document.createElement("div");
+                warnGroup.className = "cai-issue-group";
+                warnItems.forEach(function (it) { warnGroup.appendChild(createIssueCard(it)); });
+                checkResultsBox.appendChild(warnGroup);
+            }
+
+            if (suggItems.length > 0) {
+                var suggGroup = document.createElement("div");
+                suggGroup.className = "cai-issue-group";
+                suggItems.forEach(function (it) { suggGroup.appendChild(createIssueCard(it)); });
+                checkResultsBox.appendChild(suggGroup);
+            }
+
+            if (passItems.length > 0) {
+                var passDetails = document.createElement("details");
+                passDetails.className = "cai-pass-details";
+                var passSummary = document.createElement("summary");
+                passSummary.className = "cai-pass-summary";
+                passSummary.textContent = "已通过检查项（" + passItems.length + " 项，点击展开）";
+                passDetails.appendChild(passSummary);
+                var passGroup = document.createElement("div");
+                passGroup.className = "cai-issue-group";
+                passItems.forEach(function (it) { passGroup.appendChild(createIssueCard(it)); });
+                passDetails.appendChild(passGroup);
+                checkResultsBox.appendChild(passDetails);
+            }
+
+            var disclaimer = document.createElement("p");
+            disclaimer.className = "cai-note";
+            disclaimer.textContent = "体检仅作参考，不阻断也不替代系统发布校验。";
+            checkResultsBox.appendChild(disclaimer);
+        }
+
+        runCheckBtn.addEventListener("click", function () {
+            if (!structureCheckUrl) return;
+            runCheckBtn.disabled = true;
+            setBoxFeedback(checkFeedbackBox, "正在采集当前页面正文与元数据执行发布前体检…", "ok");
+
+            var payload = Object.assign(buildBasePayload(), {
+                blocks: collectLiveSourceBlocks(adapter.source_fields),
+                meta: collectLivePageMeta(adapter),
+                include_ai_review: Boolean(aiReviewCheckbox.checked),
+                template_key: tplSelect.value || ""
+            });
+
+            postJson(structureCheckUrl, payload).then(function (res) {
+                if (!res.httpOk || !res.data || !res.data.ok) {
+                    setBoxFeedback(checkFeedbackBox, (res.data && res.data.error) || "发布前体检失败，请稍后重试。", "danger");
+                    return;
+                }
+                setBoxFeedback(checkFeedbackBox, "", "");
+                renderStructureCheckResult(res.data);
+            }).catch(function () {
+                setBoxFeedback(checkFeedbackBox, "请求发布前体检接口失败，请检查网络连接与登录状态。", "danger");
+            }).finally(function () {
+                runCheckBtn.disabled = false;
+            });
+        });
     }
 
     function bootstrapAssistant() {

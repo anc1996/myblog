@@ -4,6 +4,10 @@ GuidePage 的全站 AI 创作助手适配器。
 除基础标题、摘要、标签与 SEO 描述外，额外声明专题指南特有的
 `difficulty`（难度等级）与 `estimated_minutes`（预估实操耗时）结构化扩展字段，
 并提供带中文同义词兼容与确定性本地兜底估算的清洗器 `sanitize_guide_extra_fields`。
+
+第 2 期新增写作辅助与发布前结构体检能力：
+- 声明 `supports_guide_steps=True` 与 `default_outline_style="practical_guide"`；
+- `check_guide_structure`：在后台预检专题指南发布门禁（`topic` 与至少 1 个 `step` 积木）。
 """
 
 import math
@@ -169,6 +173,131 @@ def sanitize_guide_extra_fields(fields_out: dict[str, Any], context: dict[str, A
     return sanitized
 
 
+def _normalize_structure_inputs(
+    blocks: Any = None,
+    extraction: Any = None,
+    meta: dict[str, Any] | None = None,
+    kwargs: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], Any, dict[str, Any]]:
+    """兼容位置参数、关键字参数与单字典上下文等多种调用约定。"""
+    extra_kw = kwargs or {}
+    if blocks is None and "blocks" in extra_kw:
+        blocks = extra_kw["blocks"]
+    if extraction is None and "extraction" in extra_kw:
+        extraction = extra_kw["extraction"]
+    if meta is None and "meta" in extra_kw:
+        meta = extra_kw["meta"]
+
+    if (
+        extraction is None
+        and meta is None
+        and isinstance(blocks, dict)
+        and any(k in blocks for k in ("blocks", "extraction", "extraction_stats", "meta"))
+    ):
+        ctx = blocks
+        blocks = ctx.get("blocks")
+        extraction = ctx.get("extraction") or ctx.get("extraction_stats")
+        meta = ctx.get("meta") or ctx.get("page_meta")
+    else:
+        candidates = [item for item in (blocks, extraction, meta) if item is not None]
+        if len(candidates) >= 2 and not isinstance(blocks, (list, tuple)):
+            resolved_blocks: Any = None
+            resolved_extraction: Any = None
+            resolved_meta: dict[str, Any] | None = None
+            for item in candidates:
+                if isinstance(item, (list, tuple)) and resolved_blocks is None:
+                    resolved_blocks = item
+                elif (hasattr(item, "block_type_counts") or (isinstance(item, dict) and "block_type_counts" in item)) and resolved_extraction is None:
+                    resolved_extraction = item
+                elif isinstance(item, dict) and resolved_meta is None:
+                    resolved_meta = item
+            if resolved_blocks is not None or resolved_extraction is not None:
+                blocks = resolved_blocks
+                extraction = resolved_extraction
+                meta = resolved_meta
+
+    block_list = [item for item in (blocks or []) if isinstance(item, dict)] if isinstance(blocks, (list, tuple)) else []
+    meta_dict = meta if isinstance(meta, dict) else {}
+    return block_list, extraction, meta_dict
+
+
+def _count_step_blocks(blocks: list[dict[str, Any]], extraction: Any) -> int:
+    """从 extraction.block_type_counts 或原始 blocks 统计实操步骤（step）积木数量。"""
+    extraction_steps = 0
+    if extraction is not None:
+        counts = (
+            extraction.get("block_type_counts")
+            if isinstance(extraction, dict)
+            else getattr(extraction, "block_type_counts", None)
+        ) or {}
+        try:
+            extraction_steps = max(0, int(counts.get("step", 0) or 0))
+        except (TypeError, ValueError):
+            extraction_steps = 0
+
+    raw_steps = sum(
+        1
+        for item in blocks
+        if str(item.get("type") or "").strip().lower() == "step"
+    )
+    return max(extraction_steps, raw_steps)
+
+
+def check_guide_structure(
+    blocks: Any = None,
+    extraction: Any = None,
+    meta: dict[str, Any] | None = None,
+    **kwargs: Any,
+) -> list[dict[str, str]]:
+    """GuidePage 专属发布前结构体检规则（提前预警 GuidePage 发布门禁要求）。"""
+    block_list, resolved_extraction, meta_dict = _normalize_structure_inputs(
+        blocks=blocks,
+        extraction=extraction,
+        meta=meta,
+        kwargs=kwargs,
+    )
+    findings: list[dict[str, str]] = []
+
+    has_step = _count_step_blocks(block_list, resolved_extraction) >= 1
+    extra = meta_dict.get("extra") if isinstance(meta_dict.get("extra"), dict) else {}
+    raw_topic = extra.get("topic") if "topic" in extra else meta_dict.get("topic")
+    has_topic = bool(str(raw_topic).strip()) if raw_topic is not None else False
+
+    if not has_step:
+        findings.append(
+            {
+                "level": "warning",
+                "code": "guide_missing_step",
+                "title": "缺少实操步骤积木",
+                "message": "专题指南发布前必须包含至少 1 个「实操步骤（step）」积木，否则将被发布门禁拦截。",
+                "field": "body",
+            }
+        )
+
+    if not has_topic:
+        findings.append(
+            {
+                "level": "warning",
+                "code": "guide_missing_topic",
+                "title": "未绑定专栏主题",
+                "message": "尚未选择所属专栏主题（topic），正式发布前需先绑定主题。",
+                "field": "topic",
+            }
+        )
+
+    if has_step and has_topic:
+        findings.append(
+            {
+                "level": "pass",
+                "code": "guide_publish_ready",
+                "title": "专题指南门禁预检通过",
+                "message": "已具备专题指南所需专栏主题与实操步骤积木。",
+            }
+        )
+
+    return findings
+
+
 def build_guide_ai_adapter() -> AIPageAdapter:
     """构造 GuidePage 的 AI 创作助手字段契约与扩展字段清洗器。"""
     return AIPageAdapter(
@@ -241,10 +370,13 @@ def build_guide_ai_adapter() -> AIPageAdapter:
                 default_value=15,
             ),
         ),
-        supported_abilities=("metadata",),
+        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check"),
+        supports_guide_steps=True,
         default_template_key="guide_practical",
+        default_outline_style="practical_guide",
         extra_schema_properties=dict(GUIDE_EXTRA_SCHEMA_PROPERTIES),
         extra_field_sanitizer=sanitize_guide_extra_fields,
+        structure_check_rules=check_guide_structure,
     )
 
 

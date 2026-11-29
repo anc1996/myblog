@@ -63,6 +63,13 @@ from content_ai.services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
+from content_ai.writing import (
+    OUTLINE_STYLES,
+    REWRITE_ACTIONS,
+    check_page_structure,
+    generate_page_outline,
+    rewrite_page_selection,
+)
 from content_lifecycle.permissions import ensure_author_role_infrastructure
 from content_lifecycle.recycle import RecycleService
 from guides.models import GuideIndexPage, GuidePage, GuideTopic
@@ -1484,3 +1491,850 @@ class ContentAISecurityHardeningRegressionTests(TestCase):
         html = resp.content.decode("utf-8")
         self.assertIn("admin-content-ai.css", html)
         self.assertIn("admin-ai-assistant.js", html)
+
+
+# ==============================================================================
+# 8. 第 2 期：大纲骨架、局部改写双栏 Diff 与发布前结构体检
+# ==============================================================================
+
+
+@override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)
+class ContentAIPhase2WritingAssistantTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.infra = ensure_author_role_infrastructure()
+        cls.authors_group = cls.infra["authors_group"]
+        cls.editors_group, _ = Group.objects.get_or_create(name="ContentAIPhase2Editors")
+        access_admin_perm = Permission.objects.get(
+            content_type__app_label="wagtailadmin",
+            codename="access_admin",
+        )
+        cls.use_ai_perm = Permission.objects.get(
+            content_type__app_label="content_ai",
+            codename="use_ai_assistant",
+        )
+        cls.editors_group.permissions.add(access_admin_perm)
+        cls.authors_group.permissions.add(cls.use_ai_perm)
+
+        cls.site, cls.home = _ensure_site_and_home()
+        cls.blog_idx = BlogIndexPage(title="二期测试博客栏目", slug=f"p2-blog-idx-{uuid4().hex[:6]}")
+        cls.home.add_child(instance=cls.blog_idx)
+        cls.blog_idx.save_revision().publish()
+
+        cls.guide_idx = GuideIndexPage(title="二期测试指南栏目", slug=f"p2-guide-idx-{uuid4().hex[:6]}")
+        cls.home.add_child(instance=cls.guide_idx)
+        cls.guide_idx.save_revision().publish()
+
+        cls.port_idx = PortfolioIndexPage(title="二期测试项目栏目", slug=f"p2-port-idx-{uuid4().hex[:6]}")
+        cls.home.add_child(instance=cls.port_idx)
+        cls.port_idx.save_revision().publish()
+
+        cls.topic = GuideTopic.objects.create(name="二期测试专题", slug=f"p2-topic-{uuid4().hex[:6]}")
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        suffix = uuid4().hex[:6]
+        self.superuser = User.objects.create_superuser(
+            username=f"p2_su_{suffix}",
+            email=f"p2_su_{suffix}@example.com",
+            password="Password123!",
+        )
+        self.editor_no_ai = User.objects.create_user(
+            username=f"p2_ed_{suffix}",
+            password="Password123!",
+            is_staff=True,
+        )
+        self.editor_no_ai.groups.add(self.editors_group)
+
+        self.author_a = User.objects.create_user(
+            username=f"p2_auth_a_{suffix}",
+            password="Password123!",
+        )
+        self.author_a.groups.add(self.authors_group)
+
+        self.author_b = User.objects.create_user(
+            username=f"p2_auth_b_{suffix}",
+            password="Password123!",
+        )
+        self.author_b.groups.add(self.authors_group)
+
+        self.channel = _make_encrypted_channel(name=f"二期运行渠道-{suffix}", models=["gpt-4o-mini"])
+        self.site_cfg = AIServiceSettings.objects.create(
+            site=self.site,
+            ai_enabled=True,
+            text_channel=self.channel,
+            text_model="gpt-4o-mini",
+        )
+        self.client = Client(HTTP_HOST="localhost")
+
+    def _create_blog_for(self, owner: User, title: str = "二期博客文章") -> BlogPage:
+        page = BlogPage(
+            title=title,
+            slug=f"p2-blog-{uuid4().hex[:6]}",
+            owner=owner,
+            live=False,
+            body=[("markdown", {"markdown": "## 正文小节\n\n" + ("这是用于二期自动化回归测试的充足正文说明内容。" * 4)})],
+        )
+        self.blog_idx.add_child(instance=page)
+        page.save_revision(user=owner)
+        page.refresh_from_db()
+        return page
+
+    def _create_guide_for(self, owner: User, title: str = "二期实操指南") -> GuidePage:
+        page = GuidePage(
+            title=title,
+            slug=f"p2-guide-{uuid4().hex[:6]}",
+            owner=owner,
+            live=False,
+            topic=self.topic,
+            body=[("step", {"step_number": "1", "title": "初始化", "content": "<p>完成环境检查与初始化步骤。</p>"})],
+        )
+        self.guide_idx.add_child(instance=page)
+        page.save_revision(user=owner)
+        page.refresh_from_db()
+        return page
+
+    def _create_project_for(self, owner: User, title: str = "二期开源项目") -> ProjectPage:
+        page = ProjectPage(
+            title=title,
+            slug=f"p2-proj-{uuid4().hex[:6]}",
+            owner=owner,
+            live=False,
+            body=[("markdown", {"markdown": "## 项目简介\n\n" + ("围绕 PostgreSQL 与 Wagtail 打造的开源组件。" * 4)})],
+        )
+        self.port_idx.add_child(instance=page)
+        page.save_revision(user=owner)
+        page.refresh_from_db()
+        return page
+
+    def test_bootstrap_phase2_payload_and_adapter_capabilities(self):
+        blog_page = self._create_blog_for(self.author_a)
+        guide_page = self._create_guide_for(self.superuser)
+        bootstrap_url = reverse("content_ai_editor_bootstrap")
+
+        self.client.force_login(self.author_a)
+        r_blog = self.client.get(bootstrap_url, {"page_id": blog_page.pk})
+        self.assertEqual(r_blog.status_code, 200, r_blog.content)
+        blog_data = r_blog.json()
+        self.assertTrue(blog_data["supported"])
+        self.assertFalse(blog_data["adapter"]["supports_guide_steps"])
+        self.assertEqual(len(blog_data["outline_styles"]), 5)
+        self.assertEqual([item["id"] for item in blog_data["outline_styles"]], [item["id"] for item in OUTLINE_STYLES])
+        self.assertEqual(len(blog_data["rewrite_actions"]), 6)
+        self.assertEqual([item["id"] for item in blog_data["rewrite_actions"]], [item["id"] for item in REWRITE_ACTIONS])
+        self.assertEqual(
+            set(blog_data["endpoints"].keys()),
+            {"generate", "outline", "rewrite", "structure_check"},
+        )
+        self.assertEqual(blog_data["endpoints"]["outline"], reverse("content_ai_editor_outline"))
+        self.assertEqual(blog_data["endpoints"]["rewrite"], reverse("content_ai_editor_rewrite"))
+        self.assertEqual(blog_data["endpoints"]["structure_check"], reverse("content_ai_editor_structure_check"))
+
+        self.client.force_login(self.superuser)
+        r_guide = self.client.get(bootstrap_url, {"page_id": guide_page.pk})
+        self.assertEqual(r_guide.status_code, 200, r_guide.content)
+        guide_data = r_guide.json()
+        self.assertTrue(guide_data["supported"])
+        self.assertTrue(guide_data["adapter"]["supports_guide_steps"])
+
+    def test_phase2_endpoints_permission_csrf_and_unsupported_adapter(self):
+        page_a = self._create_blog_for(self.author_a, "作者A文章")
+        page_b = self._create_blog_for(self.author_b, "作者B文章")
+        endpoint_payloads = (
+            (reverse("content_ai_editor_outline"), {"topic": "架构演进大纲", "allow_external_ai": False}),
+            (
+                reverse("content_ai_editor_rewrite"),
+                {"selected_text": "原始待润色段落文本内容。", "action": "proofread", "allow_external_ai": False},
+            ),
+            (
+                reverse("content_ai_editor_structure_check"),
+                {
+                    "blocks": [{"type": "markdown", "value": "## 第一节\n\n" + ("有效正文说明。" * 25)}],
+                    "meta": {"title": "体检标题", "summary_or_intro": "体检简介", "tags": ["测试"], "has_cover": True},
+                },
+            ),
+        )
+
+        # 1) 无 content_ai.use_ai_assistant 权限返回 403
+        self.client.force_login(self.editor_no_ai)
+        for url, base_body in endpoint_payloads:
+            resp = self.client.post(
+                url,
+                data=json.dumps({"page_id": page_a.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 403, f"无权限访问 {url} 应返回 403")
+
+        # 2) 无页面编辑权限（他人草稿）返回 403
+        self.client.force_login(self.author_a)
+        for url, base_body in endpoint_payloads:
+            resp = self.client.post(
+                url,
+                data=json.dumps({"page_id": page_b.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 403, f"越权编辑 {url} 应返回 403")
+
+        # 3) 锁定页返回 403
+        page_a.locked = True
+        page_a.locked_by = self.superuser
+        page_a.save(update_fields=["locked", "locked_by"])
+        for url, base_body in endpoint_payloads:
+            resp = self.client.post(
+                url,
+                data=json.dumps({"page_id": page_a.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 403, f"锁定页 {url} 应返回 403")
+        page_a.locked = False
+        page_a.locked_by = None
+        page_a.save(update_fields=["locked", "locked_by"])
+
+        # 4) 回收站页返回 403
+        RecycleService.recycle_page_or_subtree(page_a, system_authorized=True)
+        for url, base_body in endpoint_payloads:
+            resp = self.client.post(
+                url,
+                data=json.dumps({"page_id": page_a.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 403, f"回收站页 {url} 应返回 403")
+
+        # 5) CSRF 严格校验：缺省 token 拦截为 403，携带 token 放行 200
+        page_ok = self._create_blog_for(self.author_a, "CSRF校验文章")
+        csrf_client = Client(HTTP_HOST="localhost", enforce_csrf_checks=True)
+        csrf_client.force_login(self.author_a)
+        for url, base_body in endpoint_payloads:
+            resp_no_csrf = csrf_client.post(
+                url,
+                data=json.dumps({"page_id": page_ok.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp_no_csrf.status_code, 403, f"缺少 CSRF Token 访问 {url} 应返回 403")
+
+        edit_page_resp = csrf_client.get(f"/admin/pages/{page_ok.pk}/edit/")
+        self.assertEqual(edit_page_resp.status_code, 200)
+        csrf_token = csrf_client.cookies["csrftoken"].value
+        for url, base_body in endpoint_payloads:
+            resp_with_csrf = csrf_client.post(
+                url,
+                data=json.dumps({"page_id": page_ok.pk, **base_body}),
+                content_type="application/json",
+                HTTP_X_CSRFTOKEN=csrf_token,
+            )
+            self.assertEqual(resp_with_csrf.status_code, 200, f"携带 CSRF Token 访问 {url} 失败: {resp_with_csrf.content}")
+            self.assertTrue(resp_with_csrf.json()["ok"])
+
+        # 6) 未注册页面类型（HomePage）返回 403；仅声明 metadata 能力的虚拟适配器返回受控 400
+        self.client.force_login(self.superuser)
+        for url, base_body in endpoint_payloads:
+            resp_unreg = self.client.post(
+                url,
+                data=json.dumps({"page_id": self.home.pk, **base_body}),
+                content_type="application/json",
+            )
+            self.assertEqual(resp_unreg.status_code, 403)
+
+        snapshot = list_ai_page_adapters()
+        virtual_metadata_only = AIPageAdapter(
+            type_key="virtual_metadata_only_home",
+            model_label="home.HomePage",
+            label="仅元数据虚拟首页",
+            supported_abilities=("metadata",),
+        )
+        try:
+            register_ai_page_adapter(virtual_metadata_only)
+            for url, base_body in endpoint_payloads:
+                resp_400 = self.client.post(
+                    url,
+                    data=json.dumps({"page_id": self.home.pk, **base_body}),
+                    content_type="application/json",
+                )
+                self.assertEqual(resp_400.status_code, 400, f"不支持对应能力的适配器应返回 400: {url}")
+                self.assertFalse(resp_400.json()["ok"])
+
+            with self.assertRaises(ValueError):
+                generate_page_outline(
+                    user=self.superuser,
+                    site=self.site,
+                    adapter=virtual_metadata_only,
+                    payload={"topic": "能力拦截测试"},
+                )
+            with self.assertRaises(ValueError):
+                rewrite_page_selection(
+                    user=self.superuser,
+                    site=self.site,
+                    adapter=virtual_metadata_only,
+                    payload={"selected_text": "待改写文本", "action": "polish"},
+                )
+            with self.assertRaises(ValueError):
+                check_page_structure(
+                    user=self.superuser,
+                    site=self.site,
+                    adapter=virtual_metadata_only,
+                    payload={"raw_markdown": "## 标题\n\n正文"},
+                )
+        finally:
+            clear_ai_page_adapters()
+            for item in snapshot:
+                register_ai_page_adapter(item)
+
+    def test_outline_local_five_styles_and_guide_steps_vs_blog_downgrade(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        guide_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "guide_page")
+        blog_page = self._create_blog_for(self.superuser)
+        guide_page = self._create_guide_for(self.superuser)
+
+        for style_item in OUTLINE_STYLES:
+            res = generate_page_outline(
+                user=self.superuser,
+                site=self.site,
+                adapter=blog_adapter,
+                page=blog_page,
+                payload={
+                    "topic": "PostgreSQL 索引与查询优化",
+                    "key_points": "- B-Tree 复合索引前缀\n- 避免全表扫描与游标分页",
+                    "style_key": style_item["id"],
+                    "allow_external_ai": False,
+                },
+            )
+            self.assertEqual(res["source"], "local")
+            self.assertEqual(res["style_key"], style_item["id"])
+            self.assertTrue(res["outline_markdown"].strip())
+            self.assertGreaterEqual(len(res["sections"]), 4)
+            self.assertEqual(res["blocks_to_insert"][0]["type"], "markdown")
+
+        # GuidePage 请求 guide_steps 返回 lead + step 积木数组
+        guide_res = generate_page_outline(
+            user=self.superuser,
+            site=self.site,
+            adapter=guide_adapter,
+            page=guide_page,
+            payload={
+                "topic": "Docker 部署 Wagtail 生产环境",
+                "key_points": "准备镜像\n配置 PostgreSQL\n反向代理验证",
+                "style_key": "practical_guide",
+                "insert_mode": "guide_steps",
+                "allow_external_ai": False,
+            },
+        )
+        self.assertEqual(guide_res["source"], "local")
+        self.assertEqual(guide_res["insert_mode"], "guide_steps")
+        self.assertEqual(guide_res["blocks_to_insert"][0]["type"], "lead")
+        step_blocks = [b for b in guide_res["blocks_to_insert"] if b["type"] == "step"]
+        self.assertGreaterEqual(len(step_blocks), 3)
+        self.assertEqual(step_blocks[0]["value"]["step_number"], "1")
+
+        # BlogPage 请求 guide_steps 自动降级为 markdown
+        blog_downgrade = generate_page_outline(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "topic": "缓存穿透治理",
+                "insert_mode": "guide_steps",
+                "allow_external_ai": False,
+            },
+        )
+        self.assertEqual(blog_downgrade["insert_mode"], "markdown")
+        self.assertEqual(blog_downgrade["blocks_to_insert"][0]["type"], "markdown")
+        self.assertTrue(any("降级为 Markdown" in w for w in blog_downgrade["warnings"]))
+
+        # 通过视图接口验证 guide_steps 响应
+        self.client.force_login(self.superuser)
+        resp = self.client.post(
+            reverse("content_ai_editor_outline"),
+            data=json.dumps(
+                {
+                    "page_id": guide_page.pk,
+                    "topic": "Redis 哨兵切换演练",
+                    "insert_mode": "guide_steps",
+                    "allow_external_ai": False,
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["insert_mode"], "guide_steps")
+
+    def test_outline_external_ai_strips_scripts_redacts_secrets_and_respects_kill_switch(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        blog_page = self._create_blog_for(self.superuser)
+
+        mock_llm = _SequenceMockLLM(
+            [
+                LLMResult(
+                    raw_text="{}",
+                    parsed_json={
+                        "title_suggestion": "<script>alert(1)</script>安全加固大纲",
+                        "sections": [
+                            {
+                                "heading": "## <script>evil()</script>一、边界隔离",
+                                "level": 2,
+                                "bullets": [
+                                    "<img src=x onerror=alert(2)>隔离密钥并脱敏凭据",
+                                    "- 校验<b>权限边界</b>",
+                                ],
+                            },
+                            {
+                                "heading": "二、审计与降级",
+                                "level": 3,
+                                "bullets": ["记录延迟与来源状态"],
+                            },
+                        ],
+                    },
+                )
+            ]
+        )
+
+        res = generate_page_outline(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "topic": "API 密钥托管设计",
+                "key_points": "- 禁止泄露测试密钥 sk-secret-key-99999\n- 支持多密钥轮换",
+                "style_key": "structured_essay",
+            },
+            llm_client_override=mock_llm,
+        )
+        self.assertEqual(res["source"], "ai")
+        self.assertEqual(len(mock_llm.seen_requests), 1)
+        sent_digest = mock_llm.seen_requests[0].digest_text
+        self.assertNotIn("sk-secret-key-99999", sent_digest)
+        self.assertIn("[REDACTED]", sent_digest)
+
+        self.assertEqual(res["title_suggestion"], "安全加固大纲")
+        self.assertNotIn("<script", res["outline_markdown"].lower())
+        self.assertNotIn("alert(", res["outline_markdown"])
+        self.assertNotIn("<img", res["outline_markdown"].lower())
+        self.assertNotIn("sk-secret-key-99999", res["outline_markdown"])
+        self.assertEqual(res["sections"][0]["heading"], "一、边界隔离")
+        self.assertIn("隔离密钥并脱敏凭据", res["sections"][0]["bullets"])
+
+        # 总开关 ai_enabled=False 一票否决：即使传 llm_client_override 也绝不外发
+        self.site_cfg.ai_enabled = False
+        self.site_cfg.save(update_fields=["ai_enabled"])
+        never_called = mock.Mock()
+        vetoed_res = generate_page_outline(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "topic": "总开关测试",
+                "key_points": "包含密钥 sk-secret-key-99999 的要点",
+            },
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        never_called.assert_not_called()
+        self.assertEqual(vetoed_res["source"], "local")
+        self.assertNotIn("sk-secret-key-99999", vetoed_res["outline_markdown"])
+
+    def test_rewrite_actions_media_protection_redaction_and_diff_lines(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        blog_page = self._create_blog_for(self.superuser)
+
+        # 1) 6 种合法动作全部通过校验，非法动作返回 400
+        for action_item in REWRITE_ACTIONS:
+            local_res = rewrite_page_selection(
+                user=self.superuser,
+                site=self.site,
+                adapter=blog_adapter,
+                page=blog_page,
+                payload={
+                    "selected_text": "这是一段用于动作校验的测试文本。",
+                    "action": action_item["id"],
+                    "allow_external_ai": False,
+                },
+            )
+            self.assertEqual(local_res["action"], action_item["id"])
+            self.assertEqual(local_res["source"], "local")
+
+        with self.assertRaises(ValueError):
+            rewrite_page_selection(
+                user=self.superuser,
+                site=self.site,
+                adapter=blog_adapter,
+                page=blog_page,
+                payload={"selected_text": "测试文本", "action": "unknown_action"},
+            )
+
+        self.client.force_login(self.superuser)
+        r_bad_action = self.client.post(
+            reverse("content_ai_editor_rewrite"),
+            data=json.dumps({"page_id": blog_page.pk, "selected_text": "测试文本", "action": "unknown_action"}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_bad_action.status_code, 400)
+        self.assertFalse(r_bad_action.json()["ok"])
+
+        # 2) 媒体引用占位防损 + sk- 密钥脱敏 + 双栏 Diff + 丢图告警
+        img_ref = "![架构图](asset://image/11111111-2222-3333-4444-555555555555)"
+        doc_ref = "[下载](asset://document/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+        selected_with_media = "\n".join(
+            [
+                "第一行保持不变。",
+                f"系统架构如下图所示：{img_ref}",
+                "请勿泄漏密钥 sk-secret-key-99999 给模型。",
+                f"参考资料请点击 {doc_ref}。",
+            ]
+        )
+
+        # 2a) 模型完整保留两个占位符：无损还原，diff_lines 包含 equal/delete/insert
+        llm_preserve = _SequenceMockLLM(
+            [
+                LLMResult(
+                    raw_text="{}",
+                    parsed_json={
+                        "rewritten_text": "\n".join(
+                            [
+                                "第一行保持不变。",
+                                "整体架构图如下：[[CB_MEDIA_REF_0]]",
+                                "请严格托管密钥，禁止明文外传。",
+                                "完整附件见 [[CB_MEDIA_REF_1]]。",
+                            ]
+                        ),
+                        "change_summary": "优化了架构图与附件说明表述，并保留全部媒体引用。",
+                    },
+                )
+            ]
+        )
+        ok_res = rewrite_page_selection(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"selected_text": selected_with_media, "action": "polish"},
+            llm_client_override=llm_preserve,
+        )
+        self.assertEqual(ok_res["source"], "ai")
+        sent_prompt = llm_preserve.seen_requests[0].digest_text
+        self.assertNotIn("asset://image/", sent_prompt)
+        self.assertNotIn("asset://document/", sent_prompt)
+        self.assertNotIn("sk-secret-key-99999", sent_prompt)
+        self.assertIn("[[CB_MEDIA_REF_0]]", sent_prompt)
+        self.assertIn("[[CB_MEDIA_REF_1]]", sent_prompt)
+        self.assertIn("[REDACTED]", sent_prompt)
+
+        self.assertTrue(ok_res["preserved_media_refs"])
+        self.assertEqual(ok_res["missing_media_count"], 0)
+        self.assertIn(img_ref, ok_res["rewritten_text"])
+        self.assertIn(doc_ref, ok_res["rewritten_text"])
+        diff_types = {item["type"] for item in ok_res["diff_lines"]}
+        self.assertEqual(diff_types, {"equal", "delete", "insert"})
+
+        # 2b) 模型意外丢失第二个占位符：标记 preserved_media_refs=False 并给出遗漏告警
+        llm_drop_media = _SequenceMockLLM(
+            [
+                LLMResult(
+                    raw_text="{}",
+                    parsed_json={
+                        "rewritten_text": "第一行保持不变。\n架构图展示如下：[[CB_MEDIA_REF_0]]\n附件占位符被遗漏。",
+                        "change_summary": "简化段落。",
+                    },
+                )
+            ]
+        )
+        drop_res = rewrite_page_selection(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"selected_text": selected_with_media, "action": "concise"},
+            llm_client_override=llm_drop_media,
+        )
+        self.assertEqual(drop_res["source"], "ai")
+        self.assertFalse(drop_res["preserved_media_refs"])
+        self.assertGreaterEqual(drop_res["missing_media_count"], 1)
+        self.assertIn(img_ref, drop_res["rewritten_text"])
+        self.assertNotIn(doc_ref, drop_res["rewritten_text"])
+        self.assertTrue(any("遗漏" in w for w in drop_res["warnings"]))
+
+    def test_rewrite_local_fallback_proofread_list_and_kill_switch(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        blog_page = self._create_blog_for(self.superuser)
+
+        proofread_res = rewrite_page_selection(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "selected_text": "中文标点,需要规整   \n\n\n\n`code,keep` ![图](asset://image/11111111-2222-3333-4444-555555555555)",
+                "action": "proofread",
+                "allow_external_ai": False,
+            },
+        )
+        self.assertEqual(proofread_res["source"], "local")
+        self.assertIn("未调用外部 AI 模型", proofread_res["change_summary"])
+        self.assertIn("中文标点，需要规整", proofread_res["rewritten_text"])
+        self.assertIn("`code,keep`", proofread_res["rewritten_text"])
+        self.assertIn("![图](asset://image/11111111-2222-3333-4444-555555555555)", proofread_res["rewritten_text"])
+
+        list_res = rewrite_page_selection(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "selected_text": "第一点检查数据库连接。第二点校验缓存状态！\n![架构图](asset://image/11111111-2222-3333-4444-555555555555)",
+                "action": "to_table_or_list",
+                "allow_external_ai": False,
+            },
+        )
+        self.assertEqual(list_res["source"], "local")
+        self.assertIn("未调用外部 AI 模型", list_res["change_summary"])
+        self.assertIn("- 第一点检查数据库连接。", list_res["rewritten_text"])
+        self.assertIn("- 第二点校验缓存状态！", list_res["rewritten_text"])
+        self.assertIn("- ![架构图](asset://image/11111111-2222-3333-4444-555555555555)", list_res["rewritten_text"])
+
+        # 总开关关闭时一票否决，严禁外发
+        self.site_cfg.ai_enabled = False
+        self.site_cfg.save(update_fields=["ai_enabled"])
+        never_called = mock.Mock()
+        vetoed = rewrite_page_selection(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"selected_text": "禁止外发的选区正文。", "action": "polish"},
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        never_called.assert_not_called()
+        self.assertEqual(vetoed["source"], "local")
+
+    def test_structure_check_local_rules_and_code_block_heading_guard(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        blog_page = self._create_blog_for(self.superuser)
+
+        # 1) 短正文 + 缺标题/缺简介/无标签/无封面 + 跳级(H2->H4) + 空章节 + TODO/待补充 + 代码块 # 注释不误报
+        short_check = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "blocks": [
+                    {
+                        "type": "markdown",
+                        "value": "\n".join(
+                            [
+                                "## 空节",
+                                "#### 跳级",
+                                "```python",
+                                "# c1",
+                                "x = 1",
+                                "```",
+                                "TODO 待补充。",
+                            ]
+                        ),
+                    },
+                    {
+                        "type": "code",
+                        "value": {"language": "bash", "code": "# c2\nok"},
+                    },
+                ],
+                "meta": {"title": "", "summary_or_intro": "", "tags": [], "has_cover": False},
+            },
+        )
+        self.assertEqual(short_check["source"], "local")
+        self.assertLess(short_check["stats"]["plain_text_chars"], 120)
+        issues_by_title = {item["title"]: item for item in short_check["issues"]}
+        self.assertEqual(issues_by_title["文章标题为空"]["severity"], "warning")
+        self.assertEqual(issues_by_title["简介/摘要为空"]["severity"], "warning")
+        self.assertEqual(issues_by_title["尚未设置标签"]["severity"], "suggestion")
+        self.assertEqual(issues_by_title["尚未设置封面图"]["severity"], "suggestion")
+        self.assertEqual(issues_by_title["正文内容偏短"]["severity"], "warning")
+        self.assertEqual(issues_by_title["标题层级存在跳级"]["severity"], "warning")
+        self.assertIn("H2 → H4", issues_by_title["标题层级存在跳级"]["detail"])
+        self.assertNotIn("c1", issues_by_title["标题层级存在跳级"]["detail"])
+        self.assertNotIn("c2", issues_by_title["标题层级存在跳级"]["detail"])
+        self.assertEqual(issues_by_title["存在空章节"]["severity"], "warning")
+        self.assertIn("空节", issues_by_title["存在空章节"]["detail"])
+        self.assertEqual(issues_by_title["存在未完成占位词"]["severity"], "warning")
+        self.assertIn("TODO", issues_by_title["存在未完成占位词"]["detail"])
+        self.assertIn("待补充", issues_by_title["存在未完成占位词"]["detail"])
+
+        # 2) 超长标题(>60) + 超长自然段(>500) + 正常层级与代码块注释不误报
+        long_para = "这是一段用于测试超长段落识别的连续中文技术说明正文。" * 25
+        self.assertGreater(len(long_para), 500)
+        long_check = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={
+                "blocks": [
+                    {
+                        "type": "markdown",
+                        "value": (
+                            "## 二级标题\n\n"
+                            "### 三级标题\n\n"
+                            "```python\n# fenced comment\n```\n\n"
+                            f"{long_para}"
+                        ),
+                    },
+                    {
+                        "type": "code",
+                        "value": {"language": "python", "code": "# code block comment\nprint(1)"},
+                    },
+                ],
+                "meta": {
+                    "title": "超" * 65,
+                    "summary_or_intro": "已有完整简介导语",
+                    "tags": ["Python"],
+                    "has_cover": True,
+                    "extra": {"intro": "已有完整简介导语"},
+                },
+            },
+        )
+        long_by_title = {item["title"]: item for item in long_check["issues"]}
+        self.assertEqual(long_by_title["文章标题偏长"]["severity"], "suggestion")
+        self.assertEqual(long_by_title["存在单段过长"]["severity"], "suggestion")
+        self.assertEqual(long_by_title["标题层级连续规范"]["severity"], "pass")
+        self.assertNotIn("标题层级存在跳级", long_by_title)
+
+    def test_structure_check_adapter_rules_and_ai_review_graceful_degradation(self):
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        guide_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "guide_page")
+        project_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "project_page")
+
+        blog_page = self._create_blog_for(self.superuser)
+        guide_page = self._create_guide_for(self.superuser)
+        project_page = self._create_project_for(self.superuser)
+
+        base_body_blocks = [
+            {"type": "markdown", "value": "## 架构概述\n\n" + ("使用 Django 与 PostgreSQL 构建可扩展的博客内容底座。" * 5)}
+        ]
+        base_meta = {
+            "title": "合规页面标题",
+            "summary_or_intro": "完整的导读简介信息。",
+            "tags": ["Wagtail"],
+            "has_cover": True,
+        }
+
+        # 1a) GuidePage 缺 step 积木和缺 topic -> 返回两条 warning
+        guide_missing = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=guide_adapter,
+            page=guide_page,
+            payload={"blocks": base_body_blocks, "meta": {**base_meta, "extra": {}}},
+        )
+        guide_missing_map = {item["title"]: item for item in guide_missing["issues"]}
+        self.assertEqual(guide_missing_map["缺少实操步骤积木"]["severity"], "warning")
+        self.assertEqual(guide_missing_map["未绑定专栏主题"]["severity"], "warning")
+
+        # 1b) GuidePage 补齐 step 积木和 topic -> 返回 pass
+        guide_ready = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=guide_adapter,
+            page=guide_page,
+            payload={
+                "blocks": [
+                    {
+                        "type": "step",
+                        "value": {"step_number": "1", "title": "部署准备", "content": "<p>" + ("完成依赖安装与环境变量校验。" * 6) + "</p>"},
+                    }
+                ],
+                "meta": {**base_meta, "extra": {"topic": str(self.topic.id)}},
+            },
+        )
+        guide_ready_map = {item["title"]: item for item in guide_ready["issues"]}
+        self.assertEqual(guide_ready_map["专题指南门禁预检通过"]["severity"], "pass")
+
+        # 2) BlogPage 缺 intro 返回 suggestion
+        blog_missing_intro = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"blocks": base_body_blocks, "meta": {**base_meta, "summary_or_intro": "", "extra": {}}},
+        )
+        blog_map = {item["title"]: item for item in blog_missing_intro["issues"]}
+        self.assertEqual(blog_map["缺少简介导语"]["severity"], "suggestion")
+
+        # 3) ProjectPage 缺 repo_url 返回 suggestion
+        proj_missing_repo = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=project_adapter,
+            page=project_page,
+            payload={"blocks": base_body_blocks, "meta": {**base_meta, "extra": {"repo_url": ""}}},
+        )
+        proj_map = {item["title"]: item for item in proj_missing_repo["issues"]}
+        self.assertEqual(proj_map["未填写代码仓库链接"]["severity"], "suggestion")
+
+        # 4) 开启 include_ai_review=True：正常合并 AI 审读建议 (category="ai_review")
+        llm_review_ok = _SequenceMockLLM(
+            [
+                LLMResult(
+                    raw_text="{}",
+                    parsed_json={
+                        "review_items": [
+                            {
+                                "severity": "suggestion",
+                                "title": "<script>alert(1)</script>建议补充性能压测对比",
+                                "detail": "在架构概述之后补充 <b>基准测试</b> 数据可增强说服力。",
+                            }
+                        ]
+                    },
+                )
+            ]
+        )
+        with_ai = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"blocks": base_body_blocks, "meta": base_meta, "include_ai_review": True},
+            llm_client_override=llm_review_ok,
+        )
+        self.assertEqual(with_ai["source"], "local+ai")
+        ai_items = [item for item in with_ai["issues"] if item["category"] == "ai_review"]
+        self.assertEqual(len(ai_items), 1)
+        self.assertEqual(ai_items[0]["title"], "建议补充性能压测对比")
+        self.assertNotIn("<script", ai_items[0]["title"])
+        self.assertNotIn("<b>", ai_items[0]["detail"])
+
+        # 5) 外部模型异常时优雅降级，仍完整返回本地体检结果
+        llm_review_fail = _SequenceMockLLM(
+            [LLMProviderError(category="timeout", message="upstream timeout", is_retriable=False)]
+        )
+        degraded = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"blocks": base_body_blocks, "meta": base_meta, "include_ai_review": True},
+            llm_client_override=llm_review_fail,
+        )
+        self.assertEqual(degraded["source"], "local")
+        self.assertGreater(len(degraded["issues"]), 0)
+        self.assertEqual(
+            degraded["summary_counts"]["warning"] + degraded["summary_counts"]["suggestion"] + degraded["summary_counts"]["pass"],
+            len(degraded["issues"]),
+        )
+        self.assertTrue(any("AI 深度审读未完成" in w for w in degraded["warnings"]))
+
+        # 6) 总开关关闭时即使 include_ai_review=True 也绝不外发
+        self.site_cfg.ai_enabled = False
+        self.site_cfg.save(update_fields=["ai_enabled"])
+        never_called = mock.Mock()
+        vetoed = check_page_structure(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            page=blog_page,
+            payload={"blocks": base_body_blocks, "meta": base_meta, "include_ai_review": True},
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        never_called.assert_not_called()
+        self.assertEqual(vetoed["source"], "local")
