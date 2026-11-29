@@ -8,6 +8,8 @@
 4. 惰性导入 `httpx`，支持 `transport` 与 `resolver` 注入以便 100% 离线契约回归测试。
 """
 
+import base64
+import binascii
 import json
 import re
 import time
@@ -25,6 +27,9 @@ from .network_guard import (
 _JSON_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$", re.IGNORECASE)
 MAX_GENERATE_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_ERROR_BODY_BYTES = 64 * 1024  # 64 KiB
+_ALLOWED_IMAGE_DATA_URL_PREFIX = "data:image/jpeg;base64,"
+MAX_IMAGE_DATA_URL_CHARS = 4 * 1024 * 1024  # 4 MiB 字符上限
+_INVALID_IMAGE_DATA_URL_MESSAGE = "仅允许发送经服务端脱敏压缩的 JPEG 内存图片数据。"
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
@@ -57,6 +62,87 @@ def _extract_usage_dict(payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(val, int):
             out[key] = val
     return out
+
+
+def _normalize_image_data_urls(raw_urls: Sequence[str] | None) -> tuple[str, ...]:
+    """
+    严格校验可选的多模态图片载荷列表（供 HttpxProvider 与 OpenAISDKProvider 共同复用）：
+    - None 或空序列返回空元组，保持纯文本请求格式不变；
+    - 每一项必须为合法的 `data:image/jpeg;base64,<valid-base64>` 内存 JPEG Data URL 且总长 <= 4 MiB；
+    - 严禁透传 http://、https:// 远程地址或非法前缀，违者立即抛出 invalid_input。
+    """
+    if raw_urls is None:
+        return ()
+    if isinstance(raw_urls, (str, bytes, bytearray)):
+        raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE)
+    if not raw_urls:
+        return ()
+
+    validated: list[str] = []
+    for item in raw_urls:
+        if not isinstance(item, str):
+            raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE)
+        cleaned = item.strip()
+        if (
+            not cleaned
+            or len(cleaned) > MAX_IMAGE_DATA_URL_CHARS
+            or not cleaned.startswith(_ALLOWED_IMAGE_DATA_URL_PREFIX)
+        ):
+            raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE)
+
+        b64_payload = cleaned[len(_ALLOWED_IMAGE_DATA_URL_PREFIX) :]
+        if not b64_payload:
+            raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE)
+        try:
+            decoded = base64.b64decode(b64_payload.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, binascii.Error, ValueError) as exc:
+            raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE) from exc
+        if not decoded:
+            raise LLMProviderError(category="invalid_input", message=_INVALID_IMAGE_DATA_URL_MESSAGE)
+        validated.append(cleaned)
+
+    return tuple(validated)
+
+
+_clean_image_data_urls = _normalize_image_data_urls
+
+
+def _build_responses_input(digest_text: str, image_data_urls: tuple[str, ...]) -> Any:
+    if not image_data_urls:
+        return digest_text
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": digest_text},
+                *[{"type": "input_image", "image_url": url} for url in image_data_urls],
+            ],
+        }
+    ]
+
+
+def _build_chat_user_content(digest_text: str, image_data_urls: tuple[str, ...]) -> Any:
+    if not image_data_urls:
+        return digest_text
+    return [
+        {"type": "text", "text": digest_text},
+        *[{"type": "image_url", "image_url": {"url": url, "detail": "auto"}} for url in image_data_urls],
+    ]
+
+
+def _extract_chat_message_text(content: Any) -> str:
+    """兼容字符串与多段 content 数组两种 OpenAI 兼容返回形态。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") in {"text", "output_text"} and item.get("text"):
+                parts.append(str(item["text"]))
+            elif hasattr(item, "text") and getattr(item, "text", None):
+                parts.append(str(getattr(item, "text")))
+        return "".join(parts)
+    return str(content or "")
 
 
 class HttpxProvider:
@@ -105,6 +191,7 @@ class HttpxProvider:
 
         target_model = request.model or self.model
         schema_name = request.schema_name or "content_ai_metadata"
+        image_urls = _normalize_image_data_urls(request.image_data_urls)
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -115,7 +202,7 @@ class HttpxProvider:
             body: dict[str, Any] = {
                 "model": target_model,
                 "instructions": request.instructions,
-                "input": request.digest_text,
+                "input": _build_responses_input(request.digest_text, image_urls),
                 "store": False,
                 "max_output_tokens": request.max_output_tokens,
                 "text": {
@@ -148,7 +235,7 @@ class HttpxProvider:
                 "max_tokens": request.max_output_tokens,
                 "messages": [
                     {"role": "system", "content": sys_prompt},
-                    {"role": "user", "content": request.digest_text},
+                    {"role": "user", "content": _build_chat_user_content(request.digest_text, image_urls)},
                 ],
                 "response_format": fmt,
             }
@@ -307,7 +394,7 @@ class HttpxProvider:
         else:
             choices = payload.get("choices") or []
             if choices and isinstance(choices[0], dict):
-                raw_text = ((choices[0].get("message") or {}).get("content")) or ""
+                raw_text = _extract_chat_message_text((choices[0].get("message") or {}).get("content"))
 
         parsed = _parse_json_object(str(raw_text))
         return LLMResult(raw_text=str(raw_text), parsed_json=parsed, usage=_extract_usage_dict(payload))

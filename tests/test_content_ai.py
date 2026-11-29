@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import ast
+import base64
+import io
 from io import StringIO
 import json
 import os
@@ -28,10 +30,12 @@ from django.conf import settings
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 import httpx
+from PIL import Image as PILImage
 from taggit.models import Tag
 from wagtail.models import Page, Site
 
@@ -47,6 +51,7 @@ from content_ai.engine.contracts import LLMRequest, LLMResult
 from content_ai.engine.discovery import fetch_upstream_models, probe_channel_model
 from content_ai.engine.errors import LLMProviderError
 from content_ai.engine.httpx_provider import HttpxProvider
+from content_ai.engine.openai_provider import OpenAISDKProvider
 from content_ai.engine.network_guard import normalize_base_url, validate_outbound_url
 from content_ai.models import AIChannel, AIPromptBinding, AIPromptTemplate, AIServiceSettings
 from content_ai.presets import PRESET_TEMPLATES
@@ -63,6 +68,11 @@ from content_ai.services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
+from content_ai.vision import (
+    annotate_library_image,
+    annotate_page_block_image,
+    preprocess_image_bytes_for_vision,
+)
 from content_ai.writing import (
     OUTLINE_STYLES,
     REWRITE_ACTIONS,
@@ -75,6 +85,7 @@ from content_lifecycle.recycle import RecycleService
 from guides.models import GuideIndexPage, GuidePage, GuideTopic
 from home.models import HomePage
 from identity.models import User
+from media_library.models import CustomImage, VisibilityChoices
 from portfolio.models import PortfolioIndexPage, ProjectPage
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -1625,11 +1636,12 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         self.assertEqual([item["id"] for item in blog_data["rewrite_actions"]], [item["id"] for item in REWRITE_ACTIONS])
         self.assertEqual(
             set(blog_data["endpoints"].keys()),
-            {"generate", "outline", "rewrite", "structure_check"},
+            {"generate", "outline", "rewrite", "structure_check", "image_annotate"},
         )
         self.assertEqual(blog_data["endpoints"]["outline"], reverse("content_ai_editor_outline"))
         self.assertEqual(blog_data["endpoints"]["rewrite"], reverse("content_ai_editor_rewrite"))
         self.assertEqual(blog_data["endpoints"]["structure_check"], reverse("content_ai_editor_structure_check"))
+        self.assertEqual(blog_data["endpoints"]["image_annotate"], reverse("content_ai_editor_image_annotate"))
 
         self.client.force_login(self.superuser)
         r_guide = self.client.get(bootstrap_url, {"page_id": guide_page.pk})
@@ -2338,3 +2350,832 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         )
         never_called.assert_not_called()
         self.assertEqual(vetoed["source"], "local")
+
+
+# ==============================================================================
+# 9. 第 3 期：图片 AI 辅助注释、Pillow 安全预处理与私有媒体隔离
+# ==============================================================================
+
+
+@override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)
+class ContentAIPhase3ImageAnnotationTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.infra = ensure_author_role_infrastructure()
+        cls.authors_group = cls.infra["authors_group"]
+        cls.workspace_collection = cls.infra["workspace_collection"]
+        cls.public_collection = cls.infra["public_collection"]
+
+        cls.editors_group, _ = Group.objects.get_or_create(name="ContentAIPhase3Editors")
+        access_admin_perm = Permission.objects.get(
+            content_type__app_label="wagtailadmin",
+            codename="access_admin",
+        )
+        cls.use_ai_perm = Permission.objects.get(
+            content_type__app_label="content_ai",
+            codename="use_ai_assistant",
+        )
+        cls.editors_group.permissions.add(access_admin_perm)
+        cls.authors_group.permissions.add(cls.use_ai_perm)
+
+        cls.site, cls.home = _ensure_site_and_home()
+        cls.blog_idx = BlogIndexPage(title="三期测试博客栏目", slug=f"p3-blog-idx-{uuid4().hex[:6]}")
+        cls.home.add_child(instance=cls.blog_idx)
+        cls.blog_idx.save_revision().publish()
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        suffix = uuid4().hex[:6]
+        self.superuser = User.objects.create_superuser(
+            username=f"p3_su_{suffix}",
+            email=f"p3_su_{suffix}@example.com",
+            password="Password123!",
+        )
+        self.editor_no_ai = User.objects.create_user(
+            username=f"p3_ed_{suffix}",
+            password="Password123!",
+            is_staff=True,
+        )
+        self.editor_no_ai.groups.add(self.editors_group)
+
+        self.author_a = User.objects.create_user(
+            username=f"p3_auth_a_{suffix}",
+            password="Password123!",
+        )
+        self.author_a.groups.add(self.authors_group)
+
+        self.author_b = User.objects.create_user(
+            username=f"p3_auth_b_{suffix}",
+            password="Password123!",
+        )
+        self.author_b.groups.add(self.authors_group)
+
+        self.text_channel = _make_encrypted_channel(name=f"三期文本渠道-{suffix}", models=["gpt-4o-mini"])
+        self.vision_channel = _make_encrypted_channel(
+            name=f"三期视觉渠道-{suffix}",
+            driver="httpx",
+            protocol_mode="chat_completions",
+            models=["gpt-4o"],
+        )
+        self.site_cfg = AIServiceSettings.objects.create(
+            site=self.site,
+            ai_enabled=True,
+            text_channel=self.text_channel,
+            text_model="gpt-4o-mini",
+            vision_enabled=True,
+            vision_channel=self.vision_channel,
+            vision_model="gpt-4o",
+        )
+        self.client = Client(HTTP_HOST="localhost")
+
+    def _create_blog_for(self, owner: User, title: str = "三期博客文章") -> BlogPage:
+        page = BlogPage(
+            title=title,
+            slug=f"p3-blog-{uuid4().hex[:6]}",
+            owner=owner,
+            live=False,
+            body=[("markdown", {"markdown": "## 图片测试\n\n" + ("正文段落说明内容。" * 5)})],
+        )
+        self.blog_idx.add_child(instance=page)
+        page.save_revision(user=owner)
+        page.refresh_from_db()
+        return page
+
+    def _create_image(
+        self,
+        *,
+        owner: User,
+        collection,
+        visibility: str,
+        title: str,
+        description: str = "",
+        caption: str = "",
+        size: tuple[int, int] = (160, 100),
+    ) -> CustomImage:
+        buf = io.BytesIO()
+        PILImage.new("RGB", size, color=(36, 112, 198)).save(buf, format="PNG")
+        upload = SimpleUploadedFile(f"{uuid4().hex[:8]}.png", buf.getvalue(), content_type="image/png")
+        return CustomImage.objects.create(
+            title=title,
+            file=upload,
+            collection=collection,
+            uploaded_by_user=owner,
+            visibility=visibility,
+            description=description,
+            caption=caption,
+        )
+
+    def test_preprocess_image_bytes_for_vision_exif_strip_alpha_resize_and_malicious_guards(self):
+        # 1) 2400x1600 带伪造 EXIF GPS 与 Orientation=6 旋转标记的 JPEG：
+        # 归正+缩放后最长边 <= 1024，且重新打开后 getexif() 为空并彻底剥离 GPS 与软件标记
+        large_img = PILImage.new("RGB", (2400, 1600), color=(40, 120, 210))
+        exif = PILImage.Exif()
+        exif[0x0112] = 6  # Rotate 90 CW -> 归正后为 1600x2400
+        exif[0x0131] = "SecretCameraFirmware-999"
+        exif[0x8825] = {1: "N", 2: (39.0, 54.0, 12.0), 3: "E", 4: (116.0, 23.0, 45.0)}
+        jpeg_buf = io.BytesIO()
+        large_img.save(jpeg_buf, format="JPEG", exif=exif, quality=85)
+
+        res_jpeg = preprocess_image_bytes_for_vision(jpeg_buf.getvalue())
+        self.assertTrue(res_jpeg["data_url"].startswith("data:image/jpeg;base64,"))
+        self.assertLessEqual(max(res_jpeg["width"], res_jpeg["height"]), 1024)
+        self.assertEqual(max(res_jpeg["width"], res_jpeg["height"]), 1024)
+
+        decoded_jpeg = base64.b64decode(res_jpeg["data_url"].split(",", 1)[1])
+        self.assertNotIn(b"SecretCameraFirmware-999", decoded_jpeg)
+        with PILImage.open(io.BytesIO(decoded_jpeg)) as reopened:
+            self.assertEqual(reopened.format, "JPEG")
+            self.assertEqual(reopened.mode, "RGB")
+            self.assertEqual(len(reopened.getexif()), 0)
+            self.assertEqual(len(reopened.getexif().get_ifd(0x8825)), 0)
+
+        # 2) 透明 RGBA PNG 合成白底转 RGB，且小图不放大
+        rgba_img = PILImage.new("RGBA", (200, 100), (0, 0, 0, 0))
+        for x in range(80, 120):
+            for y in range(30, 70):
+                rgba_img.putpixel((x, y), (255, 0, 0, 255))
+        png_buf = io.BytesIO()
+        rgba_img.save(png_buf, format="PNG")
+
+        res_png = preprocess_image_bytes_for_vision(png_buf.getvalue())
+        self.assertEqual(res_png["width"], 200)
+        self.assertEqual(res_png["height"], 100)
+        decoded_png = base64.b64decode(res_png["data_url"].split(",", 1)[1])
+        with PILImage.open(io.BytesIO(decoded_png)) as reopened_png:
+            self.assertEqual(reopened_png.mode, "RGB")
+            self.assertEqual(reopened_png.size, (200, 100))
+            bg_r, bg_g, bg_b = reopened_png.getpixel((5, 5))
+            self.assertGreaterEqual(bg_r, 245)
+            self.assertGreaterEqual(bg_g, 245)
+            self.assertGreaterEqual(bg_b, 245)
+            fg_r, fg_g, fg_b = reopened_png.getpixel((100, 50))
+            self.assertGreaterEqual(fg_r, 230)
+            self.assertLessEqual(fg_g, 25)
+            self.assertLessEqual(fg_b, 25)
+
+        # 3) 伪装 SVG、损坏字节、超像素上限（max_pixels）均抛出 ValueError 被拦截
+        with self.assertRaises(ValueError):
+            preprocess_image_bytes_for_vision(
+                b'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'
+            )
+        with self.assertRaises(ValueError):
+            preprocess_image_bytes_for_vision(b"\xff\xd8\xff\xe0corrupted-not-a-valid-jpeg-payload")
+        with self.assertRaises(ValueError):
+            preprocess_image_bytes_for_vision(png_buf.getvalue(), max_pixels=10_000)
+
+    def test_multimodal_provider_contracts_httpx_and_openai_sdk_store_false_and_repr_safe(self):
+        sample_data_url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAA=="
+        req = LLMRequest(
+            digest_text="请分析这张架构截图。",
+            instructions="返回严格 JSON。",
+            json_schema={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"caption": {"type": "string"}},
+                "required": ["caption"],
+            },
+            model="gpt-4o",
+            schema_name="vision_contract_test",
+            image_data_urls=(sample_data_url,),
+        )
+        # 严禁在 repr 中泄露 base64 图像载荷
+        self.assertNotIn("base64,", repr(req))
+        self.assertNotIn("/9j/4AAQSkZJRg", repr(req))
+
+        for mode in ("chat_completions", "chat_json_object", "responses"):
+            # 1) HttpxProvider
+            httpx_seen: list[tuple[str, dict]] = []
+
+            def _httpx_handler(request: httpx.Request) -> httpx.Response:
+                httpx_seen.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+                if mode == "responses":
+                    return httpx.Response(200, json={"output_text": json.dumps({"caption": "httpx视觉图注"})})
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"message": {"content": json.dumps({"caption": "httpx视觉图注"})}}]},
+                )
+
+            hp = HttpxProvider(
+                api_key="sk-vision-httpx-test",
+                base_url="https://llm.example.invalid/v1",
+                model="gpt-4o",
+                mode=mode,
+                transport=httpx.MockTransport(_httpx_handler),
+            )
+            h_res = hp.generate(req)
+            self.assertEqual(h_res.parsed_json, {"caption": "httpx视觉图注"})
+            self.assertEqual(len(httpx_seen), 1)
+            h_path, h_body = httpx_seen[0]
+            self.assertIs(h_body.get("store"), False)
+            if mode == "responses":
+                self.assertEqual(h_path, "/v1/responses")
+                self.assertEqual(h_body["input"][0]["role"], "user")
+                self.assertEqual(
+                    h_body["input"][0]["content"],
+                    [
+                        {"type": "input_text", "text": "请分析这张架构截图。"},
+                        {"type": "input_image", "image_url": sample_data_url},
+                    ],
+                )
+            else:
+                self.assertEqual(h_path, "/v1/chat/completions")
+                self.assertEqual(
+                    h_body["messages"][1]["content"],
+                    [
+                        {"type": "text", "text": "请分析这张架构截图。"},
+                        {"type": "image_url", "image_url": {"url": sample_data_url, "detail": "auto"}},
+                    ],
+                )
+
+            # 2) OpenAISDKProvider
+            sdk_seen: list[tuple[str, dict]] = []
+
+            def _sdk_handler(request: httpx.Request) -> httpx.Response:
+                sdk_seen.append((request.url.path, json.loads(request.content.decode("utf-8"))))
+                if mode == "responses":
+                    return httpx.Response(
+                        200,
+                        json={
+                            "id": "resp_vision_1",
+                            "created_at": 1700000000,
+                            "model": "gpt-4o",
+                            "object": "response",
+                            "output": [
+                                {
+                                    "id": "msg_vision_1",
+                                    "type": "message",
+                                    "role": "assistant",
+                                    "status": "completed",
+                                    "content": [
+                                        {
+                                            "type": "output_text",
+                                            "text": json.dumps({"caption": "sdk视觉图注"}),
+                                            "annotations": [],
+                                        }
+                                    ],
+                                }
+                            ],
+                            "parallel_tool_calls": False,
+                            "tool_choice": "none",
+                            "tools": [],
+                            "status": "completed",
+                        },
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "id": "chatcmpl_vision_1",
+                        "created_at": 1700000000,
+                        "model": "gpt-4o",
+                        "object": "chat.completion",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "finish_reason": "stop",
+                                "message": {
+                                    "role": "assistant",
+                                    "content": json.dumps({"caption": "sdk视觉图注"}),
+                                },
+                            }
+                        ],
+                    },
+                )
+
+            sp = OpenAISDKProvider(
+                api_key="sk-vision-sdk-test",
+                base_url="https://llm.example.invalid/v1",
+                model="gpt-4o",
+                mode=mode,
+                transport=httpx.MockTransport(_sdk_handler),
+            )
+            s_res = sp.generate(req)
+            self.assertEqual(s_res.parsed_json, {"caption": "sdk视觉图注"})
+            self.assertEqual(len(sdk_seen), 1)
+            s_path, s_body = sdk_seen[0]
+            self.assertIs(s_body.get("store"), False)
+            if mode == "responses":
+                self.assertEqual(s_path, "/v1/responses")
+                self.assertEqual(
+                    s_body["input"][0]["content"],
+                    [
+                        {"type": "input_text", "text": "请分析这张架构截图。"},
+                        {"type": "input_image", "image_url": sample_data_url},
+                    ],
+                )
+            else:
+                self.assertEqual(s_path, "/v1/chat/completions")
+                self.assertEqual(
+                    s_body["messages"][1]["content"],
+                    [
+                        {"type": "text", "text": "请分析这张架构截图。"},
+                        {"type": "image_url", "image_url": {"url": sample_data_url, "detail": "auto"}},
+                    ],
+                )
+
+    def test_restricted_image_confirmation_gate_vision_kill_switch_and_readonly_db(self):
+        restricted_img = self._create_image(
+            owner=self.author_a,
+            collection=self.workspace_collection,
+            visibility=VisibilityChoices.RESTRICTED,
+            title="受限原图标题",
+            description="原始无障碍描述",
+            caption="原始图注",
+        )
+        blog_a = self._create_blog_for(self.author_a, "作者A受限图测试文章")
+        self.client.force_login(self.author_a)
+
+        # 1) 未传 confirm_restricted_outbound=True：两个端点均返回 HTTP 409 + restricted_confirmation_required，且外部模型零调用
+        with mock.patch("content_ai.vision.build_llm_client_from_config") as spy_builder:
+            r_lib_409 = self.client.post(
+                reverse("content_ai_image_annotate"),
+                data=json.dumps({"image_id": restricted_img.pk}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_lib_409.status_code, 409)
+            self.assertFalse(r_lib_409.json()["ok"])
+            self.assertEqual(r_lib_409.json()["code"], "restricted_confirmation_required")
+
+            r_ed_409 = self.client.post(
+                reverse("content_ai_editor_image_annotate"),
+                data=json.dumps({"page_id": blog_a.pk, "image_id": restricted_img.pk}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_ed_409.status_code, 409)
+            self.assertFalse(r_ed_409.json()["ok"])
+            self.assertEqual(r_ed_409.json()["code"], "restricted_confirmation_required")
+            spy_builder.assert_not_called()
+
+        # 2) 显式传入 confirm_restricted_outbound=True：放行调用视觉模型，返回结构化建议且绝不静默改写数据库记录
+        lib_payload = {
+            "title": "PostgreSQL 主从同步拓扑",
+            "description": "主库通过流复制向两个只读从库同步 WAL 日志的架构图",
+            "caption": "图 1：PostgreSQL 物理流复制架构",
+            "is_decorative": False,
+            "decorative_reason": "",
+        }
+        ed_payload = {
+            "caption": "文章语境图注：主库写入后经 WAL 异步复制到只读节点",
+            "alt_text": "包含主节点、WAL 发送进程与双从节点的数据流向示意图",
+            "is_decorative": True,
+            "decorative_reason": "该分隔配图仅作版式装饰，可按需留空 Alt",
+        }
+        mock_vision_client = _SequenceMockLLM(
+            [
+                LLMResult(raw_text=json.dumps(lib_payload), parsed_json=lib_payload),
+                LLMResult(raw_text=json.dumps(ed_payload), parsed_json=ed_payload),
+            ]
+        )
+        with mock.patch("content_ai.vision.build_llm_client_from_config", return_value=mock_vision_client):
+            r_lib_ok = self.client.post(
+                reverse("content_ai_image_annotate"),
+                data=json.dumps({"image_id": restricted_img.pk, "confirm_restricted_outbound": True}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_lib_ok.status_code, 200, r_lib_ok.content)
+            lib_data = r_lib_ok.json()
+            self.assertTrue(lib_data["ok"])
+            self.assertEqual(lib_data["source"], "ai")
+            self.assertEqual(lib_data["suggestions"]["title"], lib_payload["title"])
+            self.assertEqual(lib_data["suggestions"]["description"], lib_payload["description"])
+            self.assertEqual(lib_data["suggestions"]["caption"], lib_payload["caption"])
+            self.assertFalse(lib_data["suggestions"]["is_decorative"])
+
+            r_ed_ok = self.client.post(
+                reverse("content_ai_editor_image_annotate"),
+                data=json.dumps(
+                    {
+                        "page_id": blog_a.pk,
+                        "image_id": restricted_img.pk,
+                        "confirm_restricted_outbound": True,
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(r_ed_ok.status_code, 200, r_ed_ok.content)
+            ed_data = r_ed_ok.json()
+            self.assertTrue(ed_data["ok"])
+            self.assertEqual(ed_data["source"], "ai")
+            self.assertEqual(ed_data["suggestions"]["caption"], ed_payload["caption"])
+            self.assertEqual(ed_data["suggestions"]["alt_text"], ed_payload["alt_text"])
+            self.assertTrue(ed_data["suggestions"]["is_decorative"])
+            self.assertTrue(ed_data["suggestions"]["decorative_reason"])
+
+        self.assertEqual(len(mock_vision_client.seen_requests), 2)
+        restricted_img.refresh_from_db()
+        self.assertEqual(restricted_img.title, "受限原图标题")
+        self.assertEqual(restricted_img.description, "原始无障碍描述")
+        self.assertEqual(restricted_img.caption, "原始图注")
+        self.assertEqual(restricted_img.visibility, VisibilityChoices.RESTRICTED)
+
+        # 3) vision_enabled=False 与 ai_enabled=False 一票否决：即使传 llm_client_override 也绝不外发
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        never_called = mock.Mock()
+
+        self.site_cfg.vision_enabled = False
+        self.site_cfg.save(update_fields=["vision_enabled"])
+        lib_vetoed_v = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=restricted_img,
+            confirm_restricted_outbound=True,
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        ed_vetoed_v = annotate_page_block_image(
+            user=self.author_a,
+            site=self.site,
+            adapter=blog_adapter,
+            image=restricted_img,
+            payload={"confirm_restricted_outbound": True},
+            page=blog_a,
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        never_called.assert_not_called()
+        self.assertEqual(lib_vetoed_v["source"], "local")
+        self.assertEqual(ed_vetoed_v["source"], "local")
+
+        self.site_cfg.vision_enabled = True
+        self.site_cfg.ai_enabled = False
+        self.site_cfg.save(update_fields=["vision_enabled", "ai_enabled"])
+        lib_vetoed_ai = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=restricted_img,
+            confirm_restricted_outbound=True,
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        ed_vetoed_ai = annotate_page_block_image(
+            user=self.author_a,
+            site=self.site,
+            adapter=blog_adapter,
+            image=restricted_img,
+            payload={"confirm_restricted_outbound": True},
+            page=blog_a,
+            llm_client_override=SimpleNamespace(generate=never_called),
+        )
+        never_called.assert_not_called()
+        self.assertEqual(lib_vetoed_ai["source"], "local")
+        self.assertEqual(ed_vetoed_ai["source"], "local")
+
+    def test_cross_author_image_isolation_permissions_and_csrf(self):
+        img_a_restricted = self._create_image(
+            owner=self.author_a,
+            collection=self.workspace_collection,
+            visibility=VisibilityChoices.RESTRICTED,
+            title="作者A私有受限图",
+        )
+        img_public = self._create_image(
+            owner=self.superuser,
+            collection=self.public_collection,
+            visibility=VisibilityChoices.PUBLIC,
+            title="全站公共公开图",
+        )
+        page_a = self._create_blog_for(self.author_a, "作者A草稿")
+        page_b = self._create_blog_for(self.author_b, "作者B草稿")
+
+        # 1) 作者 B 拥有 use_ai_assistant 且对自己草稿 page_b 有编辑权，
+        # 但传入作者 A 的 RESTRICTED 图片 ID 必须返回 403；传入 PUBLIC 图片放行
+        self.client.force_login(self.author_b)
+        r_ed_cross = self.client.post(
+            reverse("content_ai_editor_image_annotate"),
+            data=json.dumps(
+                {
+                    "page_id": page_b.pk,
+                    "image_id": img_a_restricted.pk,
+                    "allow_external_ai": False,
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(r_ed_cross.status_code, 403)
+
+        r_ed_pub = self.client.post(
+            reverse("content_ai_editor_image_annotate"),
+            data=json.dumps(
+                {
+                    "page_id": page_b.pk,
+                    "image_id": img_public.pk,
+                    "allow_external_ai": False,
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(r_ed_pub.status_code, 200, r_ed_pub.content)
+        self.assertTrue(r_ed_pub.json()["ok"])
+        self.assertEqual(r_ed_pub.json()["source"], "local")
+
+        # 2) 作者 B 通过媒体库 status 或 annotate 探测作者 A 私有图片必须返回 403
+        r_status_cross = self.client.get(
+            reverse("content_ai_image_status"),
+            {"image_id": img_a_restricted.pk},
+        )
+        self.assertEqual(r_status_cross.status_code, 403)
+
+        r_lib_cross = self.client.post(
+            reverse("content_ai_image_annotate"),
+            data=json.dumps({"image_id": img_a_restricted.pk, "allow_external_ai": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_lib_cross.status_code, 403)
+
+        # 3) 无 use_ai_assistant 权限的非超管用户：status 返回 {"supported": False}，annotate 返回 403
+        self.client.force_login(self.editor_no_ai)
+        r_no_ai_status = self.client.get(reverse("content_ai_image_status"))
+        self.assertEqual(r_no_ai_status.status_code, 200)
+        self.assertEqual(r_no_ai_status.json(), {"supported": False})
+
+        r_no_ai_lib = self.client.post(
+            reverse("content_ai_image_annotate"),
+            data=json.dumps({"image_id": img_public.pk, "allow_external_ai": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_no_ai_lib.status_code, 403)
+
+        r_no_ai_ed = self.client.post(
+            reverse("content_ai_editor_image_annotate"),
+            data=json.dumps({"page_id": page_a.pk, "image_id": img_public.pk, "allow_external_ai": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_no_ai_ed.status_code, 403)
+
+        # 4) 缺少 CSRF Token 的 POST 返回 403，携带合法 CSRF Token 放行 200
+        csrf_client = Client(HTTP_HOST="localhost", enforce_csrf_checks=True)
+        csrf_client.force_login(self.author_a)
+        r_lib_no_csrf = csrf_client.post(
+            reverse("content_ai_image_annotate"),
+            data=json.dumps({"image_id": img_a_restricted.pk, "allow_external_ai": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_lib_no_csrf.status_code, 403)
+
+        r_ed_no_csrf = csrf_client.post(
+            reverse("content_ai_editor_image_annotate"),
+            data=json.dumps({"page_id": page_a.pk, "image_id": img_a_restricted.pk, "allow_external_ai": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_ed_no_csrf.status_code, 403)
+
+        img_edit_resp = csrf_client.get(reverse("wagtailimages:edit", args=[img_a_restricted.pk]))
+        self.assertEqual(img_edit_resp.status_code, 200)
+        csrf_token = csrf_client.cookies["csrftoken"].value
+
+        r_lib_csrf_ok = csrf_client.post(
+            reverse("content_ai_image_annotate"),
+            data=json.dumps({"image_id": img_a_restricted.pk, "allow_external_ai": False}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(r_lib_csrf_ok.status_code, 200, r_lib_csrf_ok.content)
+        self.assertTrue(r_lib_csrf_ok.json()["ok"])
+
+        r_ed_csrf_ok = csrf_client.post(
+            reverse("content_ai_editor_image_annotate"),
+            data=json.dumps({"page_id": page_a.pk, "image_id": img_a_restricted.pk, "allow_external_ai": False}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+        self.assertEqual(r_ed_csrf_ok.status_code, 200, r_ed_csrf_ok.content)
+        self.assertTrue(r_ed_csrf_ok.json()["ok"])
+
+    def test_page_block_context_redaction_vision_rate_limit_and_admin_image_assets(self):
+        public_img = self._create_image(
+            owner=self.superuser,
+            collection=self.public_collection,
+            visibility=VisibilityChoices.PUBLIC,
+            title="脱敏与限流测试图",
+        )
+        blog_page = self._create_blog_for(self.superuser, "上下文脱敏测试页")
+        blog_adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+
+        # 1) 上下文自动剥离 sk-secret-key-99999、asset://image/... 与 X-Amz-Signature 签名链接
+        valid_block_json = {
+            "caption": "数据库集群监控图表",
+            "alt_text": "展示主从延迟低于 5 毫秒的折线监控图",
+            "is_decorative": False,
+            "decorative_reason": "",
+        }
+        mock_llm = _SequenceMockLLM(
+            [
+                LLMResult(raw_text=json.dumps(valid_block_json), parsed_json=valid_block_json),
+                LLMResult(raw_text=json.dumps(valid_block_json), parsed_json=valid_block_json),
+                LLMResult(raw_text=json.dumps(valid_block_json), parsed_json=valid_block_json),
+            ]
+        )
+        ctx_res = annotate_page_block_image(
+            user=self.superuser,
+            site=self.site,
+            adapter=blog_adapter,
+            image=public_img,
+            page=blog_page,
+            payload={
+                "page_title": "排查指南 sk-secret-key-99999",
+                "context_before": "先看旧截图 ![旧图](asset://image/11111111-2222-3333-4444-555555555555) 并排查 sk-secret-key-99999。",
+                "context_after": "下载原件 https://cdn.example.invalid/raw.png?X-Amz-Signature=deadbeef123456&Expires=999999",
+                "user_instruction": "重点说明延迟指标，忽略 sk-secret-key-99999",
+            },
+            llm_client_override=mock_llm,
+        )
+        self.assertEqual(ctx_res["source"], "ai")
+        sent_prompt = mock_llm.seen_requests[0].digest_text
+        self.assertNotIn("sk-secret-key-99999", sent_prompt)
+        self.assertNotIn("asset://image/", sent_prompt)
+        self.assertNotIn("X-Amz-Signature", sent_prompt)
+        self.assertNotIn("deadbeef123456", sent_prompt)
+
+        # 2) image_annotation 独立视觉限流（每分钟上限 2 次，第 3 次触发限流并优雅降级 local）
+        cache.clear()
+        lib_json = {
+            "title": "监控趋势图",
+            "description": "展示写入吞吐与响应延时曲线的图表",
+            "caption": "吞吐与延时趋势",
+            "is_decorative": False,
+            "decorative_reason": "",
+        }
+        vision_rl_llm = _SequenceMockLLM(
+            [
+                LLMResult(raw_text=json.dumps(lib_json), parsed_json=lib_json),
+                LLMResult(raw_text=json.dumps(lib_json), parsed_json=lib_json),
+                LLMResult(raw_text=json.dumps(lib_json), parsed_json=lib_json),
+            ]
+        )
+        r1 = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=public_img,
+            llm_client_override=vision_rl_llm,
+        )
+        r2 = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=public_img,
+            llm_client_override=vision_rl_llm,
+        )
+        r3 = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=public_img,
+            llm_client_override=vision_rl_llm,
+        )
+        self.assertEqual(r1["source"], "ai")
+        self.assertEqual(r2["source"], "ai")
+        self.assertEqual(r3["source"], "local")
+        self.assertEqual(len(vision_rl_llm.seen_requests), 2)
+        self.assertTrue(any("每分钟上限 2 次" in w for w in r3["warnings"]))
+
+        # 独立配额验证：image_annotation 耗尽后，同一用户的 metadata 文本限流仍可用
+        meta_quota = acquire_rate_limit(
+            site_id=int(self.site.id),
+            user_id=int(self.author_a.id),
+            ability_key="metadata",
+        )
+        try:
+            self.assertTrue(meta_quota.allowed)
+        finally:
+            release_inflight_lock(meta_quota)
+
+        # 3) 媒体库编辑页 /admin/images/<id>/ HTML 包含 admin-ai-image.js 与 admin-content-ai.css
+        self.client.force_login(self.superuser)
+        resp_img_edit = self.client.get(reverse("wagtailimages:edit", args=[public_img.pk]))
+        self.assertEqual(resp_img_edit.status_code, 200)
+        html = resp_img_edit.content.decode("utf-8")
+        self.assertIn("admin-ai-image.js", html)
+        self.assertIn("admin-content-ai.css", html)
+        self.assertIn("CONTENT_AI_IMAGE_CONFIG", html)
+
+    def test_phase3_redteam_security_hardening_regressions(self):
+        """锁定第 3 期红队复核 P1-1/P1-2/P2-4/P2-5/P2-6/P2-7 六项安全加固。"""
+        from io import BytesIO
+        from django.core.exceptions import PermissionDenied
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from PIL import Image as PILImage
+        from wagtail.models import Collection
+        from content_ai.engine.httpx_provider import _normalize_image_data_urls
+        from content_ai.registry import get_ai_page_adapter
+        from content_ai.vision import (
+            RestrictedImageConfirmationError,
+            annotate_library_image,
+            annotate_page_block_image,
+            authorize_page_block_image_access,
+        )
+        from media_library.models import VisibilityChoices
+
+        buf = BytesIO()
+        PILImage.new("RGBA", (160, 120), (20, 120, 200, 180)).save(buf, format="PNG")
+        raw_png = buf.getvalue()
+
+        # P1-1: 新上传临时图片默认按受限处理，未确认必须拦截 409
+        upload_file = SimpleUploadedFile("fresh.png", raw_png, content_type="image/png")
+        with self.assertRaises(RestrictedImageConfirmationError):
+            annotate_library_image(
+                user=self.author_a,
+                site=self.site,
+                uploaded_file=upload_file,
+                confirm_restricted_outbound=False,
+                llm_client_override=mock.Mock(),
+            )
+
+        # P1-2: 上传者的受限图片被移入无权访问的集合后，即使仍拥有其他集合权限也必须被 403 拦截
+        root_col = Collection.get_first_root_node()
+        other_col = root_col.add_child(name=f"隔离集合-{uuid4().hex[:6]}")
+        moved_img = self._create_image(
+            title="移出工作区的图",
+            owner=self.author_a,
+            collection=other_col,
+            visibility=VisibilityChoices.RESTRICTED,
+        )
+        with self.assertRaises(PermissionDenied) as ctx_denied:
+            authorize_page_block_image_access(self.author_a, image_id=moved_img.pk)
+
+        # P2-4: 不存在与无权访问统一异常文案，杜绝枚举
+        with self.assertRaises(PermissionDenied) as ctx_missing:
+            authorize_page_block_image_access(self.author_a, image_id=99999998)
+        self.assertEqual(str(ctx_denied.exception), str(ctx_missing.exception))
+
+        # P2-5: Provider 仅允许内存 JPEG Base64 Data URL，拒绝远程 HTTP/云元数据/非法前缀
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data/",
+            "https://evil.example.com/a.jpg",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/jpeg;base64,!!!not-valid-base64!!!",
+        ):
+            with self.assertRaises(LLMProviderError) as ctx_url:
+                _normalize_image_data_urls((bad_url,))
+            self.assertEqual(ctx_url.exception.category, "invalid_input")
+
+        # P2-6: JSON 字符串 "false" / "0" 绝不被 bool() 当成已确认
+        own_restricted = self._create_image(
+            title="布尔校验图",
+            owner=self.author_a,
+            collection=self.workspace_collection,
+            visibility=VisibilityChoices.RESTRICTED,
+        )
+        blog_adapter = get_ai_page_adapter("blog_page")
+        blog_a = self._create_blog_for(self.author_a, title="三期红队测试博客")
+        for falsy_str in ("false", "0", "true", 1):
+            with self.assertRaises(RestrictedImageConfirmationError):
+                annotate_page_block_image(
+                    user=self.author_a,
+                    site=self.site,
+                    adapter=blog_adapter,
+                    image=own_restricted,
+                    payload={"confirm_restricted_outbound": falsy_str},
+                    page=blog_a,
+                    llm_client_override=mock.Mock(),
+                )
+
+        # P2-7: 限流触发时必须在 Pillow 解码前直接拦截，不消耗解码资源
+        public_img = self._create_image(
+            title="限流前拦截图",
+            owner=self.author_a,
+            collection=self.public_collection,
+            visibility=VisibilityChoices.PUBLIC,
+        )
+        cache.clear()
+        Tag.objects.get_or_create(name="风景摄影")
+        tags_llm = _SequenceMockLLM(
+            [
+                LLMResult(
+                    raw_text="{}",
+                    parsed_json={
+                        "title": "晨雾山巅古堡",
+                        "description": "朝阳映照晨雾与山巅古城堡的航拍画面。",
+                        "caption": "金色晨光中的山巅城堡。",
+                        "tags": ["风景摄影", "古城堡", "#航拍"],
+                        "is_decorative": False,
+                        "decorative_reason": "",
+                    },
+                )
+            ]
+        )
+        res_tags = annotate_library_image(
+            user=self.author_a,
+            site=self.site,
+            image=public_img,
+            llm_client_override=tags_llm,
+        )
+        self.assertEqual(res_tags["source"], "ai")
+        self.assertEqual(res_tags["matched_tags"], ["风景摄影"])
+        self.assertEqual(res_tags["suggested_new_tags"], ["古城堡", "航拍"])
+        self.assertEqual(res_tags["suggestions"]["tags"], ["风景摄影", "古城堡", "航拍"])
+
+        cache.clear()
+        with mock.patch(
+            "content_ai.vision.acquire_rate_limit",
+            return_value=SimpleNamespace(
+                allowed=False,
+                reason="user_minute_limit",
+                message="每分钟上限 2 次",
+                lock_key="",
+                lock_token="",
+            ),
+        ), mock.patch(
+            "content_ai.vision.preprocess_image_bytes_for_vision",
+            side_effect=AssertionError("限流拦截时不应执行 Pillow 图片解码"),
+        ):
+            res_rl = annotate_library_image(
+                user=self.author_a,
+                site=self.site,
+                image=public_img,
+                llm_client_override=mock.Mock(),
+            )
+            self.assertEqual(res_rl["source"], "local")

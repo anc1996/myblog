@@ -21,6 +21,8 @@ class LLMRequest:
     template_key: str = ""
     channel_name: str = ""
     schema_name: str = "content_ai_metadata"
+    # 多模态视觉场景传入的内存缩略图 data URL 列表；repr=False 避免日志/异常回溯泄露 base64 图像数据
+    image_data_urls: tuple[str, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True)

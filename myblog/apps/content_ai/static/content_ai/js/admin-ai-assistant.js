@@ -601,6 +601,333 @@
         return JSON.stringify(collectStreamFieldBlocksFromDom(fieldName));
     }
 
+    var IMAGE_BLOCK_TYPES = {
+        image: true,
+        media_text: true,
+        step: true
+    };
+
+    function parseImageIdValue(rawVal) {
+        if (rawVal === null || rawVal === undefined) return null;
+        var candidate = rawVal;
+        if (typeof rawVal === "object") {
+            candidate = rawVal.id !== undefined ? rawVal.id : (rawVal.pk !== undefined ? rawVal.pk : rawVal.value);
+        }
+        var str = String(candidate == null ? "" : candidate).trim();
+        if (!/^\d+$/.test(str)) return null;
+        var num = parseInt(str, 10);
+        return num > 0 ? num : null;
+    }
+
+    function extractReadableTextFromBlock(blockType, rawValue) {
+        var btype = String(blockType || "").toLowerCase();
+        var val = sanitizeCollectedBlockValue(btype, rawValue);
+        if (val === null || val === undefined) return "";
+        if (typeof val === "string") return val.trim();
+        if (typeof val !== "object") return "";
+
+        if (btype === "heading") {
+            return String(val.text || val.title || "").trim();
+        }
+        if (btype === "lead") {
+            return [val.title, val.prerequisites, val.overview].filter(Boolean).join("\n").trim();
+        }
+        if (btype === "step") {
+            return [val.title, val.content, val.code_snippet, val.image_caption].filter(Boolean).join("\n").trim();
+        }
+        if (btype === "media_text") {
+            return [val.caption, val.body].filter(Boolean).join("\n").trim();
+        }
+        if (btype === "tip") {
+            return [val.title, val.content].filter(Boolean).join("\n").trim();
+        }
+        if (btype === "faq") {
+            return [val.question, val.answer].filter(Boolean).join("\n").trim();
+        }
+        if (btype === "code") {
+            return String(val.code || "").trim();
+        }
+        if (btype === "reference") {
+            return [val.title, val.description].filter(Boolean).join(" ").trim();
+        }
+        if (btype === "image") {
+            return [val.caption, val.alt_text].filter(Boolean).join(" ").trim();
+        }
+        var parts = [];
+        Object.keys(val).forEach(function (k) {
+            if (typeof val[k] === "string" && val[k].trim()) {
+                parts.push(val[k].trim());
+            }
+        });
+        return parts.join("\n").trim();
+    }
+
+    function listAllLiveStreamBlocks(fieldName) {
+        var rootBlock = getStreamFieldRootBlock(fieldName);
+        var out = [];
+        if (rootBlock && Array.isArray(rootBlock.children)) {
+            rootBlock.children.forEach(function (child, idx) {
+                if (!child || !child.type) return;
+                var btype = String(child.type).toLowerCase();
+                var rawVal = typeof child.getValue === "function" ? child.getValue() : null;
+                var stableId = child.id
+                    ? String(child.id)
+                    : ((child.block && child.block.prefix) ? ("prefix-" + String(child.block.prefix)) : ("idx-" + idx));
+                out.push({
+                    index: idx,
+                    id: stableId,
+                    type: btype,
+                    rawValue: rawVal,
+                    readableText: extractReadableTextFromBlock(btype, rawVal),
+                    child: child,
+                    element: child.element || null,
+                    domPrefix: (child.block && child.block.prefix) ? String(child.block.prefix) : ""
+                });
+            });
+            return out;
+        }
+
+        var countInput = document.querySelector('input[name="' + fieldName + '-count"]');
+        var count = countInput ? parseInt(countInput.value || "0", 10) : 0;
+        for (var i = 0; i < count; i += 1) {
+            var prefix = fieldName + "-" + i;
+            var deletedEl = document.querySelector('input[name="' + prefix + '-deleted"]');
+            if (deletedEl && deletedEl.value === "1") continue;
+            var typeEl = document.querySelector('input[name="' + prefix + '-type"]');
+            if (!typeEl || !typeEl.value) continue;
+            var btype = String(typeEl.value).toLowerCase();
+            var singleValEl = document.querySelector('[name="' + prefix + '-value"]');
+            var valObj;
+            if (singleValEl) {
+                valObj = singleValEl.value;
+            } else {
+                valObj = {};
+                var subPrefix = prefix + "-value-";
+                document.querySelectorAll('[name^="' + subPrefix + '"]').forEach(function (el) {
+                    var subKey = el.name.slice(subPrefix.length);
+                    if (!subKey || subKey.indexOf("-") !== -1) return;
+                    valObj[subKey] = el.type === "checkbox" ? Boolean(el.checked) : el.value;
+                });
+            }
+            var containerEl = (singleValEl && singleValEl.closest("[data-streamfield-child]")) ||
+                (typeEl.closest("[data-streamfield-child]"));
+            var idEl = document.querySelector('input[name="' + prefix + '-id"]');
+            var domId = (idEl && idEl.value) ? String(idEl.value) : ("dom-" + i);
+            out.push({
+                index: i,
+                id: domId,
+                type: btype,
+                rawValue: valObj,
+                readableText: extractReadableTextFromBlock(btype, valObj),
+                child: null,
+                element: containerEl || null,
+                domPrefix: prefix + "-value"
+            });
+        }
+        return out;
+    }
+
+    function findLiveStreamBlockItem(fieldName, blockId, blockIndex) {
+        var items = listAllLiveStreamBlocks(fieldName);
+        var i;
+        if (blockId) {
+            for (i = 0; i < items.length; i += 1) {
+                if (items[i].id === blockId) return items[i];
+            }
+            // 目标项明确带有 blockId 时，严禁在找不到时退回 blockIndex 下标匹配，防止删块或重排后错位命中他块
+            return null;
+        }
+        if (typeof blockIndex === "number" && blockIndex >= 0) {
+            for (i = 0; i < items.length; i += 1) {
+                if (items[i].index === blockIndex) return items[i];
+            }
+        }
+        return null;
+    }
+
+    function readStreamSubFieldValue(blockItem, subKey) {
+        if (!blockItem) return "";
+        if (blockItem.child && blockItem.child.block && blockItem.child.block.childBlocks && blockItem.child.block.childBlocks[subKey]) {
+            try {
+                var val = blockItem.child.block.childBlocks[subKey].getValue();
+                return val == null ? "" : String(val);
+            } catch (_e) {
+                // fallback below
+            }
+        }
+        if (blockItem.rawValue && typeof blockItem.rawValue === "object" && blockItem.rawValue[subKey] !== undefined && blockItem.rawValue[subKey] !== null) {
+            return String(blockItem.rawValue[subKey]);
+        }
+        var scope = blockItem.element || document;
+        var inp = blockItem.domPrefix
+            ? scope.querySelector('[name="' + blockItem.domPrefix + "-" + subKey + '"]')
+            : scope.querySelector('[name$="-' + subKey + '"]');
+        return inp ? String(inp.value || "") : "";
+    }
+
+    function writeStreamSubFieldValue(blockItem, subKey, nextVal) {
+        if (!blockItem) return false;
+        var val = String(nextVal == null ? "" : nextVal);
+        var updated = false;
+        if (blockItem.child && blockItem.child.block && blockItem.child.block.childBlocks && blockItem.child.block.childBlocks[subKey]) {
+            var cb = blockItem.child.block.childBlocks[subKey];
+            if (typeof cb.setState === "function") {
+                cb.setState(val);
+                updated = true;
+            }
+        }
+        var scope = blockItem.element || document;
+        var inputEl = null;
+        if (blockItem.domPrefix) {
+            inputEl = scope.querySelector('[name="' + blockItem.domPrefix + "-" + subKey + '"]');
+        }
+        if (!inputEl && blockItem.element) {
+            inputEl = blockItem.element.querySelector('[data-contentpath="' + subKey + '"] input, [data-contentpath="' + subKey + '"] textarea') ||
+                blockItem.element.querySelector('[name$="-' + subKey + '"]');
+        }
+        if (inputEl) {
+            inputEl.value = val;
+            inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+            inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+            updated = true;
+        }
+        return updated;
+    }
+
+    function readImageIdFromStreamBlockItem(item) {
+        if (!item) return null;
+        var rawImgVal = null;
+        if (item.child && item.child.block && item.child.block.childBlocks && item.child.block.childBlocks.image) {
+            try {
+                rawImgVal = item.child.block.childBlocks.image.getValue();
+            } catch (_e) {
+                rawImgVal = null;
+            }
+        }
+        if ((rawImgVal === null || rawImgVal === "") && item.rawValue && typeof item.rawValue === "object") {
+            rawImgVal = item.rawValue.image;
+        }
+        if ((rawImgVal === null || rawImgVal === "") && item.element) {
+            var domImgInp = item.element.querySelector('[name$="-image"]');
+            if (domImgInp) rawImgInp = domImgInp.value;
+        }
+        return parseImageIdValue(rawImgVal);
+    }
+
+    function scanLiveImageBlocks(fieldName) {
+        var items = listAllLiveStreamBlocks(fieldName);
+        var results = [];
+
+        items.forEach(function (item, seqIdx) {
+            if (!IMAGE_BLOCK_TYPES[item.type]) return;
+
+            var rawImgVal = null;
+            if (item.child && item.child.block && item.child.block.childBlocks && item.child.block.childBlocks.image) {
+                try {
+                    rawImgVal = item.child.block.childBlocks.image.getValue();
+                } catch (_e) {
+                    rawImgVal = null;
+                }
+            }
+            if ((rawImgVal === null || rawImgVal === "") && item.rawValue && typeof item.rawValue === "object") {
+                rawImgVal = item.rawValue.image;
+            }
+            if ((rawImgVal === null || rawImgVal === "") && item.element) {
+                var domImgInp = item.element.querySelector('[name$="-image"]');
+                if (domImgInp) rawImgVal = domImgInp.value;
+            }
+
+            var imageId = readImageIdFromStreamBlockItem(item);
+            if (!imageId) return;
+
+            var imageTitle = "";
+            if (item.child && item.child.block && item.child.block.childBlocks && item.child.block.childBlocks.image) {
+                try {
+                    var imgState = item.child.block.childBlocks.image.getState();
+                    if (imgState && typeof imgState === "object" && imgState.title) {
+                        imageTitle = String(imgState.title).trim();
+                    }
+                } catch (_e) {
+                    // ignore
+                }
+            }
+            if (!imageTitle && item.element) {
+                var titleNode = item.element.querySelector("[data-chooser-title]");
+                if (titleNode && titleNode.textContent) {
+                    imageTitle = titleNode.textContent.trim();
+                }
+            }
+
+            // 提取前后相邻积木文本，各取约 300 字作为语境参考
+            var beforeParts = [];
+            var beforeChars = 0;
+            for (var b = seqIdx - 1; b >= 0 && beforeChars < 350; b -= 1) {
+                var bTxt = items[b].readableText;
+                if (bTxt) {
+                    beforeParts.unshift(bTxt);
+                    beforeChars += bTxt.length;
+                }
+            }
+            if (item.type === "step" && item.rawValue && typeof item.rawValue === "object") {
+                var stepOwn = [
+                    item.rawValue.title ? String(item.rawValue.title).trim() : "",
+                    draftailJsonToText(item.rawValue.content)
+                ].filter(Boolean).join("\n");
+                if (stepOwn) beforeParts.push(stepOwn);
+            }
+            var contextBefore = beforeParts.join("\n").trim();
+            if (contextBefore.length > 300) {
+                contextBefore = contextBefore.slice(contextBefore.length - 300);
+            }
+
+            var afterParts = [];
+            var afterChars = 0;
+            if (item.type === "media_text" && item.rawValue && typeof item.rawValue === "object") {
+                var mtBody = draftailJsonToText(item.rawValue.body);
+                if (mtBody) {
+                    afterParts.push(mtBody);
+                    afterChars += mtBody.length;
+                }
+            }
+            for (var a = seqIdx + 1; a < items.length && afterChars < 350; a += 1) {
+                var aTxt = items[a].readableText;
+                if (aTxt) {
+                    afterParts.push(aTxt);
+                    afterChars += aTxt.length;
+                }
+            }
+            var contextAfter = afterParts.join("\n").trim();
+            if (contextAfter.length > 300) {
+                contextAfter = contextAfter.slice(0, 300);
+            }
+
+            var isStep = item.type === "step";
+            var captionField = isStep ? "image_caption" : "caption";
+            var altField = isStep ? "" : "alt_text";
+            var blockLabel = item.type === "media_text"
+                ? "图文并排"
+                : (isStep ? "操作步骤配图" : "图片");
+
+            results.push({
+                blockId: item.id,
+                blockIndex: item.index,
+                seqNumber: seqIdx + 1,
+                blockType: item.type,
+                blockLabel: blockLabel,
+                imageId: imageId,
+                imageTitle: imageTitle,
+                captionField: captionField,
+                altField: altField,
+                currentCaption: readStreamSubFieldValue(item, captionField),
+                currentAlt: altField ? readStreamSubFieldValue(item, altField) : "",
+                contextBefore: contextBefore,
+                contextAfter: contextAfter
+            });
+        });
+
+        return results;
+    }
+
     function copyTextToClipboard(text, btnEl) {
         var origLabel = btnEl.textContent;
         function markCopied() {
@@ -740,6 +1067,7 @@
         var templates = bootstrapData.templates || [];
         var defaultTpl = bootstrapData.default_template || {};
         var aiStatus = bootstrapData.ai_status || {};
+        var visionStatus = bootstrapData.vision_status || {};
         var outlineStyles = Array.isArray(bootstrapData.outline_styles) ? bootstrapData.outline_styles : [];
         var rewriteActions = Array.isArray(bootstrapData.rewrite_actions) ? bootstrapData.rewrite_actions : [];
         var endpoints = Object.assign({}, cfg.endpoints || {}, bootstrapData.endpoints || {});
@@ -747,6 +1075,7 @@
         var outlineUrl = endpoints.outline || cfg.outlineUrl || "";
         var rewriteUrl = endpoints.rewrite || cfg.rewriteUrl || "";
         var structureCheckUrl = endpoints.structure_check || cfg.structureCheckUrl || "";
+        var imageAnnotateUrl = endpoints.image_annotate || cfg.imageAnnotateUrl || "";
         var bodyFieldName = getBodyFieldName(adapter);
         var supportedAbilities = Array.isArray(adapter.supported_abilities) && adapter.supported_abilities.length
             ? adapter.supported_abilities
@@ -827,7 +1156,7 @@
                 body: JSON.stringify(payload)
             }).then(function (resp) {
                 return resp.json().then(function (data) {
-                    return { httpOk: resp.ok, data: data };
+                    return { httpOk: resp.ok, status: resp.status, data: data };
                 });
             });
         }
@@ -891,7 +1220,8 @@
             { key: "metadata", label: "元数据" },
             { key: "outline", label: "生成大纲" },
             { key: "rewrite_selection", label: "段落改写" },
-            { key: "structure_check", label: "发布体检" }
+            { key: "structure_check", label: "发布体检" },
+            { key: "image_annotation", label: "插图注释" }
         ].filter(function (item) {
             return supportedAbilities.indexOf(item.key) !== -1;
         });
@@ -927,13 +1257,45 @@
         matchReasonEl.className = "cai-note cai-note--block";
         matchReasonEl.textContent = defaultTpl.match_reason || "将自动匹配适用提示词模板。";
         statusSection.appendChild(matchReasonEl);
+        var reasonEl = document.createElement("p");
+        reasonEl.className = "cai-note cai-note--block";
         if (!aiStatus.external_enabled && aiStatus.reason) {
-            var reasonEl = document.createElement("p");
-            reasonEl.className = "cai-note cai-note--block";
             reasonEl.textContent = aiStatus.reason;
-            statusSection.appendChild(reasonEl);
+        } else {
+            reasonEl.hidden = true;
         }
+        statusSection.appendChild(reasonEl);
         drawerBody.appendChild(statusSection);
+
+        function updateStatusSectionForTab(tabKey) {
+            if (tabKey === "image_annotation") {
+                statusBadge.className = "cai-badge " + (visionStatus.external_enabled ? "cai-badge--ok" : "cai-badge--warn");
+                statusBadge.textContent = visionStatus.external_enabled
+                    ? ("视觉模型：" + (visionStatus.channel_name || "默认视觉渠道") + " / " + (visionStatus.model_name || ""))
+                    : "当前未开启视觉识图（将走本地占位）";
+                matchReasonEl.textContent = "仅扫描当前编辑页正文积木中的已选图片；采纳回填仅更新本文块字段，绝不改动媒体库。";
+                if (!visionStatus.external_enabled && visionStatus.reason) {
+                    reasonEl.hidden = false;
+                    reasonEl.textContent = visionStatus.reason;
+                } else {
+                    reasonEl.hidden = true;
+                    reasonEl.textContent = "";
+                }
+                return;
+            }
+            statusBadge.className = "cai-badge " + (aiStatus.external_enabled ? "cai-badge--ok" : "cai-badge--warn");
+            statusBadge.textContent = aiStatus.external_enabled
+                ? ("外部模型：" + (aiStatus.channel_name || "默认渠道") + " / " + (aiStatus.model_name || ""))
+                : "当前将走本地确定性兜底（零外发）";
+            matchReasonEl.textContent = defaultTpl.match_reason || "将自动匹配适用提示词模板。";
+            if (!aiStatus.external_enabled && aiStatus.reason) {
+                reasonEl.hidden = false;
+                reasonEl.textContent = aiStatus.reason;
+            } else {
+                reasonEl.hidden = true;
+                reasonEl.textContent = "";
+            }
+        }
 
         tabSpecs.forEach(function (spec) {
             var tBtn = document.createElement("button");
@@ -1338,6 +1700,30 @@
         checkPanel.appendChild(checkResultsBox);
 
         // ====================================================================
+        // Tab 5: 插图注释 (image_annotation)
+        // ====================================================================
+        var imagePanel = tabPanels.image_annotation || document.createElement("div");
+        var imageControl = document.createElement("div");
+        imageControl.className = "cai-drawer-section";
+        var imageControlHead = document.createElement("div");
+        imageControlHead.className = "cai-field-label-row";
+        var imageSummaryText = document.createElement("span");
+        imageSummaryText.className = "cai-note";
+        imageSummaryText.textContent = "自动识别正文中 image / media_text / step 积木的已选图片与前后各 300 字上下文。";
+        var rescanImagesBtn = document.createElement("button");
+        rescanImagesBtn.type = "button";
+        rescanImagesBtn.className = "button button-small button-secondary";
+        rescanImagesBtn.textContent = "重新扫描正文插图";
+        imageControlHead.appendChild(imageSummaryText);
+        imageControlHead.appendChild(rescanImagesBtn);
+        imageControl.appendChild(imageControlHead);
+        imagePanel.appendChild(imageControl);
+
+        var imageListBox = document.createElement("div");
+        imageListBox.className = "cai-results-stack";
+        imagePanel.appendChild(imageListBox);
+
+        // ====================================================================
         // Footer（按当前激活 Tab 切换操作区）
         // ====================================================================
         var drawerFooter = document.createElement("div");
@@ -1464,7 +1850,11 @@
                 refreshBlockPickerOptions();
             } else if (nextKey === "structure_check") {
                 footerNote.textContent = "体检仅作参考，不阻断也不替代系统发布校验。";
+            } else if (nextKey === "image_annotation") {
+                footerNote.textContent = "插图回填仅更新本文 StreamField 图片块内的图注或 Alt，绝不修改全站共享媒体库。";
+                renderImageBlocksScanner();
             }
+            updateStatusSectionForTab(nextKey);
         }
 
         Object.keys(tabButtons).forEach(function (k) {
@@ -1481,6 +1871,8 @@
                 syncTopicFromTitleIfEmpty();
             } else if (activeTabKey === "rewrite_selection") {
                 refreshBlockPickerOptions();
+            } else if (activeTabKey === "image_annotation") {
+                renderImageBlocksScanner();
             }
             closeBtn.focus();
         }
@@ -2603,6 +2995,389 @@
                 runCheckBtn.disabled = false;
             });
         });
+
+        // ====================================================================
+        // Tab 5 事件与渲染：文章正文插图上下文注释
+        // ====================================================================
+        function renderSingleImageBlockCard(blkInfo) {
+            var card = document.createElement("div");
+            card.className = "cai-field-card cai-block-image-card";
+            card.setAttribute("data-cai-image-block", blkInfo.blockId);
+
+            var cardBlockId = blkInfo.blockId;
+            var cardImageId = blkInfo.imageId;
+            var lastBlockResponse = null;
+            var lastBlockSnapshot = null;
+            var decorativeBlankAlt = false;
+            var BLOCK_CHANGED_MSG = "该插图块位置或图片已变更，请点击“重新扫描正文插图”后再操作";
+
+            var head = document.createElement("div");
+            head.className = "cai-field-card-head";
+            var titleEl = document.createElement("strong");
+            titleEl.className = "cai-issue-title";
+            titleEl.textContent = "积木 #" + blkInfo.seqNumber + " · " + blkInfo.blockLabel +
+                "（图片 #" + blkInfo.imageId + (blkInfo.imageTitle ? (" · " + blkInfo.imageTitle) : "") + "）";
+            var typeBadge = document.createElement("span");
+            typeBadge.className = "cai-badge";
+            typeBadge.textContent = blkInfo.blockType;
+            head.appendChild(titleEl);
+            head.appendChild(typeBadge);
+            card.appendChild(head);
+
+            var curStateText = "当前图注：" + (blkInfo.currentCaption || "（空）");
+            if (blkInfo.altField) {
+                curStateText += " ｜ 当前 Alt：" + (blkInfo.currentAlt || "（空）");
+            }
+            var curStateEl = document.createElement("p");
+            curStateEl.className = "cai-note";
+            curStateEl.textContent = curStateText;
+            card.appendChild(curStateEl);
+
+            var ctxPreviewText = [];
+            if (blkInfo.contextBefore) ctxPreviewText.push("前文：" + blkInfo.contextBefore.slice(-60));
+            if (blkInfo.contextAfter) ctxPreviewText.push("后文：" + blkInfo.contextAfter.slice(0, 60));
+            if (ctxPreviewText.length > 0) {
+                var ctxEl = document.createElement("p");
+                ctxEl.className = "cai-note";
+                ctxEl.textContent = "已抓取语境：" + ctxPreviewText.join(" ｜ ");
+                card.appendChild(ctxEl);
+            }
+
+            var instrInput = document.createElement("input");
+            instrInput.type = "text";
+            instrInput.maxLength = 300;
+            instrInput.className = "cai-input";
+            instrInput.placeholder = "可选微调指令（例如：强调步骤中的配置结果，限 300 字）";
+            card.appendChild(instrInput);
+
+            var cardFeedback = document.createElement("div");
+            cardFeedback.hidden = true;
+            card.appendChild(cardFeedback);
+
+            // 卡内受限图二次确认条（遇 409 restricted_confirmation_required 时展开）
+            var restrictedConfirmBox = document.createElement("div");
+            restrictedConfirmBox.className = "cai-banner cai-banner--warn cai-restricted-box";
+            restrictedConfirmBox.hidden = true;
+            var restrictedMsg = document.createElement("p");
+            restrictedMsg.className = "cai-issue-detail";
+            restrictedMsg.textContent = "该图片为受限访问（restricted）素材，外发前将在内存剥离 EXIF 并缩放到 ≤1024px，绝不泄露原图与存储地址。";
+            restrictedConfirmBox.appendChild(restrictedMsg);
+            var confirmBtn = document.createElement("button");
+            confirmBtn.type = "button";
+            confirmBtn.className = "button button-small button-secondary";
+            confirmBtn.textContent = "确认受限图片外发识别";
+            restrictedConfirmBox.appendChild(confirmBtn);
+            card.appendChild(restrictedConfirmBox);
+
+            var btnRow = document.createElement("div");
+            btnRow.className = "cai-button-row";
+            var genImgBtn = document.createElement("button");
+            genImgBtn.type = "button";
+            genImgBtn.className = "button button-small button-primary";
+            genImgBtn.textContent = "AI 生成图注与 Alt";
+            var applyBlockBtn = document.createElement("button");
+            applyBlockBtn.type = "button";
+            applyBlockBtn.className = "button button-small button-secondary";
+            applyBlockBtn.textContent = "采纳回填到该块";
+            applyBlockBtn.disabled = true;
+            var undoBlockBtn = document.createElement("button");
+            undoBlockBtn.type = "button";
+            undoBlockBtn.className = "button button-small button-secondary";
+            undoBlockBtn.textContent = "撤销本次回填";
+            undoBlockBtn.disabled = true;
+            btnRow.appendChild(genImgBtn);
+            btnRow.appendChild(applyBlockBtn);
+            btnRow.appendChild(undoBlockBtn);
+            card.appendChild(btnRow);
+
+            var cardResultsBox = document.createElement("div");
+            cardResultsBox.className = "cai-results-stack";
+            card.appendChild(cardResultsBox);
+
+            function invalidateCardBindingState(reasonMsg) {
+                restrictedConfirmBox.hidden = true;
+                lastBlockResponse = null;
+                lastBlockSnapshot = null;
+                decorativeBlankAlt = false;
+                applyBlockBtn.disabled = true;
+                undoBlockBtn.disabled = true;
+                clearContainer(cardResultsBox);
+                setBoxFeedback(cardFeedback, reasonMsg || BLOCK_CHANGED_MSG, "warn");
+            }
+
+            function resolveVerifiedLiveImageBlock(expectedBlockId, expectedImageId) {
+                if (!expectedBlockId || !expectedImageId) return null;
+                var liveItem = findLiveStreamBlockItem(bodyFieldName, expectedBlockId);
+                if (!liveItem || !IMAGE_BLOCK_TYPES[liveItem.type]) return null;
+                var currentImageId = readImageIdFromStreamBlockItem(liveItem);
+                if (!currentImageId || currentImageId !== expectedImageId) return null;
+                return liveItem;
+            }
+
+            function renderCardSuggestions(data) {
+                clearContainer(cardResultsBox);
+                lastBlockResponse = data;
+                var suggestions = data.suggestions || {};
+                decorativeBlankAlt = Boolean(suggestions.is_decorative);
+
+                appendRuntimeMeta(cardResultsBox, data, {
+                    ai: "外部视觉模型",
+                    local: "本地基础占位"
+                });
+
+                var altPreviewEl = null;
+                if (suggestions.is_decorative) {
+                    var decoBanner = document.createElement("div");
+                    decoBanner.className = "cai-banner cai-banner--warn cai-restricted-box";
+                    var decoTxt = document.createElement("p");
+                    decoTxt.className = "cai-issue-detail";
+                    decoTxt.textContent = "AI 判定该图偏向纯装饰背景图，建议留空无障碍 Alt。" +
+                        (suggestions.decorative_reason ? ("（" + suggestions.decorative_reason + "）") : "");
+                    decoBanner.appendChild(decoTxt);
+
+                    if (blkInfo.altField) {
+                        var decoLabel = document.createElement("label");
+                        decoLabel.className = "cai-field-check";
+                        var decoCb = document.createElement("input");
+                        decoCb.type = "checkbox";
+                        decoCb.checked = true;
+                        var decoSpan = document.createElement("span");
+                        decoSpan.textContent = "作为纯装饰图（留空 Alt）";
+                        decoLabel.appendChild(decoCb);
+                        decoLabel.appendChild(decoSpan);
+                        decoBanner.appendChild(decoLabel);
+                        decoCb.addEventListener("change", function () {
+                            decorativeBlankAlt = Boolean(decoCb.checked);
+                            if (altPreviewEl) {
+                                altPreviewEl.textContent = decorativeBlankAlt
+                                    ? "（纯装饰图模式：将把该块替代文本留空）"
+                                    : String(suggestions.alt_text || "（无建议内容）");
+                            }
+                        });
+                    }
+                    cardResultsBox.appendChild(decoBanner);
+                }
+
+                var capAdoptLabel = document.createElement("label");
+                capAdoptLabel.className = "cai-field-check-label";
+                var capAdoptCb = document.createElement("input");
+                capAdoptCb.type = "checkbox";
+                capAdoptCb.setAttribute("data-cai-block-adopt", "caption");
+                capAdoptCb.checked = Boolean(String(suggestions.caption || "").trim());
+                var capSpan = document.createElement("span");
+                capSpan.textContent = blkInfo.captionField === "image_caption" ? "步骤图注（image_caption）" : "图注（caption）";
+                capAdoptLabel.appendChild(capAdoptCb);
+                capAdoptLabel.appendChild(capSpan);
+                var capPre = document.createElement("pre");
+                capPre.className = "cai-preview-text";
+                capPre.textContent = String(suggestions.caption || "（无建议内容）");
+                cardResultsBox.appendChild(capAdoptLabel);
+                cardResultsBox.appendChild(capPre);
+
+                if (blkInfo.altField) {
+                    var altAdoptLabel = document.createElement("label");
+                    altAdoptLabel.className = "cai-field-check-label";
+                    var altAdoptCb = document.createElement("input");
+                    altAdoptCb.type = "checkbox";
+                    altAdoptCb.setAttribute("data-cai-block-adopt", "alt_text");
+                    altAdoptCb.checked = Boolean(String(suggestions.alt_text || "").trim()) || decorativeBlankAlt;
+                    var altSpan = document.createElement("span");
+                    altSpan.textContent = "无障碍替代文本（alt_text）";
+                    altAdoptLabel.appendChild(altAdoptCb);
+                    altAdoptLabel.appendChild(altSpan);
+                    altPreviewEl = document.createElement("pre");
+                    altPreviewEl.className = "cai-preview-text";
+                    altPreviewEl.textContent = decorativeBlankAlt
+                        ? "（纯装饰图模式：将把该块替代文本留空）"
+                        : String(suggestions.alt_text || "（无建议内容）");
+                    cardResultsBox.appendChild(altAdoptLabel);
+                    cardResultsBox.appendChild(altPreviewEl);
+                }
+
+                applyBlockBtn.disabled = false;
+            }
+
+            function requestBlockAnnotation(confirmed) {
+                if (!imageAnnotateUrl) return;
+                var verifiedItem = resolveVerifiedLiveImageBlock(cardBlockId, cardImageId);
+                if (!verifiedItem) {
+                    invalidateCardBindingState(BLOCK_CHANGED_MSG);
+                    return;
+                }
+                var titleInput = document.querySelector('#id_title, [name="title"]');
+                var pageTitle = titleInput ? String(titleInput.value || "").trim() : "";
+                var liveScan = scanLiveImageBlocks(bodyFieldName);
+                var latestInfo = null;
+                for (var i = 0; i < liveScan.length; i += 1) {
+                    if (liveScan[i].blockId === cardBlockId) {
+                        latestInfo = liveScan[i];
+                        break;
+                    }
+                }
+                if (!latestInfo || latestInfo.imageId !== cardImageId) {
+                    invalidateCardBindingState(BLOCK_CHANGED_MSG);
+                    return;
+                }
+                var payload = Object.assign(buildBasePayload(), {
+                    image_id: cardImageId,
+                    page_title: pageTitle,
+                    context_before: latestInfo.contextBefore,
+                    context_after: latestInfo.contextAfter,
+                    user_instruction: String(instrInput.value || "").trim(),
+                    template_key: tplSelect.value || "",
+                    confirm_restricted_outbound: Boolean(confirmed),
+                    allow_external_ai: true
+                });
+
+                genImgBtn.disabled = true;
+                confirmBtn.disabled = true;
+                applyBlockBtn.disabled = true;
+                setBoxFeedback(cardFeedback, "正在结合文章上下文生成图注与 Alt…", "ok");
+
+                postJson(imageAnnotateUrl, payload).then(function (res) {
+                    if (!resolveVerifiedLiveImageBlock(cardBlockId, cardImageId)) {
+                        invalidateCardBindingState(BLOCK_CHANGED_MSG);
+                        return;
+                    }
+                    if (res.status === 409 && res.data && res.data.code === "restricted_confirmation_required") {
+                        restrictedConfirmBox.hidden = false;
+                        if (res.data.message) {
+                            restrictedMsg.textContent = res.data.message + "（发往外部模型前会在内存中剥离 EXIF 并缩放到 ≤1024px，绝不发原图或地址）";
+                        }
+                        setBoxFeedback(cardFeedback, "该受限图片需要你确认后再发往外部视觉模型。", "warn");
+                        return;
+                    }
+                    if (!res.httpOk || !res.data || !res.data.ok) {
+                        setBoxFeedback(cardFeedback, (res.data && res.data.error) || "插图注释生成失败，请稍后重试。", "danger");
+                        return;
+                    }
+                    restrictedConfirmBox.hidden = true;
+                    setBoxFeedback(cardFeedback, "", "");
+                    renderCardSuggestions(res.data);
+                }).catch(function () {
+                    setBoxFeedback(cardFeedback, "请求插图注释接口失败，请检查网络连接与登录状态。", "danger");
+                }).finally(function () {
+                    genImgBtn.disabled = false;
+                    confirmBtn.disabled = false;
+                });
+            }
+
+            genImgBtn.addEventListener("click", function () {
+                requestBlockAnnotation(false);
+            });
+            confirmBtn.addEventListener("click", function () {
+                requestBlockAnnotation(true);
+            });
+
+            applyBlockBtn.addEventListener("click", function () {
+                if (!lastBlockResponse || !lastBlockResponse.suggestions) return;
+                var suggestions = lastBlockResponse.suggestions;
+                var liveItem = resolveVerifiedLiveImageBlock(cardBlockId, cardImageId);
+                if (!liveItem) {
+                    invalidateCardBindingState(BLOCK_CHANGED_MSG);
+                    return;
+                }
+                var snaps = [];
+                var capCb = cardResultsBox.querySelector('input[data-cai-block-adopt="caption"]');
+                if (capCb && capCb.checked) {
+                    var beforeCap = readStreamSubFieldValue(liveItem, blkInfo.captionField);
+                    var nextCap = String(suggestions.caption || "");
+                    if (writeStreamSubFieldValue(liveItem, blkInfo.captionField, nextCap)) {
+                        snaps.push({
+                            subKey: blkInfo.captionField,
+                            label: "图注",
+                            before: beforeCap,
+                            applied: readStreamSubFieldValue(liveItem, blkInfo.captionField)
+                        });
+                    }
+                }
+                if (blkInfo.altField) {
+                    var altCb = cardResultsBox.querySelector('input[data-cai-block-adopt="alt_text"]');
+                    if (altCb && altCb.checked) {
+                        var beforeAlt = readStreamSubFieldValue(liveItem, blkInfo.altField);
+                        var nextAlt = decorativeBlankAlt ? "" : String(suggestions.alt_text || "");
+                        if (writeStreamSubFieldValue(liveItem, blkInfo.altField, nextAlt)) {
+                            snaps.push({
+                                subKey: blkInfo.altField,
+                                label: "替代文本 Alt",
+                                before: beforeAlt,
+                                applied: readStreamSubFieldValue(liveItem, blkInfo.altField)
+                            });
+                        }
+                    }
+                }
+                if (snaps.length > 0) {
+                    lastBlockSnapshot = {
+                        blockId: cardBlockId,
+                        imageId: cardImageId,
+                        fields: snaps
+                    };
+                    undoBlockBtn.disabled = false;
+                    var updatedStateText = "当前图注：" + (readStreamSubFieldValue(liveItem, blkInfo.captionField) || "（空）");
+                    if (blkInfo.altField) {
+                        updatedStateText += " ｜ 当前 Alt：" + (readStreamSubFieldValue(liveItem, blkInfo.altField) || "（空）");
+                    }
+                    curStateEl.textContent = updatedStateText;
+                    setBoxFeedback(cardFeedback, "已回填到本文积木 #" + blkInfo.seqNumber + "（仅更新当前文章，未修改媒体库）。", "ok");
+                } else {
+                    setBoxFeedback(cardFeedback, "请先勾选至少一项需要回填的图注或 Alt。", "warn");
+                }
+            });
+
+            undoBlockBtn.addEventListener("click", function () {
+                if (!lastBlockSnapshot) return;
+                var snap = lastBlockSnapshot;
+                var liveItem = resolveVerifiedLiveImageBlock(snap.blockId, snap.imageId);
+                if (!liveItem) {
+                    invalidateCardBindingState(BLOCK_CHANGED_MSG);
+                    return;
+                }
+                lastBlockSnapshot = null;
+                undoBlockBtn.disabled = true;
+                var skipped = [];
+                var restored = 0;
+                snap.fields.forEach(function (f) {
+                    var cur = readStreamSubFieldValue(liveItem, f.subKey);
+                    if (cur !== f.applied) {
+                        skipped.push(f.label);
+                        return;
+                    }
+                    if (writeStreamSubFieldValue(liveItem, f.subKey, f.before)) {
+                        restored += 1;
+                    }
+                });
+                var updatedStateText = "当前图注：" + (readStreamSubFieldValue(liveItem, blkInfo.captionField) || "（空）");
+                if (blkInfo.altField) {
+                    updatedStateText += " ｜ 当前 Alt：" + (readStreamSubFieldValue(liveItem, blkInfo.altField) || "（空）");
+                }
+                curStateEl.textContent = updatedStateText;
+                if (skipped.length > 0) {
+                    var prefix = restored > 0 ? "已还原未修改项；" : "";
+                    setBoxFeedback(cardFeedback, prefix + "已跳过你手动编辑过的字段：" + skipped.join("、") + "。", "warn");
+                } else if (restored > 0) {
+                    setBoxFeedback(cardFeedback, "已撤销本次插图回填，恢复原积木内容。", "ok");
+                }
+            });
+
+            return card;
+        }
+
+        function renderImageBlocksScanner() {
+            clearContainer(imageListBox);
+            var blocks = scanLiveImageBlocks(bodyFieldName);
+            if (blocks.length === 0) {
+                var emptyBanner = document.createElement("div");
+                emptyBanner.className = "cai-banner";
+                emptyBanner.textContent = "当前正文暂未检测到已选图片的插图积木（支持「图片」、「图文并排」和「操作步骤」配图）。请先在正文中插入并选择图片后点击「重新扫描正文插图」。";
+                imageListBox.appendChild(emptyBanner);
+                return;
+            }
+            blocks.forEach(function (blkInfo) {
+                imageListBox.appendChild(renderSingleImageBlockCard(blkInfo));
+            });
+        }
+
+        rescanImagesBtn.addEventListener("click", renderImageBlocksScanner);
     }
 
     function bootstrapAssistant() {

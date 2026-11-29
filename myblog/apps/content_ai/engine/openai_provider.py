@@ -13,7 +13,13 @@ from typing import Any, Callable, Sequence
 
 from .contracts import LLMRequest, LLMResult
 from .errors import LLMProviderError
-from .httpx_provider import _parse_json_object
+from .httpx_provider import (
+    _build_chat_user_content,
+    _build_responses_input,
+    _extract_chat_message_text,
+    _normalize_image_data_urls,
+    _parse_json_object,
+)
 from .network_guard import build_safe_httpx_client, is_mock_transport, validate_outbound_url
 
 
@@ -114,13 +120,14 @@ class OpenAISDKProvider:
         openai, client = self._get_client(request.timeout_seconds)
         target_model = request.model or self.model
         schema_name = request.schema_name or "content_ai_metadata"
+        image_urls = _normalize_image_data_urls(request.image_data_urls)
 
         try:
             if self.mode == "responses":
                 resp = client.responses.create(
                     model=target_model,
                     instructions=request.instructions,
-                    input=request.digest_text,
+                    input=_build_responses_input(request.digest_text, image_urls),
                     store=False,
                     max_output_tokens=request.max_output_tokens,
                     timeout=request.timeout_seconds,
@@ -142,7 +149,7 @@ class OpenAISDKProvider:
                     timeout=request.timeout_seconds,
                     messages=[
                         {"role": "system", "content": request.instructions},
-                        {"role": "user", "content": request.digest_text},
+                        {"role": "user", "content": _build_chat_user_content(request.digest_text, image_urls)},
                     ],
                     response_format={
                         "type": "json_schema",
@@ -153,7 +160,7 @@ class OpenAISDKProvider:
                         },
                     },
                 )
-                raw_text = (resp.choices[0].message.content or "") if resp.choices else ""
+                raw_text = _extract_chat_message_text(resp.choices[0].message.content) if resp.choices else ""
             else:
                 resp = client.chat.completions.create(
                     model=target_model,
@@ -162,11 +169,11 @@ class OpenAISDKProvider:
                     timeout=request.timeout_seconds,
                     messages=[
                         {"role": "system", "content": request.instructions + "\n请严格只输出 JSON 对象。"},
-                        {"role": "user", "content": request.digest_text},
+                        {"role": "user", "content": _build_chat_user_content(request.digest_text, image_urls)},
                     ],
                     response_format={"type": "json_object"},
                 )
-                raw_text = (resp.choices[0].message.content or "") if resp.choices else ""
+                raw_text = _extract_chat_message_text(resp.choices[0].message.content) if resp.choices else ""
         except openai.APITimeoutError as exc:
             raise LLMProviderError(category="timeout", message="模型请求超时。", is_retriable=False) from exc
         except openai.APIConnectionError as exc:

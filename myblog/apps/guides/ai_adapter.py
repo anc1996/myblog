@@ -370,7 +370,7 @@ def build_guide_ai_adapter() -> AIPageAdapter:
                 default_value=15,
             ),
         ),
-        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check"),
+        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check", "image_annotation"),
         supports_guide_steps=True,
         default_template_key="guide_practical",
         default_outline_style="practical_guide",

@@ -260,7 +260,7 @@ def build_blog_ai_adapter() -> AIPageAdapter:
                 overwrite_policy="replace",
             ),
         ),
-        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check"),
+        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check", "image_annotation"),
         # BlogPage 承载多种文体栏目，留空以优先由栏目绑定或站点默认模板决定
         default_template_key="",
         default_outline_style="structured_essay",

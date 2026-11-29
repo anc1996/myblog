@@ -38,6 +38,13 @@ from .services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
+from .vision import (
+    RestrictedImageConfirmationError,
+    annotate_library_image,
+    annotate_page_block_image,
+    authorize_library_image_annotation,
+    authorize_page_block_image_access,
+)
 from .writing import (
     OUTLINE_STYLES,
     REWRITE_ACTIONS,
@@ -65,6 +72,35 @@ def _parse_int_param(raw: Any) -> int | None:
         return val if val > 0 else None
     except (TypeError, ValueError):
         return None
+
+
+def _parse_bool_flag(raw: Any, *, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, (int, float)):
+        return bool(raw)
+    text = str(raw).strip().lower()
+    if not text:
+        return default
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def _serialize_runtime_status(runtime_cfg) -> dict[str, Any]:
+    """组装前端状态徽章所需配置摘要（严禁包含 API 密钥与上游内网地址）。"""
+    return {
+        "external_enabled": bool(runtime_cfg.enabled),
+        "source": str(runtime_cfg.source or ""),
+        "channel_name": str(runtime_cfg.channel_name or ""),
+        "model_name": str(runtime_cfg.model or ""),
+        "reason": str(runtime_cfg.reason or ""),
+        "will_fallback_local": not bool(runtime_cfg.enabled),
+    }
 
 
 def _resolve_site(request: HttpRequest, explicit_site_id: int | None = None) -> tuple[Site | None, list[Site]]:
@@ -532,6 +568,7 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
         ability_key=ability_key,
         template=tpl_res.template,
     )
+    vision_cfg = resolve_runtime_ai_config(site, ability_key="image_annotation")
 
     templates_payload = [
         {
@@ -557,14 +594,8 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
                 "matched_column_id": tpl_res.matched_column_id,
             },
             "templates": templates_payload,
-            "ai_status": {
-                "external_enabled": runtime_cfg.enabled,
-                "source": runtime_cfg.source,
-                "channel_name": runtime_cfg.channel_name,
-                "model_name": runtime_cfg.model,
-                "reason": runtime_cfg.reason,
-                "will_fallback_local": not runtime_cfg.enabled,
-            },
+            "ai_status": _serialize_runtime_status(runtime_cfg),
+            "vision_status": _serialize_runtime_status(vision_cfg),
             "outline_styles": list(OUTLINE_STYLES),
             "rewrite_actions": list(REWRITE_ACTIONS),
             "endpoints": {
@@ -572,6 +603,7 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
                 "outline": reverse("content_ai_editor_outline"),
                 "rewrite": reverse("content_ai_editor_rewrite"),
                 "structure_check": reverse("content_ai_editor_structure_check"),
+                "image_annotate": reverse("content_ai_editor_image_annotate"),
             },
         }
     )
@@ -649,3 +681,190 @@ def editor_rewrite_view(request: HttpRequest) -> JsonResponse:
 @require_POST
 def editor_structure_check_view(request: HttpRequest) -> JsonResponse:
     return _execute_editor_ai_post(request, check_page_structure)
+
+
+# ==============================================================================
+# 4. 第 3 期：媒体库单图注释 & 文章正文插图上下文注释接口
+# ==============================================================================
+
+
+@require_admin_access
+@require_GET
+def image_ai_status_view(request: HttpRequest) -> JsonResponse:
+    user = getattr(request, "user", None)
+    if not user or not getattr(user, "is_authenticated", False) or not getattr(user, "is_active", False):
+        return JsonResponse({"supported": False})
+    if not (getattr(user, "is_superuser", False) or user.has_perm("content_ai.use_ai_assistant")):
+        return JsonResponse({"supported": False})
+
+    raw_image_id = request.GET.get("image_id")
+    image_visibility: str | None = None
+    if raw_image_id is not None and str(raw_image_id).strip() != "":
+        try:
+            img = authorize_library_image_annotation(user, image_id=raw_image_id)
+        except PermissionDenied as exc:
+            return JsonResponse({"supported": False, "error": str(exc)}, status=403)
+        image_visibility = str(getattr(img, "visibility", "restricted") or "restricted").strip().lower()
+
+    site, _ = _resolve_site(request)
+    vision_cfg = resolve_runtime_ai_config(site, ability_key="image_annotation")
+    return JsonResponse(
+        {
+            "supported": True,
+            "vision_status": _serialize_runtime_status(vision_cfg),
+            "image_visibility": image_visibility,
+        }
+    )
+
+
+@require_admin_access
+@require_POST
+def image_library_annotate_view(request: HttpRequest) -> JsonResponse:
+    content_type = (request.content_type or "").lower()
+    is_multipart = (
+        "multipart/form-data" in content_type
+        or "application/x-www-form-urlencoded" in content_type
+        or bool(request.FILES)
+    )
+
+    if is_multipart:
+        uploaded_file = request.FILES.get("image_file")
+        raw_image_id = request.POST.get("image_id")
+        raw_collection_id = request.POST.get("collection_id")
+        user_instruction = str(request.POST.get("user_instruction") or "")
+        confirm_restricted_outbound = _parse_bool_flag(
+            request.POST.get("confirm_restricted_outbound"),
+            default=False,
+        )
+        allow_external_ai = _parse_bool_flag(request.POST.get("allow_external_ai"), default=True)
+    else:
+        try:
+            payload = _parse_json_body(request)
+        except ValueError as exc:
+            return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+        uploaded_file = None
+        raw_image_id = payload.get("image_id")
+        raw_collection_id = payload.get("collection_id")
+        user_instruction = str(payload.get("user_instruction") or "")
+        # JSON 分支严格校验布尔 True，拒绝字符串 "false"/"0" 等宽松解析误放行
+        confirm_restricted_outbound = payload.get("confirm_restricted_outbound") is True
+        allow_external_ai = _parse_bool_flag(payload.get("allow_external_ai"), default=True)
+
+    has_image_id = raw_image_id is not None and str(raw_image_id).strip() != ""
+    has_collection_id = raw_collection_id is not None and str(raw_collection_id).strip() != ""
+
+    try:
+        if has_image_id:
+            img = authorize_library_image_annotation(request.user, image_id=raw_image_id)
+            if uploaded_file is not None:
+                return JsonResponse(
+                    {"ok": False, "error": "不能同时提供 image_id 与上传文件 image_file。"},
+                    status=400,
+                )
+        else:
+            img = authorize_library_image_annotation(
+                request.user,
+                collection_id=raw_collection_id if has_collection_id else None,
+            )
+            if uploaded_file is None:
+                return JsonResponse(
+                    {"ok": False, "error": "必须提供有效的 image_id 或上传图片文件 image_file。"},
+                    status=400,
+                )
+    except PermissionDenied as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    site, _ = _resolve_site(request)
+    try:
+        result = annotate_library_image(
+            user=request.user,
+            site=site,
+            image=img,
+            uploaded_file=uploaded_file,
+            confirm_restricted_outbound=confirm_restricted_outbound,
+            user_instruction=user_instruction,
+            allow_external_ai=allow_external_ai,
+        )
+    except RestrictedImageConfirmationError as exc:
+        return JsonResponse(
+            {
+                "ok": False,
+                "code": exc.code,
+                "message": exc.message,
+                "image_id": exc.image_id,
+                "visibility": exc.visibility,
+            },
+            status=409,
+        )
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    return JsonResponse({"ok": True, **result})
+
+
+@require_admin_access
+@require_POST
+def editor_image_annotate_view(request: HttpRequest) -> JsonResponse:
+    try:
+        payload = _parse_json_body(request)
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    page_id = _parse_int_param(payload.get("page_id"))
+    parent_id = _parse_int_param(payload.get("parent_id"))
+    type_key = str(payload.get("type_key") or "").strip()
+    app_label = str(payload.get("app_label") or "").strip()
+    model_name = str(payload.get("model") or "").strip()
+
+    if not type_key and parent_id and app_label and model_name:
+        adapter = get_ai_page_adapter_for_model(f"{app_label}.{model_name}")
+        if adapter is not None:
+            type_key = adapter.type_key
+
+    site, _ = _resolve_site(request)
+    try:
+        auth_ctx = authorize_page_ai_action(
+            request.user,
+            site=site,
+            page_id=page_id,
+            parent_id=parent_id,
+            type_key=type_key,
+        )
+    except PermissionDenied as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    raw_image_id = payload.get("image_id")
+    if raw_image_id is None or str(raw_image_id).strip() == "":
+        return JsonResponse({"ok": False, "error": "缺少有效的图片 ID（image_id）。"}, status=400)
+
+    # 第二道权限防线：校验当前作者对目标图片的读取/选用权，防止借合法 page_id 探测他人受限图片
+    try:
+        img = authorize_page_block_image_access(request.user, image_id=raw_image_id)
+    except PermissionDenied as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=403)
+
+    try:
+        result = annotate_page_block_image(
+            user=request.user,
+            site=site,
+            adapter=auth_ctx.adapter,
+            image=img,
+            payload=payload,
+            page=auth_ctx.page,
+            parent_page=auth_ctx.parent_page,
+        )
+    except RestrictedImageConfirmationError as exc:
+        return JsonResponse(
+            {
+                "ok": False,
+                "code": exc.code,
+                "message": exc.message,
+                "image_id": exc.image_id,
+                "visibility": exc.visibility,
+            },
+            status=409,
+        )
+    except ValueError as exc:
+        return JsonResponse({"ok": False, "error": str(exc)}, status=400)
+
+    return JsonResponse({"ok": True, **result})

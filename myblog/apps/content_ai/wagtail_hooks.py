@@ -42,14 +42,17 @@ from .admin_views import (
     channel_test_view,
     editor_bootstrap_view,
     editor_generate_view,
+    editor_image_annotate_view,
     editor_outline_view,
     editor_rewrite_view,
     editor_structure_check_view,
+    image_ai_status_view,
+    image_library_annotate_view,
 )
 from .forms import AIPromptBindingAdminForm, AIPromptTemplateAdminForm
 from .models import AIPromptBinding, AIPromptTemplate, AIServiceSettings
 
-CONTENT_AI_ASSET_VERSION = "20261129.4"
+CONTENT_AI_ASSET_VERSION = "20261129.7"
 
 
 def _ai_static(asset_path: str) -> str:
@@ -250,6 +253,21 @@ def register_content_ai_admin_urls():
             editor_structure_check_view,
             name="content_ai_editor_structure_check",
         ),
+        path(
+            "content-ai/editor/image-annotate/",
+            editor_image_annotate_view,
+            name="content_ai_editor_image_annotate",
+        ),
+        path(
+            "content-ai/images/status/",
+            image_ai_status_view,
+            name="content_ai_image_status",
+        ),
+        path(
+            "content-ai/images/annotate/",
+            image_library_annotate_view,
+            name="content_ai_image_annotate",
+        ),
     ]
 
 
@@ -373,17 +391,20 @@ def insert_content_ai_editor_js():
     outline_url = reverse("content_ai_editor_outline")
     rewrite_url = reverse("content_ai_editor_rewrite")
     structure_check_url = reverse("content_ai_editor_structure_check")
+    image_annotate_url = reverse("content_ai_editor_image_annotate")
     config = {
         "bootstrapUrl": reverse("content_ai_editor_bootstrap"),
         "generateUrl": generate_url,
         "outlineUrl": outline_url,
         "rewriteUrl": rewrite_url,
         "structureCheckUrl": structure_check_url,
+        "imageAnnotateUrl": image_annotate_url,
         "endpoints": {
             "generate": generate_url,
             "outline": outline_url,
             "rewrite": rewrite_url,
             "structure_check": structure_check_url,
+            "image_annotate": image_annotate_url,
         },
     }
     config_json = mark_safe(json.dumps(config).replace("<", "\\u003c"))
@@ -392,4 +413,19 @@ def insert_content_ai_editor_js():
         '<script src="{}"></script>',
         config_json,
         _ai_static("content_ai/js/admin-ai-assistant.js"),
+    )
+
+
+@hooks.register("insert_global_admin_js")
+def insert_content_ai_image_js():
+    config = {
+        "statusUrl": reverse("content_ai_image_status"),
+        "annotateUrl": reverse("content_ai_image_annotate"),
+    }
+    config_json = mark_safe(json.dumps(config).replace("<", "\\u003c"))
+    return format_html(
+        "<script>window.CONTENT_AI_IMAGE_CONFIG = Object.assign(window.CONTENT_AI_IMAGE_CONFIG || {{}}, {});</script>"
+        '<script src="{}"></script>',
+        config_json,
+        _ai_static("content_ai/js/admin-ai-image.js"),
     )

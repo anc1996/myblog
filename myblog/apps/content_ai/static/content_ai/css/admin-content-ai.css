@@ -120,6 +120,12 @@
     line-height: 1.5;
 }
 
+.cai-banner[hidden],
+.cai-drawer-footer-actions[hidden],
+.cai-button-row[hidden] {
+    display: none;
+}
+
 .cai-banner--warn {
     background-color: color-mix(in srgb, var(--w-color-warning-100) 14%, var(--w-color-surface-page));
     border-color: var(--w-color-warning-100);
@@ -928,6 +934,34 @@
     margin-top: 8px;
 }
 
+/* ============================================================================
+   第 3 期：媒体库图片注释卡片 & 抽屉第 5 Tab 插图注释样式
+   ============================================================================ */
+
+.cai-image-card {
+    margin-top: 4px;
+    margin-bottom: 18px;
+}
+
+.cai-restricted-box {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    margin-bottom: 0;
+}
+
+.cai-restricted-box .cai-field-check {
+    margin-bottom: 0;
+}
+
+.cai-block-image-card {
+    gap: 8px;
+}
+
+.cai-block-image-card .cai-banner {
+    margin-bottom: 0;
+}
+
 @media (max-width: 520px) {
     .cai-drawer-panel {
         width: 100vw;
@@ -938,6 +972,9 @@
     .cai-drawer-footer {
         padding-left: 12px;
         padding-right: 12px;
+    }
+    .cai-image-card {
+        padding: 14px 12px;
     }
     .cai-diff-columns {
         grid-template-columns: 1fr;

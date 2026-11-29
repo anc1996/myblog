@@ -213,7 +213,7 @@ def build_project_ai_adapter() -> AIPageAdapter:
                 overwrite_policy="replace",
             ),
         ),
-        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check"),
+        supported_abilities=("metadata", "outline", "rewrite_selection", "structure_check", "image_annotation"),
         default_template_key="project_showcase",
         default_outline_style="project_showcase",
         structure_check_rules=check_project_structure,
