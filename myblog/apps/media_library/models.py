@@ -2,6 +2,7 @@ import uuid
 from django.conf import settings
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 from django.urls import reverse
 from wagtail.images.models import AbstractImage, AbstractRendition, Image
 from wagtail.documents.models import AbstractDocument, Document
@@ -408,3 +409,96 @@ class MediaSubtitleTrack(models.Model):
     def __str__(self):
         parent_title = getattr(self.parent_asset, "title", "未知媒体")
         return f"{parent_title} - {self.label} ({self.language})"
+
+
+class UploadSessionStateChoices(models.TextChoices):
+    INITIATED = "initiated", "已预留配额"
+    UPLOADING = "uploading", "分片上传中"
+    COMPLETING = "completing", "服务端合并校验中"
+    COMPLETED = "completed", "已完成入库"
+    ABORTING = "aborting", "取消清理中"
+    ABORTED = "aborted", "已取消并释放配额"
+    FAILED_PENDING_CLEANUP = "failed_pending_cleanup", "校验失败待清理"
+
+
+class UploadMediaTypeChoices(models.TextChoices):
+    AUDIO = "audio", "音频"
+    VIDEO = "video", "视频"
+
+
+class MediaUploadSession(models.Model):
+    """
+    大文件分片断点续传会话表（仅在启用 RustFS S3 对象存储时使用）。
+
+    核心保障：
+    1. 建会话时按 expected_size 一次性预占全站配额，避免并发上传写爆存储；
+    2. 仅在确认取消/清理分片完成后才置 ABORTED 释放预占；
+    3. 合并入库时转为 Audio/Video.file_size 实占，不维护易漂移的双重永久账本。
+    """
+    public_id = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        unique=True,
+        db_index=True,
+        verbose_name="会话标识",
+    )
+    uploaded_by_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="media_upload_sessions",
+        verbose_name="上传人",
+    )
+    media_type = models.CharField(
+        max_length=16,
+        choices=UploadMediaTypeChoices.choices,
+        db_index=True,
+        verbose_name="媒体类型",
+    )
+    original_name = models.CharField(max_length=255, verbose_name="原始文件名")
+    title = models.CharField(max_length=255, verbose_name="媒体标题")
+    expected_size = models.PositiveBigIntegerField(verbose_name="声明文件总字节数")
+    part_size = models.PositiveIntegerField(default=8 * 1024 * 1024, verbose_name="分片大小(字节)")
+    total_parts = models.PositiveIntegerField(default=1, verbose_name="总分片数")
+    fingerprint = models.CharField(max_length=128, db_index=True, verbose_name="快速采样指纹")
+    idempotency_key = models.CharField(max_length=128, verbose_name="幂等键")
+    storage_namespace = models.CharField(max_length=128, verbose_name="存储命名空间(桶)")
+    object_key = models.CharField(max_length=255, unique=True, verbose_name="目标对象Key")
+    multipart_upload_id = models.CharField(max_length=255, blank=True, verbose_name="S3 Multipart UploadId")
+    parts = models.JSONField(default=dict, blank=True, verbose_name="已确认分片映射")
+    state = models.CharField(
+        max_length=32,
+        choices=UploadSessionStateChoices.choices,
+        default=UploadSessionStateChoices.INITIATED,
+        db_index=True,
+        verbose_name="会话状态",
+    )
+    result_asset_public_id = models.UUIDField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="入库媒体UUID",
+    )
+    last_activity_at = models.DateTimeField(
+        default=timezone.now,
+        db_index=True,
+        verbose_name="最近活动时间",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        verbose_name = "大文件分片上传会话"
+        verbose_name_plural = "大文件分片上传会话"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["uploaded_by_user", "idempotency_key"],
+                name="media_upload_unique_user_idempotency",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["state", "last_activity_at"]),
+            models.Index(fields=["uploaded_by_user", "media_type", "fingerprint", "state"]),
+        ]
+
+    def __str__(self):
+        return f"[{self.media_type}] {self.title} ({self.state})"

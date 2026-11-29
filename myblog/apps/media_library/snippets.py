@@ -62,7 +62,13 @@ class MediaSnippetCreateView(SnippetCreateView):
     """页面选择弹窗内直接上传音视频：自动绑定 uploaded_by_user、storage_key 与默认 RESTRICTED。"""
 
     def save_form(self, form):
+        from media_library.multipart import _lock_settings_singleton, check_av_quota_for_size
+
         with transaction.atomic():
+            _lock_settings_singleton()
+            uploaded = form.cleaned_data.get("file")
+            if uploaded and getattr(uploaded, "size", 0):
+                check_av_quota_for_size(int(uploaded.size))
             instance = form.save(commit=False)
             instance.uploaded_by_user = self.request.user
             instance.visibility = VisibilityChoices.RESTRICTED
@@ -102,7 +108,13 @@ class MediaSnippetSideCreateView(SnippetIndexCreateView):
         return VideoAdminEditorForm if can_manage else VideoUploadForm
 
     def save_form(self, form):
+        from media_library.multipart import _lock_settings_singleton, check_av_quota_for_size
+
         with transaction.atomic():
+            _lock_settings_singleton()
+            uploaded = form.cleaned_data.get("file")
+            if uploaded and getattr(uploaded, "size", 0):
+                check_av_quota_for_size(int(uploaded.size))
             instance = form.save(commit=False)
             if not instance.uploaded_by_user_id:
                 instance.uploaded_by_user = self.request.user

@@ -24,7 +24,7 @@
 
 ## 二、 运营与体验收尾（P1，上线前后陆续补齐）
 
-*(说明：原 P1-1 测试隔离 447/447、P1-3 前端样式清理与 404/500 中文化、AI 创作助手第 1–3 期、音视频 4GB 零 OOM 流式 Range 206 与四格式字幕/歌词/会议转写第 1 期均已完成并推送。)*
+*(说明：原 P1-1 测试隔离 447/447、P1-3 前端样式清理与 404/500 中文化、AI 创作助手第 1–3 期、音视频 4GB 零 OOM 流式 Range 206 与四格式字幕/歌词/会议转写第 1 期、以及 4GB 大文件 8 MiB 分片断点续传与后台配额护栏第 2 期均已完成并推送。)*
 
 - [ ] **1. 数据分析定时结算与真实流量验收（原第 9 步）**
   - 在生产服务器配置 `cron` / `systemd timer` 每日定时运行 `python -B manage.py settle_analytics --settings=myblog.settings.production`；
@@ -34,8 +34,8 @@
   - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
   - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”；
   - 在 Windows 实操打包后的 Markdown 导入 GUI + 真实 AI 通道导一篇长文。
-- [ ] **3. 4GB 大文件后台分片断点续传与配额护栏（音视频第 2 期，实施中）**
-  - 按 `说明书/media_library_大视频播放断点续传与四格式字幕方案.md` 实现 `MediaUploadSettings`（全局单例配额设置与 `.env` 硬上限双层护栏）、`MediaUploadSession` 与 RustFS 8 MiB S3 Multipart 断点续传上传及 24 小时残片清理命令。
+- [x] **3. 4GB 大文件后台分片断点续传与配额护栏（音视频第 2 期已完成）**
+  - 已落地 `site_settings.MediaUploadSettings`（全局单例 GiB/MiB 后台软配额 + `.env` 10 GiB 硬上限双层护栏）、`media_library.MediaUploadSession` 与 RustFS 8 MiB S3 Multipart 断点续传（含 MP3 大封面 ID3v2 与非 FastStart MP4 容器校验）及 `cleanup_abandoned_media_uploads` 清理命令（原提案已归档至 `说明书/archive/`）。
 
 ---
 

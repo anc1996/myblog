@@ -96,9 +96,14 @@ class SubtitleCue:
 
 
 def get_subtitle_max_upload_bytes() -> int:
-    configured = int(getattr(settings, "MEDIA_SUBTITLE_MAX_UPLOAD_SIZE", DEFAULT_SUBTITLE_MAX_BYTES))
-    hard_max = int(getattr(settings, "MEDIA_SUBTITLE_HARD_MAX_BYTES", HARD_SUBTITLE_MAX_BYTES))
-    return max(1024, min(configured, hard_max))
+    try:
+        from site_settings.models import MediaUploadSettings
+
+        return int(MediaUploadSettings.get_effective_limits()["subtitle_max_bytes"])
+    except Exception:
+        configured = int(getattr(settings, "MEDIA_SUBTITLE_MAX_UPLOAD_SIZE", DEFAULT_SUBTITLE_MAX_BYTES))
+        hard_max = int(getattr(settings, "MEDIA_SUBTITLE_HARD_MAX_BYTES", HARD_SUBTITLE_MAX_BYTES))
+        return max(1024, min(configured, hard_max))
 
 
 def normalize_language_code(raw: str | None) -> str:

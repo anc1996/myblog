@@ -11,17 +11,20 @@ site_settings.models
 
 import logging
 from urllib.parse import urlparse
+from django import forms
+from django.conf import settings as django_settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, models, transaction
 from django.utils import timezone
+from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.contrib.settings.models import (
     BaseGenericSetting,
     BaseSiteSetting as WagtailBaseSiteSetting,
     register_setting,
 )
 from wagtail.fields import StreamField
-from wagtail.admin.panels import FieldPanel, MultiFieldPanel
+from wagtail.admin.panels import FieldPanel, HelpPanel, MultiFieldPanel
 from wagtail.models import Page
 
 from site_settings.blocks import (
@@ -477,4 +480,229 @@ class SiteAnnouncementSettings(WagtailBaseSiteSetting):
             "link_label": link_label,
             "link_url": link_url,
             "is_external": is_external,
+        }
+
+
+_MIB = 1024 * 1024
+_GIB = 1024 * 1024 * 1024
+
+
+def _format_bytes_short(num_bytes: int) -> str:
+    if num_bytes >= _GIB:
+        return f"{num_bytes / _GIB:.2f} GiB"
+    if num_bytes >= _MIB:
+        return f"{num_bytes / _MIB:.1f} MiB"
+    return f"{num_bytes} B"
+
+
+class MediaUploadSettingsForm(WagtailAdminModelForm):
+    """
+    让管理员以直观的 GiB / MiB 输入配额，内部自动换算并存为整数字节；
+    同时针对服务端 `.env` 硬上限做严格双层护栏校验，并提示 5–10 GiB 大文件磁盘与 FastStart 风险。
+    """
+
+    video_max_gib = forms.DecimalField(
+        label="单视频大文件上限（GiB）",
+        min_value=1,
+        decimal_places=2,
+        max_digits=6,
+        help_text="默认 5 GiB。调大至 5~10 GiB 前请确认 RustFS 数据盘与备份空间充足，超长录屏建议提前做 MP4 FastStart。",
+    )
+    audio_max_mib = forms.IntegerField(
+        label="单音频大文件上限（MiB）",
+        min_value=10,
+        help_text="默认 500 MiB，不可超过服务端硬上限。",
+    )
+    subtitle_max_mib = forms.IntegerField(
+        label="单字幕 / 歌词文件上限（MiB）",
+        min_value=1,
+        help_text="默认 10 MiB，不可超过服务端硬上限。",
+    )
+    av_warn_gib = forms.DecimalField(
+        label="全站音视频容量警戒线（GiB）",
+        min_value=1,
+        decimal_places=2,
+        max_digits=8,
+        help_text="默认 40 GiB。超过该值仅在后台显示黄色提醒，不阻断上传；必须严格小于总容量封顶。",
+    )
+    av_quota_gib = forms.DecimalField(
+        label="全站音视频累计总容量封顶（GiB）",
+        min_value=1,
+        decimal_places=2,
+        max_digits=8,
+        help_text="默认 50 GiB。达到上限后将拒绝新建音视频上传（含在途未完成分片预留），保护存储磁盘不被写满。",
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        inst = self.instance
+        self.fields["video_max_gib"].initial = round((inst.video_max_bytes or 5 * _GIB) / _GIB, 2)
+        self.fields["audio_max_mib"].initial = max(10, round((inst.audio_max_bytes or 500 * _MIB) / _MIB))
+        self.fields["subtitle_max_mib"].initial = max(1, round((inst.subtitle_max_bytes or 10 * _MIB) / _MIB))
+        self.fields["av_warn_gib"].initial = round((inst.av_warn_bytes or 40 * _GIB) / _GIB, 2)
+        self.fields["av_quota_gib"].initial = round((inst.av_quota_bytes or 50 * _GIB) / _GIB, 2)
+
+        hard_v = int(getattr(django_settings, "MEDIA_VIDEO_HARD_MAX_BYTES", 10 * _GIB))
+        hard_a = int(getattr(django_settings, "MEDIA_AUDIO_HARD_MAX_BYTES", 1 * _GIB))
+        hard_s = int(getattr(django_settings, "MEDIA_SUBTITLE_HARD_MAX_BYTES", 20 * _MIB))
+        hard_site = int(getattr(django_settings, "MEDIA_SITE_HARD_MAX_BYTES", 100 * _GIB))
+        self.fields["video_max_gib"].help_text = (
+            f"当前服务端硬上限：{_format_bytes_short(hard_v)}。"
+            "调高至 5~10 GiB 前请确认 RustFS 数据卷剩余磁盘与备份空间充足，4K/超长视频建议先执行 ffmpeg -movflags +faststart。"
+        )
+        self.fields["audio_max_mib"].help_text = f"当前服务端硬上限：{_format_bytes_short(hard_a)}。"
+        self.fields["subtitle_max_mib"].help_text = f"当前服务端硬上限：{_format_bytes_short(hard_s)}。"
+        self.fields["av_quota_gib"].help_text = (
+            f"当前服务端硬上限：{_format_bytes_short(hard_site)}。"
+            "按「已入库音视频总大小 + 上传中在途预留」实时校验，达到封顶后阻断新上传以防撑爆磁盘。"
+        )
+
+    def clean(self):
+        cleaned = super().clean()
+        v_gib = cleaned.get("video_max_gib")
+        a_mib = cleaned.get("audio_max_mib")
+        s_mib = cleaned.get("subtitle_max_mib")
+        w_gib = cleaned.get("av_warn_gib")
+        q_gib = cleaned.get("av_quota_gib")
+        if None in (v_gib, a_mib, s_mib, w_gib, q_gib):
+            return cleaned
+
+        v_bytes = int(float(v_gib) * _GIB)
+        a_bytes = int(a_mib * _MIB)
+        s_bytes = int(s_mib * _MIB)
+        w_bytes = int(float(w_gib) * _GIB)
+        q_bytes = int(float(q_gib) * _GIB)
+
+        hard_v = int(getattr(django_settings, "MEDIA_VIDEO_HARD_MAX_BYTES", 10 * _GIB))
+        hard_a = int(getattr(django_settings, "MEDIA_AUDIO_HARD_MAX_BYTES", 1 * _GIB))
+        hard_s = int(getattr(django_settings, "MEDIA_SUBTITLE_HARD_MAX_BYTES", 20 * _MIB))
+        hard_site = int(getattr(django_settings, "MEDIA_SITE_HARD_MAX_BYTES", 100 * _GIB))
+
+        if v_bytes > hard_v:
+            self.add_error("video_max_gib", f"不可超过服务端硬上限（{_format_bytes_short(hard_v)}）。如需扩大请先调整 .env 配置。")
+        if a_bytes > hard_a:
+            self.add_error("audio_max_mib", f"不可超过服务端硬上限（{_format_bytes_short(hard_a)}）。")
+        if s_bytes > hard_s:
+            self.add_error("subtitle_max_mib", f"不可超过服务端硬上限（{_format_bytes_short(hard_s)}）。")
+        if q_bytes > hard_site:
+            self.add_error("av_quota_gib", f"不可超过服务端总容量硬上限（{_format_bytes_short(hard_site)}）。")
+        if w_bytes >= q_bytes:
+            self.add_error("av_warn_gib", "容量警戒线必须严格小于全站总容量封顶。")
+        if v_bytes > q_bytes:
+            self.add_error("video_max_gib", "单视频上限不能大于全站音视频累计总容量封顶。")
+
+        cleaned["_computed_bytes"] = {
+            "video_max_bytes": v_bytes,
+            "audio_max_bytes": a_bytes,
+            "subtitle_max_bytes": s_bytes,
+            "av_warn_bytes": w_bytes,
+            "av_quota_bytes": q_bytes,
+        }
+        return cleaned
+
+    def save(self, commit=True):
+        inst = super().save(commit=False)
+        computed = self.cleaned_data.get("_computed_bytes") or {}
+        for field_name, val in computed.items():
+            setattr(inst, field_name, val)
+        if commit:
+            inst.save()
+        return inst
+
+
+@register_setting(icon="upload")
+class MediaUploadSettings(BaseGenericSetting):
+    """
+    全站音视频大文件上传上限与容量配额设置（全局单例，避免多站借配额越权）。
+    数据库存精确整数字节；后台表单以 GiB / MiB 展示并受服务端 .env 硬上限双层保护。
+    """
+
+    base_form_class = MediaUploadSettingsForm
+
+    video_max_bytes = models.PositiveBigIntegerField(
+        default=5 * _GIB,
+        verbose_name="单视频上传上限(字节)",
+    )
+    audio_max_bytes = models.PositiveBigIntegerField(
+        default=500 * _MIB,
+        verbose_name="单音频上传上限(字节)",
+    )
+    subtitle_max_bytes = models.PositiveBigIntegerField(
+        default=10 * _MIB,
+        verbose_name="单字幕上传上限(字节)",
+    )
+    av_warn_bytes = models.PositiveBigIntegerField(
+        default=40 * _GIB,
+        verbose_name="音视频总容量警戒线(字节)",
+    )
+    av_quota_bytes = models.PositiveBigIntegerField(
+        default=50 * _GIB,
+        verbose_name="音视频总容量封顶(字节)",
+    )
+
+    panels = [
+        HelpPanel(
+            content=(
+                "<p><strong>安全提示：</strong>本页控制大文件分片断点续传（需启用 RustFS）与全站音视频累计总配额。"
+                "单文件采用 8 MiB 分片流式直传 RustFS，调至 10 GiB 不会撑爆程序内存，但请务必确认 RustFS 宿主机数据盘与备份空间充足并配置宿主机磁盘监控告警。</p>"
+            )
+        ),
+        MultiFieldPanel(
+            [
+                FieldPanel("video_max_gib"),
+                FieldPanel("audio_max_mib"),
+                FieldPanel("subtitle_max_mib"),
+            ],
+            heading="单文件大小软上限（不可超过服务端 .env 硬天花板）",
+        ),
+        MultiFieldPanel(
+            [
+                FieldPanel("av_warn_gib"),
+                FieldPanel("av_quota_gib"),
+            ],
+            heading="全站音视频累计容量护栏",
+        ),
+    ]
+
+    class Meta:
+        verbose_name = "音视频上传与配额设置"
+
+    def clean(self):
+        super().clean()
+        if self.av_warn_bytes >= self.av_quota_bytes:
+            raise ValidationError("容量警戒线必须小于全站总容量封顶。")
+
+    @classmethod
+    def get_effective_limits(cls) -> dict[str, int]:
+        """返回受服务端硬上限裁剪后的全站有效配额字典（表未迁移时安全回退默认值）。"""
+        hard_v = int(getattr(django_settings, "MEDIA_VIDEO_HARD_MAX_BYTES", 10 * _GIB))
+        hard_a = int(getattr(django_settings, "MEDIA_AUDIO_HARD_MAX_BYTES", 1 * _GIB))
+        hard_s = int(getattr(django_settings, "MEDIA_SUBTITLE_HARD_MAX_BYTES", 20 * _MIB))
+        hard_site = int(getattr(django_settings, "MEDIA_SITE_HARD_MAX_BYTES", 100 * _GIB))
+
+        v_soft, a_soft, s_soft = 5 * _GIB, 500 * _MIB, 10 * _MIB
+        w_soft, q_soft = 40 * _GIB, 50 * _GIB
+        try:
+            obj = cls.objects.first()
+            if obj is not None:
+                v_soft = int(obj.video_max_bytes or v_soft)
+                a_soft = int(obj.audio_max_bytes or a_soft)
+                s_soft = int(obj.subtitle_max_bytes or s_soft)
+                w_soft = int(obj.av_warn_bytes or w_soft)
+                q_soft = int(obj.av_quota_bytes or q_soft)
+        except DatabaseError:
+            pass
+
+        eff_quota = max(_MIB, min(q_soft, hard_site))
+        eff_warn = min(w_soft, max(0, eff_quota - 1))
+        return {
+            "video_max_bytes": max(_MIB, min(v_soft, hard_v, eff_quota)),
+            "audio_max_bytes": max(_MIB, min(a_soft, hard_a, eff_quota)),
+            "subtitle_max_bytes": max(1024, min(s_soft, hard_s)),
+            "av_warn_bytes": eff_warn,
+            "av_quota_bytes": eff_quota,
+            "video_hard_max_bytes": hard_v,
+            "audio_hard_max_bytes": hard_a,
+            "subtitle_hard_max_bytes": hard_s,
+            "site_hard_max_bytes": hard_site,
         }

@@ -1,0 +1,263 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}大文件分片断点续传 - {{ media_kind_label }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'media_library/css/resumable-upload.css' %}">
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'media_library/js/resumable-upload.js' %}" defer></script>
+{% endblock %}
+
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title=media_kind_label|add:"大文件分片断点续传" subtitle="支持 8 MiB 分片断点续传与网络抖动自动重试" icon="upload" %}
+
+<div class="nice-padding ml-upload-shell">
+    <div
+        class="ml-upload-app"
+        data-ml-uploader
+        data-media-kind="{{ media_kind }}"
+        data-media-kind-label="{{ media_kind_label }}"
+        data-rustfs-enabled="{% if rustfs_enabled %}true{% else %}false{% endif %}"
+        data-allowed-extensions="{{ allowed_extensions_csv }}"
+        data-max-file-bytes="{{ max_file_bytes }}"
+        data-max-file-label="{{ max_file_label }}"
+        data-part-size-bytes="{{ part_size_bytes|default:8388608 }}"
+        data-init-url="{{ init_url }}"
+        data-upload-api-base="{{ upload_api_base }}"
+        data-subtitle-url-template="{{ subtitle_url_template }}"
+        data-snippet-list-url="{{ snippet_list_url }}"
+        data-snippet-add-url="{{ snippet_add_url }}"
+    >
+        <nav class="ml-toolbar" aria-label="上传页面快捷导航">
+            <div class="ml-actions-row">
+                <a href="{{ snippet_list_url }}" class="button button-secondary button-small">返回{{ media_kind_label }}库列表</a>
+                <a href="{{ snippet_add_url }}" class="button button-secondary button-small">常规小文件上传表单</a>
+            </div>
+            <span class="ml-toolbar-meta ml-tabular">
+                单文件上限：{{ max_file_label }}
+            </span>
+        </nav>
+
+        {% if not rustfs_enabled %}
+            <div class="help-block help-warning" role="alert">
+                <svg class="icon icon-warning icon" aria-hidden="true"><use href="#icon-warning"></use></svg>
+                <p>当前环境未启用 RustFS 对象存储，大文件分片断点续传仅在 RustFS 环境下开放，请使用常规小文件上传表单。</p>
+            </div>
+        {% endif %}
+
+        <section class="w-panel ml-quota-card" aria-labelledby="ml-quota-heading">
+            <div class="w-panel__header">
+                <h2 class="w-panel__heading" id="ml-quota-heading">全站音视频容量看板</h2>
+            </div>
+            <div class="w-panel__content">
+                <div class="ml-quota-grid">
+                    <div class="ml-stat-item">
+                        <span class="ml-stat-label">已用存储</span>
+                        <strong class="ml-stat-value ml-tabular">{{ quota_snapshot.stored_label }}</strong>
+                    </div>
+                    <div class="ml-stat-item">
+                        <span class="ml-stat-label">在途预留</span>
+                        <strong class="ml-stat-value ml-tabular">{{ quota_snapshot.reserved_label }}</strong>
+                    </div>
+                    <div class="ml-stat-item">
+                        <span class="ml-stat-label">总配额</span>
+                        <strong class="ml-stat-value ml-tabular">{{ quota_snapshot.quota_label }}</strong>
+                    </div>
+                    <div class="ml-stat-item">
+                        <span class="ml-stat-label">剩余额度</span>
+                        <strong class="ml-stat-value ml-tabular">{{ quota_snapshot.remaining_label }}</strong>
+                    </div>
+                </div>
+
+                <div class="ml-quota-bar-row">
+                    <progress
+                        class="ml-progress-bar {% if quota_snapshot.is_over_quota %}ml-progress-bar--danger{% elif quota_snapshot.is_over_warn %}ml-progress-bar--warn{% endif %}"
+                        max="100"
+                        value="{{ quota_snapshot.usage_percent|default:0 }}"
+                        aria-label="全站音视频配额使用率"
+                    ></progress>
+                    <span class="ml-quota-percent ml-tabular">{{ quota_snapshot.usage_percent }}%</span>
+                </div>
+
+                {% if quota_snapshot.is_over_quota %}
+                    <div class="ml-banner ml-banner--danger" role="status">
+                        <p>全站音视频存储配额已满或超出上限，请先清理冗余资产或等待在途上传释放配额。</p>
+                    </div>
+                {% elif quota_snapshot.is_over_warn %}
+                    <div class="ml-banner ml-banner--warn" role="status">
+                        <p>全站音视频存储容量已达到警戒线（当前剩余 {{ quota_snapshot.remaining_label }}），请注意控制大文件占用。</p>
+                    </div>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="w-panel ml-form-card" aria-labelledby="ml-form-heading">
+            <div class="w-panel__header">
+                <h2 class="w-panel__heading" id="ml-form-heading">上传{{ media_kind_label }}文件</h2>
+            </div>
+            <div class="w-panel__content">
+                <form class="ml-upload-form" data-ml-form novalidate>
+                    {% csrf_token %}
+                    <ul class="fields">
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_ml_upload_title">
+                                    资产标题<span class="w-required-mark">*</span>
+                                </label>
+                                <div class="w-field__input">
+                                    <input
+                                        type="text"
+                                        id="id_ml_upload_title"
+                                        class="ml-text-input"
+                                        maxlength="255"
+                                        placeholder="选择文件后将自动填入文件名（可修改）"
+                                        data-ml-title
+                                        {% if not rustfs_enabled %}disabled{% endif %}
+                                    >
+                                </div>
+                            </div>
+                        </li>
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_ml_upload_file">
+                                    选择{{ media_kind_label }}文件<span class="w-required-mark">*</span>
+                                </label>
+                                <div class="w-field__input">
+                                    <input
+                                        type="file"
+                                        id="id_ml_upload_file"
+                                        class="ml-file-input"
+                                        accept="{{ allowed_extensions_csv }}"
+                                        data-ml-file
+                                        {% if not rustfs_enabled %}disabled{% endif %}
+                                    >
+                                </div>
+                                <p class="help">
+                                    支持扩展名：<code>{{ allowed_extensions_csv }}</code>；单文件上限
+                                    <span class="ml-tabular">{{ max_file_label }}</span>；单分片大小
+                                    <span class="ml-tabular" data-ml-part-size-label>8 MiB</span>。
+                                </p>
+                            </div>
+                        </li>
+                    </ul>
+
+                    <div class="ml-file-summary" data-ml-file-summary hidden>
+                        <div class="ml-summary-row">
+                            <span class="ml-summary-label">已选文件</span>
+                            <strong class="ml-summary-value" data-ml-file-name></strong>
+                        </div>
+                        <div class="ml-summary-row">
+                            <span class="ml-summary-label">文件大小</span>
+                            <span class="ml-summary-value ml-tabular" data-ml-file-size></span>
+                        </div>
+                        <div class="ml-summary-row">
+                            <span class="ml-summary-label">采样指纹</span>
+                            <code class="ml-summary-code ml-tabular" data-ml-file-fingerprint>计算中...</code>
+                        </div>
+                        <p class="ml-resume-hint" data-ml-resume-hint hidden></p>
+                    </div>
+
+                    <div class="ml-actions-row ml-controls-row">
+                        <button
+                            type="button"
+                            class="button"
+                            data-ml-start
+                            {% if not rustfs_enabled %}disabled{% endif %}
+                        >开始 / 继续上传</button>
+                        <button
+                            type="button"
+                            class="button button-secondary"
+                            data-ml-pause
+                            disabled
+                        >暂停</button>
+                        <button
+                            type="button"
+                            class="button no"
+                            data-ml-abort
+                            disabled
+                        >取消并释放配额</button>
+                    </div>
+                </form>
+
+                <div class="ml-progress-box" data-ml-progress-box>
+                    <div class="ml-progress-track">
+                        <progress
+                            class="ml-progress-bar"
+                            max="100"
+                            value="0"
+                            data-ml-progress-bar
+                            aria-label="当前文件上传进度"
+                        ></progress>
+                    </div>
+                    <div class="ml-progress-stats">
+                        <div class="ml-progress-stat">
+                            <span class="ml-stat-label">完成百分比</span>
+                            <strong class="ml-tabular" data-ml-percent>0.0%</strong>
+                        </div>
+                        <div class="ml-progress-stat">
+                            <span class="ml-stat-label">已传分片</span>
+                            <strong class="ml-tabular" data-ml-parts>0 / 0</strong>
+                        </div>
+                        <div class="ml-progress-stat">
+                            <span class="ml-stat-label">已传数据</span>
+                            <strong class="ml-tabular" data-ml-bytes>0 B / 0 B</strong>
+                        </div>
+                        <div class="ml-progress-stat">
+                            <span class="ml-stat-label">实时速度</span>
+                            <strong class="ml-tabular" data-ml-speed>0 B/s</strong>
+                        </div>
+                    </div>
+                    <p class="ml-status-line" role="status" aria-live="polite" data-ml-status>
+                        {% if rustfs_enabled %}
+                            请选择要上传的{{ media_kind_label }}文件，支持刷新页面后从断点继续上传。
+                        {% else %}
+                            当前环境未启用 RustFS 对象存储，分片断点续传功能已禁用。
+                        {% endif %}
+                    </p>
+                </div>
+
+                <div class="ml-banner ml-banner--danger" role="alert" data-ml-error hidden>
+                    <p data-ml-error-text></p>
+                </div>
+            </div>
+        </section>
+
+        <section class="w-panel ml-done-card" data-ml-done hidden aria-labelledby="ml-done-heading">
+            <div class="w-panel__header">
+                <h2 class="w-panel__heading" id="ml-done-heading">上传完成并已入库</h2>
+            </div>
+            <div class="w-panel__content">
+                <dl class="ml-done-meta">
+                    <div class="ml-done-row">
+                        <dt>资产标题</dt>
+                        <dd data-ml-done-title></dd>
+                    </div>
+                    <div class="ml-done-row">
+                        <dt>文件大小</dt>
+                        <dd class="ml-tabular" data-ml-done-size></dd>
+                    </div>
+                    <div class="ml-done-row">
+                        <dt>受控网关地址</dt>
+                        <dd><code class="ml-code-url" data-ml-done-gateway></code></dd>
+                    </div>
+                </dl>
+
+                <div class="ml-banner ml-banner--warn" data-ml-faststart-hint hidden>
+                    <p>提示：检测到该视频文件可能尚未经过 FastStart 优化（moov 元数据未前置），在线拖动进度条前建议离线执行 <code>ffmpeg -i input.mp4 -c copy -movflags +faststart output.mp4</code> 重新封装。</p>
+                </div>
+
+                <div class="ml-actions-row">
+                    <a href="#" class="button" data-ml-done-subtitles>去管理字幕/歌词</a>
+                    <a href="#" class="button button-secondary" data-ml-done-edit>去编辑该资产</a>
+                    <button type="button" class="button button-secondary" data-ml-reset>继续上传下一个</button>
+                </div>
+            </div>
+        </section>
+    </div>
+</div>
+{% endblock %}

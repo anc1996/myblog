@@ -352,8 +352,19 @@ WAGTAILDOCS_MAX_UPLOAD_SIZE = 50 * 1024 * 1024
 # 音视频受控上传安全限制（扩展名白名单与单文件体积上限）
 MEDIA_AUDIO_ALLOWED_EXTENSIONS = (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac")
 MEDIA_VIDEO_ALLOWED_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v")
-MEDIA_AUDIO_MAX_UPLOAD_SIZE = 50 * 1024 * 1024
-MEDIA_VIDEO_MAX_UPLOAD_SIZE = 300 * 1024 * 1024
+MEDIA_AUDIO_MAX_UPLOAD_SIZE = 50 * 1024 * 1024  # 常规小文件直传上限（50 MiB）
+MEDIA_VIDEO_MAX_UPLOAD_SIZE = 300 * 1024 * 1024  # 常规小文件直传上限（300 MiB）
+
+# 音视频大文件分片断点续传与全站配额服务端硬上限（后台软配额绝不可突破以下天花板）
+MEDIA_VIDEO_HARD_MAX_BYTES = int(_database_env.get("MEDIA_VIDEO_HARD_MAX_BYTES") or (10 * 1024 * 1024 * 1024))
+MEDIA_AUDIO_HARD_MAX_BYTES = int(_database_env.get("MEDIA_AUDIO_HARD_MAX_BYTES") or (1 * 1024 * 1024 * 1024))
+MEDIA_SUBTITLE_HARD_MAX_BYTES = int(_database_env.get("MEDIA_SUBTITLE_HARD_MAX_BYTES") or (20 * 1024 * 1024))
+MEDIA_SITE_HARD_MAX_BYTES = int(_database_env.get("MEDIA_SITE_HARD_MAX_BYTES") or (100 * 1024 * 1024 * 1024))
+MEDIA_MULTIPART_PART_SIZE = int(_database_env.get("MEDIA_MULTIPART_PART_SIZE") or (8 * 1024 * 1024))
+MEDIA_UPLOAD_MAX_CONCURRENT_SESSIONS_PER_USER = int(
+    _database_env.get("MEDIA_UPLOAD_MAX_CONCURRENT_SESSIONS_PER_USER") or 3
+)
+MEDIA_UPLOAD_STALE_HOURS = int(_database_env.get("MEDIA_UPLOAD_STALE_HOURS") or 24)
 
 # 统一内嵌媒体解析器：优先使用全站 EmbedProviderRegistry，兼容原兜底解析
 WAGTAILEMBEDS_FINDERS = [

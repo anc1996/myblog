@@ -92,8 +92,13 @@ def _validate_av_upload(file_obj, *, allowed_exts: tuple[str, ...], max_size: in
     size = getattr(file_obj, "size", 0) or 0
     if size > max_size:
         raise forms.ValidationError(
-            f"{kind_label}大小超过允许上限（最大 {max_size // (1024 * 1024)} MB）"
+            f"{kind_label}大小超过常规表单直传上限（最大 {max_size // (1024 * 1024)} MiB）。"
+            f"超大文件请前往左侧「大文件断点续传」入口分片上传后再点选。"
         )
+    if size > 0:
+        from media_library.multipart import check_av_quota_for_size
+
+        check_av_quota_for_size(size)
     ctype = (getattr(file_obj, "content_type", "") or "").lower()
     if ctype and not (ctype.startswith(expected_mime_prefix) or ctype == "application/octet-stream"):
         raise forms.ValidationError(
@@ -115,11 +120,15 @@ class AudioUploadForm(forms.ModelForm):
 
     def clean_file(self):
         file_val = self.cleaned_data.get("file")
-        if self.instance and self.instance.pk and "file" in self.changed_data:
+        is_existing = bool(self.instance and self.instance.pk)
+        is_file_changed = (not is_existing) or ("file" in self.changed_data)
+        if is_existing and is_file_changed:
             if MediaReferenceRecord.objects.filter(asset_id=self.instance.public_id).exists():
                 raise forms.ValidationError(
                     "该音频正被页面版本引用，禁止直接覆盖替换原文件；请上传新音频后再替换引用。"
                 )
+        if not is_file_changed:
+            return file_val
         allowed = tuple(
             getattr(settings, "MEDIA_AUDIO_ALLOWED_EXTENSIONS", (".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac"))
         )
@@ -153,11 +162,15 @@ class VideoUploadForm(forms.ModelForm):
 
     def clean_file(self):
         file_val = self.cleaned_data.get("file")
-        if self.instance and self.instance.pk and "file" in self.changed_data:
+        is_existing = bool(self.instance and self.instance.pk)
+        is_file_changed = (not is_existing) or ("file" in self.changed_data)
+        if is_existing and is_file_changed:
             if MediaReferenceRecord.objects.filter(asset_id=self.instance.public_id).exists():
                 raise forms.ValidationError(
                     "该视频正被页面版本引用，禁止直接覆盖替换原文件；请上传新视频后再替换引用。"
                 )
+        if not is_file_changed:
+            return file_val
         allowed = tuple(
             getattr(settings, "MEDIA_VIDEO_ALLOWED_EXTENSIONS", (".mp4", ".webm", ".mov", ".m4v"))
         )
