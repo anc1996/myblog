@@ -242,6 +242,47 @@ class StreamingRangeAndSubtitleGatewayTests(TestCase):
         )
         fake_body.close.assert_called()
 
+    def test_open_ended_range_on_4gb_video_caps_window_and_releases_db(self):
+        from media_library.delivery import OPEN_ENDED_AV_RANGE_WINDOW
+
+        fake_body = MagicMock()
+        fake_body.read.side_effect = [b"x" * 16, b""]
+        fake_client = MagicMock()
+        expected_end = OPEN_ENDED_AV_RANGE_WINDOW - 1
+        fake_client.get_object.return_value = {
+            "Body": fake_body,
+            "ContentLength": OPEN_ENDED_AV_RANGE_WINDOW,
+            "ContentRange": f"bytes 0-{expected_end}/4294967296",
+            "ETag": '"etag-4gb"',
+            "LastModified": datetime(2026, 11, 29, 0, 0, tzinfo=timezone.utc),
+        }
+        fake_storage = SimpleNamespace(
+            bucket_name="myblog-private",
+            connection=SimpleNamespace(meta=SimpleNamespace(client=fake_client)),
+            _clean_name=lambda n: n,
+            _normalize_name=lambda n: n.lstrip("/"),
+        )
+        fake_asset = SimpleNamespace(
+            visibility=VisibilityChoices.PUBLIC,
+            file_size=4294967296,
+            file=SimpleNamespace(name="video/huge_4gb.mp4", storage=fake_storage),
+        )
+        req = self.factory.get(f"/media-gateway/video/{self.video.public_id}/", HTTP_RANGE="bytes=0-")
+        with patch("media_library.delivery.get_media_asset_by_id", return_value=fake_asset), patch(
+            "media_library.delivery._release_db_connections_before_stream"
+        ) as mock_release:
+            resp = serve_media_asset(req, "video", self.video.public_id)
+        self.assertEqual(resp.status_code, 206)
+        self.assertEqual(resp["Content-Range"], f"bytes 0-{expected_end}/4294967296")
+        fake_client.get_object.assert_called_once_with(
+            Bucket="myblog-private",
+            Key="video/huge_4gb.mp4",
+            Range=f"bytes=0-{expected_end}",
+        )
+        mock_release.assert_called_once()
+        self.assertEqual(_read_response_bytes(resp), b"x" * 16)
+        fake_body.close.assert_called()
+
     def test_subtitle_track_constraints_gateway_and_permissions(self):
         srt = b"1\n00:00:01,000 --> 00:00:03,000\n\xe6\xb5\x8b\xe8\xaf\x95\xe5\xad\x97\xe5\xb9\x95\n"
         t1, count = create_subtitle_track_for_asset(

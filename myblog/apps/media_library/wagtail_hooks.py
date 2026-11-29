@@ -8,7 +8,7 @@ media_library.wagtail_hooks
 from django.urls import path
 from django.urls import reverse
 from wagtail import hooks
-from wagtail.admin.menu import MenuItem
+from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from wagtail.admin.widgets.button import Button
 from wagtail.permissions import policy_registry
 from wagtail.snippets.models import register_snippet
@@ -86,44 +86,108 @@ def register_media_library_admin_urls():
             upload_abort_api,
             name="media_library_upload_abort",
         ),
+        # 「音视频中心」三栏统一工作台与 JSON API
+        path(
+            "media-library/studio/",
+            media_studio_page,
+            name="media_library_studio",
+        ),
+        path(
+            "media-library/studio/api/items/",
+            studio_items_api,
+            name="media_library_studio_items",
+        ),
+        path(
+            "media-library/studio/api/items/<str:media_kind>/<int:pk>/update/",
+            studio_item_update_api,
+            name="media_library_studio_item_update",
+        ),
+        path(
+            "media-library/studio/api/items/<str:media_kind>/<int:pk>/delete/",
+            studio_item_delete_api,
+            name="media_library_studio_item_delete",
+        ),
+        path(
+            "media-library/studio/api/items/<str:media_kind>/<int:pk>/subtitles/upload/",
+            studio_subtitle_upload_api,
+            name="media_library_studio_subtitle_upload",
+        ),
+        path(
+            "media-library/studio/api/items/<str:media_kind>/<int:pk>/subtitles/<int:track_id>/default/",
+            studio_subtitle_default_api,
+            name="media_library_studio_subtitle_default",
+        ),
+        path(
+            "media-library/studio/api/items/<str:media_kind>/<int:pk>/subtitles/<int:track_id>/delete/",
+            studio_subtitle_delete_api,
+            name="media_library_studio_subtitle_delete",
+        ),
+        path(
+            "media-library/studio/api/direct-upload/",
+            studio_direct_upload_api,
+            name="media_library_studio_direct_upload",
+        ),
+        path(
+            "media-library/studio/api/queue/",
+            studio_queue_api,
+            name="media_library_studio_queue",
+        ),
+        path(
+            "media-library/studio/api/queue/cleanup/",
+            studio_queue_cleanup_api,
+            name="media_library_studio_queue_cleanup",
+        ),
+        path(
+            "media-library/studio/api/settings/",
+            studio_settings_api,
+            name="media_library_studio_settings",
+        ),
     ]
 
 
-class _ResumableUploadMenuItem(MenuItem):
-    def __init__(self, label, url, media_kind, **kwargs):
-        self._media_kind = media_kind
-        super().__init__(label, url, **kwargs)
-
+class _StudioEntryMenuItem(MenuItem):
     def is_shown(self, request):
         user = request.user
         if not (user and user.is_authenticated and user.is_active):
             return False
-        return (
-            user.is_superuser
-            or user.has_perm(f"media_library.add_{self._media_kind}")
-            or user.has_perm(f"media_library.change_{self._media_kind}")
+        if user.is_superuser:
+            return True
+        for model_cls in (Video, Audio):
+            policy = policy_registry.get_by_type(model_cls)
+            if policy.user_has_any_permission(user, ["view", "choose", "add", "change"]):
+                return True
+        return False
+
+
+class _QuotaSettingsMenuItem(MenuItem):
+    def is_shown(self, request):
+        user = request.user
+        return bool(
+            user
+            and user.is_authenticated
+            and user.is_active
+            and (user.is_superuser or user.has_perm("site_settings.change_mediauploadsettings"))
         )
 
 
 @hooks.register("register_admin_menu_item")
-def register_resumable_video_upload_menu_item():
-    return _ResumableUploadMenuItem(
-        "大视频断点续传",
-        reverse("media_library_resumable_upload_page", kwargs={"media_kind": "video"}),
-        media_kind="video",
-        icon_name="upload",
-        order=415,
+def register_media_studio_submenu():
+    """收口左侧主菜单：以唯一顶层「音视频中心」聚合媒体工作台、断点续传队列、经典库与配额设置。"""
+    studio_url = reverse("media_library_studio")
+    submenu = Menu(
+        items=[
+            _StudioEntryMenuItem("媒体工作台", studio_url, icon_name="media", order=10),
+            _StudioEntryMenuItem("断点续传队列", f"{studio_url}?tab=queue", icon_name="upload", order=20),
+            _StudioEntryMenuItem("视频库（经典）", reverse("wagtailsnippets_media_library_video:list"), icon_name="media", order=30),
+            _StudioEntryMenuItem("音频库（经典）", reverse("wagtailsnippets_media_library_audio:list"), icon_name="media", order=40),
+            _QuotaSettingsMenuItem("上传与配额设置", f"{studio_url}?tab=settings", icon_name="cog", order=50),
+        ]
     )
-
-
-@hooks.register("register_admin_menu_item")
-def register_resumable_audio_upload_menu_item():
-    return _ResumableUploadMenuItem(
-        "大音频断点续传",
-        reverse("media_library_resumable_upload_page", kwargs={"media_kind": "audio"}),
-        media_kind="audio",
-        icon_name="upload",
-        order=416,
+    return SubmenuMenuItem(
+        "音视频中心",
+        submenu,
+        icon_name="media",
+        order=410,
     )
 
 
@@ -151,3 +215,16 @@ def add_subtitle_manage_button(snippet, user, next_url=None):
 def enforce_controlled_document_gateway(document, request):
     """禁止直接重定向到内网 RustFS 或绕过 CustomDocument.visibility 策略。"""
     return serve_media_asset(request, "document", document.public_id)
+from media_library.studio_views import (
+    media_studio_page,
+    studio_direct_upload_api,
+    studio_item_delete_api,
+    studio_item_update_api,
+    studio_items_api,
+    studio_queue_api,
+    studio_queue_cleanup_api,
+    studio_settings_api,
+    studio_subtitle_default_api,
+    studio_subtitle_delete_api,
+    studio_subtitle_upload_api,
+)

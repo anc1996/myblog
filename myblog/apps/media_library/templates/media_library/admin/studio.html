@@ -1,0 +1,324 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}音视频中心{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'media_library/css/media-studio.css' %}">
+{% endblock %}
+
+{% block extra_js %}
+{{ block.super }}
+<script src="{% static 'media_library/js/media-studio.js' %}" defer></script>
+{% endblock %}
+
+{% block content %}
+{{ studio_config|json_script:"ml-studio-config" }}
+<div class="ml-csrf-holder" hidden>{% csrf_token %}</div>
+
+<div class="ml-studio" id="ml-studio-root">
+    <header class="ml-ws-header">
+        <div class="ml-ws-heading-group">
+            <h1 class="ml-ws-title">音视频中心</h1>
+            <p class="ml-ws-sub">三栏可折叠、可自由拖拽调宽，一站完成上传、增删改查、字幕管理与配额治理</p>
+        </div>
+        <div class="ml-quota-mini ml-tabular" id="ml-hdr-quota-box">
+            <span class="ml-quota-summary">
+                全站已用 <strong id="ml-hdr-used">--</strong> / <span id="ml-hdr-quota">--</span>
+            </span>
+            <progress
+                class="ml-quota-progress"
+                id="ml-hdr-progress"
+                max="100"
+                value="0"
+                aria-label="全站音视频配额使用率"
+            ></progress>
+            <span class="ml-quota-pct" id="ml-hdr-pct">0%</span>
+        </div>
+    </header>
+
+    <div class="ml-cmdbar" role="toolbar" aria-label="音视频中心命令条">
+        <div class="ml-cmd-group">
+            <button type="button" class="ml-btn ml-btn-primary" id="ml-btn-open-upload">
+                <svg class="ml-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" y1="3" x2="12" y2="15"/>
+                </svg>
+                <span>上传音视频</span>
+            </button>
+            <span class="ml-cmd-sep" aria-hidden="true"></span>
+            <button
+                type="button"
+                class="ml-btn ml-btn-ghost ml-btn-toggle is-on"
+                id="ml-btn-toggle-left"
+                aria-pressed="true"
+                title="显示或隐藏左侧资产导航栏"
+            >
+                <svg class="ml-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                    <line x1="9" y1="3" x2="9" y2="21"/>
+                </svg>
+                <span>导航栏</span>
+            </button>
+            <input
+                type="search"
+                class="ml-input ml-search-input"
+                id="ml-search-box"
+                placeholder="搜索标题、文件名、作者..."
+                aria-label="搜索标题、文件名或作者"
+            >
+            <select class="ml-select" id="ml-sort-select" aria-label="排序方式">
+                <option value="newest">排序：最新上传</option>
+                <option value="size_desc">排序：文件最大优先</option>
+                <option value="refs_desc">排序：引用最多优先</option>
+            </select>
+            <select class="ml-select" id="ml-vis-filter" aria-label="按可见性筛选">
+                <option value="all">筛选：全部状态</option>
+                <option value="public">仅公开</option>
+                <option value="restricted">仅受限</option>
+            </select>
+            <div class="ml-segmented" role="group" aria-label="查看方式">
+                <button type="button" class="is-active" data-view-mode="grid" aria-pressed="true">卡片</button>
+                <button type="button" data-view-mode="table" aria-pressed="false">列表</button>
+            </div>
+        </div>
+
+        <div class="ml-cmd-group">
+            <button type="button" class="ml-btn ml-btn-ghost" id="ml-btn-reset-widths" title="恢复三栏默认宽度与展开状态">
+                <span>重置列宽</span>
+            </button>
+            <button
+                type="button"
+                class="ml-btn ml-btn-ghost ml-btn-toggle is-on"
+                id="ml-btn-toggle-details"
+                aria-pressed="true"
+                title="展开或收起右侧详细信息面板"
+            >
+                <svg class="ml-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2"/>
+                    <line x1="15" y1="3" x2="15" y2="21"/>
+                </svg>
+                <span>详细信息</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="ml-split-layout" id="ml-split-root">
+        <aside class="ml-sidebar" id="ml-left-pane" aria-label="资产分类与功能导航">
+            <div class="ml-nav-group">
+                <div class="ml-nav-group-label">资产视图</div>
+                <button type="button" class="ml-nav-btn is-active" data-tab="all">
+                    <span>全部音视频</span>
+                    <span class="ml-nav-count ml-tabular" id="ml-cnt-all">0</span>
+                </button>
+                <button type="button" class="ml-nav-btn" data-tab="video">
+                    <span>视频</span>
+                    <span class="ml-nav-count ml-tabular" id="ml-cnt-video">0</span>
+                </button>
+                <button type="button" class="ml-nav-btn" data-tab="audio">
+                    <span>音频</span>
+                    <span class="ml-nav-count ml-tabular" id="ml-cnt-audio">0</span>
+                </button>
+                <button type="button" class="ml-nav-btn" data-tab="subtitled">
+                    <span>已挂字幕 / 歌词</span>
+                    <span class="ml-nav-count ml-tabular" id="ml-cnt-sub">0</span>
+                </button>
+            </div>
+            <div class="ml-nav-group">
+                <div class="ml-nav-group-label">传输与治理</div>
+                <button type="button" class="ml-nav-btn" data-tab="queue">
+                    <span>断点续传队列</span>
+                    <span class="ml-nav-count ml-tabular" id="ml-cnt-queue">0</span>
+                </button>
+                <button type="button" class="ml-nav-btn" data-tab="settings" id="ml-nav-settings">
+                    <span>配额与上限设置</span>
+                    <span class="ml-nav-count" id="ml-cnt-settings-role">治理</span>
+                </button>
+            </div>
+        </aside>
+
+        <div
+            class="ml-pane-splitter"
+            id="ml-splitter-left"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-label="拖动调整左侧导航栏宽度（双击或按方向键调整）"
+            title="左右拖动调整宽度 · 双击还原默认"
+        ></div>
+
+        <main class="ml-main-pane" id="ml-main-pane">
+            <section id="ml-pane-library" aria-label="媒体资产列表">
+                <div class="ml-notice ml-notice-danger ml-hidden" id="ml-library-error" role="alert"></div>
+                <div id="ml-grid-container" class="ml-media-grid"></div>
+                <div id="ml-table-container" class="ml-table-wrap ml-hidden">
+                    <table class="ml-media-table">
+                        <thead>
+                            <tr>
+                                <th>名称</th>
+                                <th>快捷操作</th>
+                                <th>类型</th>
+                                <th>大小 / 时长</th>
+                                <th>字幕轨</th>
+                                <th>引用</th>
+                                <th>状态</th>
+                            </tr>
+                        </thead>
+                        <tbody id="ml-table-body"></tbody>
+                    </table>
+                </div>
+                <div id="ml-library-empty" class="ml-empty-state ml-hidden"></div>
+                <nav id="ml-pagination" class="ml-pagination ml-hidden" aria-label="资产分页"></nav>
+            </section>
+
+            <section id="ml-pane-queue" class="ml-hidden" aria-label="断点续传队列">
+                <div class="ml-section-card">
+                    <div class="ml-section-head">
+                        <div>
+                            <h2>进行中与已暂停的 8 MiB 分片任务</h2>
+                            <p class="ml-ws-sub">支持跨刷新续传、主动取消释放预留配额，以及清理超过 24 小时无活动的残片。</p>
+                        </div>
+                        <div class="ml-cmd-group">
+                            <button type="button" class="ml-btn ml-hidden" id="ml-btn-queue-cleanup">清理超时残片</button>
+                            <button type="button" class="ml-btn" id="ml-btn-queue-refresh">刷新队列</button>
+                        </div>
+                    </div>
+                    <div id="ml-queue-msg" class="ml-hidden" role="status"></div>
+                    <div id="ml-queue-list" class="ml-sub-list"></div>
+                </div>
+            </section>
+
+            <section id="ml-pane-settings" class="ml-hidden" aria-label="配额与上限设置">
+                <div class="ml-section-card">
+                    <h2>音视频上传与容量配额设置</h2>
+                    <div class="ml-notice ml-notice-warn" id="ml-cfg-hard-box">
+                        双层护栏：后台软上限受服务端环境变量硬天花板保护。<span id="ml-cfg-hard-summary" class="ml-tabular"></span>
+                    </div>
+                    <form id="ml-settings-form" class="ml-field-stack" novalidate>
+                        <div class="ml-field-row">
+                            <label for="ml-cfg-video">单视频大文件上限（GiB）</label>
+                            <input type="number" step="0.5" min="1" id="ml-cfg-video" class="ml-input ml-tabular">
+                            <span class="ml-field-help ml-tabular" id="ml-cfg-video-help"></span>
+                        </div>
+                        <div class="ml-field-row">
+                            <label for="ml-cfg-audio">单音频大文件上限（MiB）</label>
+                            <input type="number" step="1" min="10" id="ml-cfg-audio" class="ml-input ml-tabular">
+                            <span class="ml-field-help ml-tabular" id="ml-cfg-audio-help"></span>
+                        </div>
+                        <div class="ml-field-row">
+                            <label for="ml-cfg-sub">单字幕 / 歌词 / 会议文本上限（MiB）</label>
+                            <input type="number" step="1" min="1" id="ml-cfg-sub" class="ml-input ml-tabular">
+                            <span class="ml-field-help ml-tabular" id="ml-cfg-sub-help"></span>
+                        </div>
+                        <div class="ml-field-row">
+                            <label for="ml-cfg-warn">全站音视频容量警戒线（GiB）</label>
+                            <input type="number" step="0.5" min="1" id="ml-cfg-warn" class="ml-input ml-tabular">
+                        </div>
+                        <div class="ml-field-row">
+                            <label for="ml-cfg-quota">全站音视频累计容量封顶（GiB）</label>
+                            <input type="number" step="1" min="1" id="ml-cfg-quota" class="ml-input ml-tabular">
+                            <span class="ml-field-help ml-tabular" id="ml-cfg-site-help"></span>
+                        </div>
+                        <div id="ml-cfg-msg" class="ml-hidden" role="status"></div>
+                        <div class="ml-cmd-group">
+                            <button type="submit" class="ml-btn ml-btn-primary" id="ml-cfg-submit">保存配额设置</button>
+                        </div>
+                    </form>
+                </div>
+            </section>
+        </main>
+
+        <div
+            class="ml-pane-splitter"
+            id="ml-splitter-right"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-label="拖动调整右侧详细信息栏宽度（双击或按方向键调整）"
+            title="左右拖动调整宽度 · 双击还原默认"
+        ></div>
+
+        <aside class="ml-inspector-dock" id="ml-right-pane" aria-label="资产详细信息检查器"></aside>
+    </div>
+</div>
+
+<div class="ml-drawer-backdrop" id="ml-upload-drawer" aria-hidden="true">
+    <div class="ml-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="ml-upload-drawer-title">
+        <div class="ml-inspector-head">
+            <h2 id="ml-upload-drawer-title">上传视频或音频（自动识别分流）</h2>
+            <button type="button" class="ml-btn" id="ml-btn-close-upload">关闭</button>
+        </div>
+        <p class="ml-ws-sub">
+            无需区分大/小文件入口：按扩展名自动识别视频或音频；小文件秒级直传，大文件自动切换 RustFS 8 MiB 分片断点续传。
+        </p>
+
+        <div class="ml-notice ml-notice-warn ml-hidden" id="ml-up-perm-warn" role="alert"></div>
+        <div class="ml-notice ml-notice-info ml-hidden" id="ml-up-resume-banner" role="status"></div>
+
+        <div class="ml-dropzone" id="ml-dropzone">
+            <svg class="ml-icon" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                <polyline points="17 8 12 3 7 8"/>
+                <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+            <strong>拖放音视频文件到此处，或点击下方选择文件</strong>
+            <input type="file" id="ml-up-file" class="ml-file-input" aria-label="选择要上传的视频或音频文件">
+        </div>
+
+        <div class="ml-format-legend" id="ml-up-allowed-hint"></div>
+
+        <div class="ml-file-summary ml-hidden" id="ml-up-file-summary">
+            <div class="ml-summary-row">
+                <span class="ml-summary-label">已选文件</span>
+                <strong class="ml-summary-value" id="ml-up-file-name"></strong>
+            </div>
+            <div class="ml-summary-row">
+                <span class="ml-summary-label">类型与大小</span>
+                <span class="ml-summary-value ml-tabular" id="ml-up-file-meta"></span>
+            </div>
+            <div class="ml-summary-row">
+                <span class="ml-summary-label">上传通道</span>
+                <span class="ml-summary-value" id="ml-up-route-label"></span>
+            </div>
+            <div class="ml-summary-row ml-hidden" id="ml-up-fp-row">
+                <span class="ml-summary-label">采样指纹</span>
+                <code class="ml-summary-code ml-tabular" id="ml-up-fp-value"></code>
+            </div>
+            <p class="ml-resume-hint ml-hidden" id="ml-up-resume-hint"></p>
+        </div>
+
+        <div class="ml-field-row">
+            <label for="ml-up-title">入库标题（留空自动取文件名）</label>
+            <input
+                type="text"
+                id="ml-up-title"
+                class="ml-input"
+                maxlength="255"
+                placeholder="例如：二十届五中全会学习会完整录像"
+            >
+        </div>
+
+        <div class="ml-field-row">
+            <div class="ml-card-meta ml-tabular">
+                <span id="ml-up-status">等待选择文件</span>
+                <span id="ml-up-pct">0%</span>
+            </div>
+            <progress class="ml-progress" id="ml-up-progress" value="0" max="100" aria-label="当前文件上传进度"></progress>
+            <div class="ml-ws-sub ml-tabular" id="ml-up-detail"></div>
+        </div>
+
+        <div class="ml-cmd-group">
+            <button type="button" class="ml-btn ml-btn-primary" id="ml-btn-up-start" disabled>开始 / 继续上传</button>
+            <button type="button" class="ml-btn" id="ml-btn-up-pause" disabled>暂停</button>
+            <button type="button" class="ml-btn ml-btn-danger" id="ml-btn-up-cancel" disabled>取消释放配额</button>
+            <button type="button" class="ml-btn ml-btn-ghost" id="ml-btn-up-reset">清空重选</button>
+        </div>
+
+        <div id="ml-up-result" class="ml-hidden" role="status"></div>
+    </div>
+</div>
+
+<div class="ml-toast" id="ml-toast" role="status" aria-live="polite"></div>
+{% endblock %}

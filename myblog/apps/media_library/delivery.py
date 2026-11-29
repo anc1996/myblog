@@ -19,6 +19,7 @@ import re
 from urllib.parse import quote
 from uuid import UUID
 from django.conf import settings
+from django.db import connections
 from django.http import (
     HttpResponse,
     HttpResponseForbidden,
@@ -34,6 +35,9 @@ from media_library.subtitles import get_subtitle_storage
 logger = logging.getLogger(__name__)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 STREAM_CHUNK_SIZE = 256 * 1024  # 256 KiB 有界流式读取块，防止 4GB 视频 Range 206 撑爆内存
+# 开放式音视频 Range（bytes=start-）单次响应窗口上限（4 MiB，符合 RFC 9110 §14.2），
+# 防止浏览器暂停播放时服务端线程长期阻塞、滞留 RustFS 连接与数据库连接。
+OPEN_ENDED_AV_RANGE_WINDOW = 4 * 1024 * 1024
 
 # 显式权威 MIME 映射表，避免精简 Linux 镜像缺失 .vtt / .m4a 等扩展名导致浏览器静默拒收
 _EXPLICIT_MIME_MAP = {
@@ -61,7 +65,22 @@ def _guess_content_type(file_name: str, fallback: str = "application/octet-strea
     return guessed or fallback
 
 
-def _parse_single_byte_range(range_header: str, file_size: int) -> tuple[str, int | None, int | None]:
+def _release_db_connections_before_stream() -> None:
+    """
+    在权限核验与元数据查询全部完成后、进入网络流式传输前立即归还数据库连接。
+    跳过处于事务块中的连接（保证 TestCase 事务隔离不受影响）。
+    """
+    for conn in connections.all(initialized_only=True):
+        try:
+            if not conn.in_atomic_block:
+                conn.close()
+        except Exception:
+            pass
+
+
+def _parse_single_byte_range(
+    range_header: str, file_size: int, *, max_open_ended_window: int | None = None
+) -> tuple[str, int | None, int | None]:
     """
     按 RFC 9110 §14 解析单段 HTTP Range 头。
     返回:
@@ -95,7 +114,10 @@ def _parse_single_byte_range(range_header: str, file_size: int) -> tuple[str, in
         return "unsatisfiable", None, None
 
     if not end_str:
-        return "ok", start, file_size - 1
+        end = file_size - 1
+        if max_open_ended_window and max_open_ended_window > 0:
+            end = min(end, start + max_open_ended_window - 1)
+        return "ok", start, end
 
     end = int(end_str)
     if end < start:
@@ -451,7 +473,10 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
     start: int | None = None
     end: int | None = None
     if range_header and _if_range_allows_partial(if_range, etag=etag, last_modified_ts=last_mod_ts):
-        status_kind, parsed_start, parsed_end = _parse_single_byte_range(range_header, file_size)
+        open_window = OPEN_ENDED_AV_RANGE_WINDOW if asset_type in ("audio", "video") else None
+        status_kind, parsed_start, parsed_end = _parse_single_byte_range(
+            range_header, file_size, max_open_ended_window=open_window
+        )
         if status_kind == "unsatisfiable":
             return _build_416_response(file_size, asset_type, asset, file_name)
         if status_kind == "ok":
@@ -485,6 +510,7 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
                 asset=asset,
             )
         _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
+        _release_db_connections_before_stream()
         return response
     except Exception:
         logger.warning("Failed to stream media asset %s/%s (%s)", asset_type, asset_id, file_name, exc_info=True)
@@ -562,6 +588,7 @@ def serve_rendition_asset(request, rendition_id: int):
         file_obj = rendition.file.open("rb")
         response = FileResponse(file_obj, content_type=content_type)
         response["Cache-Control"] = cache_control
+        _release_db_connections_before_stream()
         return response
     except Exception:
         return HttpResponseNotFound("404 Not Found: Unable to read rendition file")
