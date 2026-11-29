@@ -30,6 +30,7 @@ db.sqlite3-*
 *.sqlite3-*
 media/
 staticfiles/
+.private_subtitles/
 local.py
 settings_local.py
 

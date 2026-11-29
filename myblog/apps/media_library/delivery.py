@@ -12,6 +12,7 @@
 4. 禁用公网长效直链。
 """
 
+import logging
 import mimetypes
 import os
 import re
@@ -23,11 +24,171 @@ from django.http import (
     HttpResponseForbidden,
     HttpResponseNotFound,
     FileResponse,
+    StreamingHttpResponse,
 )
+from django.utils.http import http_date, parse_http_date_safe
 from media_library.access import get_media_asset_by_id, check_media_access
-from media_library.models import CustomRendition
+from media_library.models import CustomRendition, MediaSubtitleTrack, VisibilityChoices
+from media_library.subtitles import get_subtitle_storage
 
+logger = logging.getLogger(__name__)
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+STREAM_CHUNK_SIZE = 256 * 1024  # 256 KiB 有界流式读取块，防止 4GB 视频 Range 206 撑爆内存
+
+# 显式权威 MIME 映射表，避免精简 Linux 镜像缺失 .vtt / .m4a 等扩展名导致浏览器静默拒收
+_EXPLICIT_MIME_MAP = {
+    ".vtt": "text/vtt; charset=utf-8",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+}
+
+_SINGLE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+
+
+def _guess_content_type(file_name: str, fallback: str = "application/octet-stream") -> str:
+    ext = os.path.splitext(file_name or "")[1].lower()
+    if ext in _EXPLICIT_MIME_MAP:
+        return _EXPLICIT_MIME_MAP[ext]
+    guessed, _ = mimetypes.guess_type(file_name)
+    return guessed or fallback
+
+
+def _parse_single_byte_range(range_header: str, file_size: int) -> tuple[str, int | None, int | None]:
+    """
+    按 RFC 9110 §14 解析单段 HTTP Range 头。
+    返回:
+      ("ignore", None, None) -> 未知单位 / 畸形 / 多段请求：按 200 完整流式返回
+      ("unsatisfiable", None, None) -> 合法范围但超出文件边界或空文件：返回 416
+      ("ok", start, end) -> 合法单段闭区间 [start, end]：返回 206
+    """
+    raw = (range_header or "").strip()
+    if not raw or "," in raw:
+        return "ignore", None, None
+    match = _SINGLE_RANGE_RE.match(raw)
+    if not match:
+        return "ignore", None, None
+
+    start_str, end_str = match.group(1), match.group(2)
+    if not start_str and not end_str:
+        return "ignore", None, None
+    if file_size <= 0:
+        return "unsatisfiable", None, None
+
+    if not start_str:
+        # 后缀范围 bytes=-N
+        suffix = int(end_str)
+        if suffix <= 0:
+            return "unsatisfiable", None, None
+        start = max(0, file_size - suffix)
+        return "ok", start, file_size - 1
+
+    start = int(start_str)
+    if start >= file_size:
+        return "unsatisfiable", None, None
+
+    if not end_str:
+        return "ok", start, file_size - 1
+
+    end = int(end_str)
+    if end < start:
+        return "unsatisfiable", None, None
+    # RFC 9110: end >= file_size 截断到 file_size - 1
+    end = min(end, file_size - 1)
+    return "ok", start, end
+
+
+def _if_range_allows_partial(if_range: str | None, *, etag: str | None, last_modified_ts: float | None) -> bool:
+    """按 RFC 9110 §13.1.5 校验 If-Range：仅匹配强 ETag 或强日期时允许返回 206，否则回退 200。"""
+    raw = (if_range or "").strip()
+    if not raw:
+        return True
+    if raw.startswith("W/"):
+        return False
+    if raw.startswith('"'):
+        return bool(etag and not etag.startswith("W/") and raw == etag)
+    parsed_ts = parse_http_date_safe(raw)
+    if parsed_ts is None or last_modified_ts is None:
+        return False
+    # RFC 9110 §13.1.5: HTTP-date 必须精确匹配资源修改时间（秒级）
+    return int(last_modified_ts) == int(parsed_ts)
+
+
+def _is_s3_storage(storage) -> bool:
+    return bool(hasattr(storage, "bucket_name") and hasattr(storage, "connection"))
+
+
+def _resolve_s3_key(storage, file_name: str) -> str:
+    if hasattr(storage, "_normalize_name") and hasattr(storage, "_clean_name"):
+        return storage._normalize_name(storage._clean_name(file_name))
+    return (file_name or "").lstrip("/")
+
+
+def _iter_s3_body_chunks(body, expected_length: int | None = None):
+    """逐块读取 boto3 StreamingBody，保证任何异常或提前断开都关闭底层连接。"""
+    remaining = expected_length
+    try:
+        while True:
+            to_read = STREAM_CHUNK_SIZE if remaining is None else min(STREAM_CHUNK_SIZE, remaining)
+            if to_read <= 0:
+                break
+            chunk = body.read(to_read)
+            if not chunk:
+                break
+            if remaining is not None:
+                remaining -= len(chunk)
+            yield chunk
+    finally:
+        try:
+            body.close()
+        except Exception:
+            pass
+
+
+def _iter_local_file_chunks(file_obj, start: int, length: int):
+    """在生成器内独占持有并关闭本地文件句柄，按 256 KiB 切块输出。"""
+    remaining = length
+    try:
+        if start > 0:
+            file_obj.seek(start)
+        while remaining > 0:
+            chunk = file_obj.read(min(STREAM_CHUNK_SIZE, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+    finally:
+        try:
+            file_obj.close()
+        except Exception:
+            pass
+
+
+class _ClosableStreamingHttpResponse(StreamingHttpResponse):
+    """即使客户端尚未开始迭代响应流就断开，Django close() 时仍能确保释放底层句柄/连接。"""
+
+    def __init__(self, streaming_content, *args, cleanup_callback=None, **kwargs):
+        self._cleanup_callback = cleanup_callback
+        super().__init__(streaming_content, *args, **kwargs)
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            cb = self._cleanup_callback
+            self._cleanup_callback = None
+            if cb is not None:
+                try:
+                    cb()
+                except Exception:
+                    pass
 
 
 def _maybe_record_document_download_conversion(request, asset_type: str, asset_id: UUID, response: HttpResponse) -> None:
@@ -100,55 +261,133 @@ def _apply_document_security_headers(response: HttpResponse, asset_type: str, as
         response["Content-Security-Policy"] = "default-src 'none'"
         response["Content-Disposition"] = _build_document_content_disposition(asset, file_name)
         response["Cache-Control"] = "private, no-store"
+    elif getattr(asset, "visibility", None) == VisibilityChoices.RESTRICTED:
+        response["Cache-Control"] = "private, no-store"
 
 
-def _handle_range_request(
-    file_obj,
-    file_size: int,
-    range_header: str,
-    content_type: str,
+def _get_object_metadata(storage, file_obj_attr, file_name: str, *, cached_size: int = 0, need_validators: bool = False):
+    """
+    获取对象大小及可选强校验标识（ETag / Last-Modified）。
+    当 Audio/Video 已持久化 file_size 且无 If-Range 校验需求时，避免每次 Range 都多发一次 S3 HeadObject。
+    """
+    if cached_size > 0 and not need_validators:
+        return cached_size, None, None
+
+    if storage is None:
+        return int(getattr(file_obj_attr, "size", 0) or 0), None, None
+
+    if _is_s3_storage(storage):
+        client = storage.connection.meta.client
+        key = _resolve_s3_key(storage, file_name)
+        head = client.head_object(Bucket=storage.bucket_name, Key=key)
+        size = int(head.get("ContentLength", 0))
+        etag = head.get("ETag")
+        last_mod = head.get("LastModified")
+        last_mod_ts = last_mod.timestamp() if last_mod is not None else None
+        return size, etag, last_mod_ts
+
+    full_path = storage.path(file_name)
+    st = os.stat(full_path)
+    etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+    return int(st.st_size), etag, float(st.st_mtime)
+
+
+def _build_416_response(file_size: int, asset_type: str, asset, file_name: str) -> HttpResponse:
+    response = HttpResponse(status=416)
+    response["Content-Range"] = f"bytes */{file_size}"
+    response["Accept-Ranges"] = "bytes"
+    _apply_document_security_headers(response, asset_type, asset, file_name)
+    return response
+
+
+def _stream_s3_object(
+    storage,
+    file_name: str,
     *,
-    asset_type: str = "",
-    asset=None,
-    file_name: str = "",
-    is_head: bool = False,
-) -> HttpResponse:
-    """解析 Range 头并返回 HTTP 206 分段响应（保证退出前关闭文件流）"""
-    try:
-        match = re.match(r"bytes=(\d+)-(\d*)", range_header)
-        if not match:
-            response = HttpResponse(status=416)
-            response["Content-Range"] = f"bytes */{file_size}"
-            _apply_document_security_headers(response, asset_type, asset, file_name)
-            return response
+    content_type: str,
+    start: int | None,
+    end: int | None,
+    total_size: int,
+    expected_etag: str | None = None,
+    asset_type: str,
+    asset,
+) -> StreamingHttpResponse:
+    client = storage.connection.meta.client
+    key = _resolve_s3_key(storage, file_name)
+    params = {"Bucket": storage.bucket_name, "Key": key}
+    is_partial = start is not None and end is not None
+    if is_partial:
+        params["Range"] = f"bytes={start}-{end}"
+    if expected_etag and not expected_etag.startswith("W/"):
+        params["IfMatch"] = expected_etag
 
-        start = int(match.group(1))
-        end = int(match.group(2)) if match.group(2) else file_size - 1
+    obj = client.get_object(**params)
+    body = obj["Body"]
+    content_length = int(obj.get("ContentLength", (end - start + 1) if is_partial else total_size))
+    if is_partial:
+        backend_cr = obj.get("ContentRange") or ""
+        expected_prefix = f"bytes {start}-{end}/"
+        if backend_cr and not backend_cr.startswith(expected_prefix):
+            try:
+                body.close()
+            except Exception:
+                pass
+            raise ValueError(f"S3 ContentRange mismatch: got {backend_cr}, expected prefix {expected_prefix}")
+    etag = obj.get("ETag")
+    last_mod = obj.get("LastModified")
 
-        if start >= file_size or end >= file_size or start > end:
-            response = HttpResponse(status=416)
-            response["Content-Range"] = f"bytes */{file_size}"
-            _apply_document_security_headers(response, asset_type, asset, file_name)
-            return response
+    response = _ClosableStreamingHttpResponse(
+        _iter_s3_body_chunks(body, expected_length=content_length),
+        status=206 if is_partial else 200,
+        content_type=content_type,
+        cleanup_callback=body.close,
+    )
+    response["Content-Length"] = str(content_length)
+    response["Accept-Ranges"] = "bytes"
+    if is_partial:
+        response["Content-Range"] = obj.get("ContentRange") or f"bytes {start}-{end}/{total_size}"
+    if etag:
+        response["ETag"] = etag
+    if last_mod is not None:
+        response["Last-Modified"] = http_date(last_mod.timestamp())
+    _apply_document_security_headers(response, asset_type, asset, file_name)
+    return response
 
-        length = end - start + 1
-        if is_head:
-            response = HttpResponse(status=206, content_type=content_type)
-        else:
-            file_obj.seek(start)
-            data = file_obj.read(length)
-            response = HttpResponse(data, status=206, content_type=content_type)
 
-        response["Content-Range"] = f"bytes {start}-{end}/{file_size}"
-        response["Content-Length"] = str(length)
-        response["Accept-Ranges"] = "bytes"
-        _apply_document_security_headers(response, asset_type, asset, file_name)
-        return response
-    finally:
-        try:
-            file_obj.close()
-        except Exception:
-            pass
+def _stream_local_object(
+    storage,
+    file_obj_attr,
+    file_name: str,
+    *,
+    content_type: str,
+    start: int | None,
+    end: int | None,
+    total_size: int,
+    etag: str | None,
+    last_mod_ts: float | None,
+    asset_type: str,
+    asset,
+) -> StreamingHttpResponse:
+    is_partial = start is not None and end is not None
+    offset = start if is_partial else 0
+    length = (end - start + 1) if is_partial else total_size
+    file_obj = storage.open(file_name, "rb") if storage is not None else file_obj_attr.open("rb")
+    response = _ClosableStreamingHttpResponse(
+        _iter_local_file_chunks(file_obj, offset, length),
+        status=206 if is_partial else 200,
+        content_type=content_type,
+        cleanup_callback=file_obj.close,
+    )
+    response["Content-Length"] = str(length)
+    response["Accept-Ranges"] = "bytes"
+    if is_partial:
+        response["Content-Range"] = f"bytes {start}-{end}/{total_size}"
+    if etag:
+        response["ETag"] = etag
+    if last_mod_ts is not None:
+        response["Last-Modified"] = http_date(last_mod_ts)
+    _apply_document_security_headers(response, asset_type, asset, file_name)
+    return response
 
 
 def serve_media_asset(request, asset_type: str, asset_id: UUID):
@@ -166,8 +405,7 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
         return HttpResponseNotFound("404 Not Found: File attachment missing")
 
     file_name = getattr(asset.file, "name", "")
-    content_type, _ = mimetypes.guess_type(file_name)
-    content_type = content_type or "application/octet-stream"
+    content_type = _guess_content_type(file_name)
     is_head = getattr(request, "method", "GET") == "HEAD"
 
     # 生产环境：X-Accel-Redirect 内部流式代理 (MEDIA-GATEWAY-02)
@@ -180,45 +418,114 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
         _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
         return response
 
-    # 检查 HTTP Range 请求头（音视频进度拖动）
     range_header = request.META.get("HTTP_RANGE")
-    file_size = getattr(asset.file, "size", 0)
+    if_range = request.META.get("HTTP_IF_RANGE")
+    storage = getattr(asset.file, "storage", None)
+    cached_size = int(getattr(asset, "file_size", 0) or 0)
+    need_validators = bool(if_range or is_head or not (storage is not None and _is_s3_storage(storage)))
 
-    if range_header and file_size > 0:
-        try:
-            file_obj = asset.file.open("rb")
-            response = _handle_range_request(
-                file_obj,
-                file_size,
-                range_header,
-                content_type,
+    try:
+        file_size, etag, last_mod_ts = _get_object_metadata(
+            storage,
+            asset.file,
+            file_name,
+            cached_size=cached_size,
+            need_validators=need_validators,
+        )
+    except Exception:
+        logger.warning("Failed to stat media asset %s/%s (%s)", asset_type, asset_id, file_name, exc_info=True)
+        return HttpResponseNotFound("404 Not Found: Unable to read file from storage")
+
+    # RFC 9110: HEAD 忽略 Range，返回 200 与完整元数据头
+    if is_head:
+        response = HttpResponse(status=200, content_type=content_type)
+        response["Content-Length"] = str(file_size)
+        response["Accept-Ranges"] = "bytes"
+        if etag:
+            response["ETag"] = etag
+        if last_mod_ts is not None:
+            response["Last-Modified"] = http_date(last_mod_ts)
+        _apply_document_security_headers(response, asset_type, asset, file_name)
+        return response
+
+    start: int | None = None
+    end: int | None = None
+    if range_header and _if_range_allows_partial(if_range, etag=etag, last_modified_ts=last_mod_ts):
+        status_kind, parsed_start, parsed_end = _parse_single_byte_range(range_header, file_size)
+        if status_kind == "unsatisfiable":
+            return _build_416_response(file_size, asset_type, asset, file_name)
+        if status_kind == "ok":
+            start, end = parsed_start, parsed_end
+
+    try:
+        if storage is not None and _is_s3_storage(storage):
+            response = _stream_s3_object(
+                storage,
+                file_name,
+                content_type=content_type,
+                start=start,
+                end=end,
+                total_size=file_size,
+                expected_etag=etag,
                 asset_type=asset_type,
                 asset=asset,
-                file_name=file_name,
-                is_head=is_head,
             )
-            _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
-            return response
-        except Exception:
-            pass
-
-    # 普通文件交付响应
-    try:
-        if is_head:
-            response = HttpResponse(status=200, content_type=content_type)
-            if file_size > 0:
-                response["Content-Length"] = str(file_size)
-            response["Accept-Ranges"] = "bytes"
-            _apply_document_security_headers(response, asset_type, asset, file_name)
-            return response
-        file_obj = asset.file.open("rb")
-        response = FileResponse(file_obj, content_type=content_type)
-        response["Accept-Ranges"] = "bytes"
-        _apply_document_security_headers(response, asset_type, asset, file_name)
+        else:
+            response = _stream_local_object(
+                storage,
+                asset.file,
+                file_name,
+                content_type=content_type,
+                start=start,
+                end=end,
+                total_size=file_size,
+                etag=etag,
+                last_mod_ts=last_mod_ts,
+                asset_type=asset_type,
+                asset=asset,
+            )
         _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
         return response
     except Exception:
-        return HttpResponseNotFound("404 Not Found: Unable to read file from storage")
+        logger.warning("Failed to stream media asset %s/%s (%s)", asset_type, asset_id, file_name, exc_info=True)
+        return HttpResponse(status=502, content="502 Bad Gateway: Media storage read failed")
+
+
+def serve_subtitle_asset(request, public_id: UUID):
+    """
+    音视频字幕 / 歌词 / 会议记录统一受控交付入口 (/media-gateway/subtitle/<uuid>/)。
+    严格继承父 Video/Audio 权限，直接输出 UTF-8 WebVTT（不走 X-Accel-Redirect）。
+    """
+    try:
+        track = MediaSubtitleTrack.objects.select_related("video", "audio").get(public_id=public_id)
+    except MediaSubtitleTrack.DoesNotExist:
+        return HttpResponseNotFound("404 Not Found: Subtitle track does not exist")
+
+    parent = track.parent_asset
+    if not parent or not check_media_access(parent, request):
+        return HttpResponseForbidden("403 Forbidden: Restricted subtitle access denied")
+
+    if not track.storage_key:
+        return HttpResponseNotFound("404 Not Found: Subtitle file missing")
+
+    is_head = getattr(request, "method", "GET") == "HEAD"
+    try:
+        if is_head:
+            response = HttpResponse(status=200, content_type="text/vtt; charset=utf-8")
+            if track.byte_size:
+                response["Content-Length"] = str(track.byte_size)
+        else:
+            with get_subtitle_storage().open(track.storage_key, "rb") as fh:
+                payload = fh.read()
+            response = HttpResponse(payload, status=200, content_type="text/vtt; charset=utf-8")
+            response["Content-Length"] = str(len(payload))
+    except Exception:
+        logger.warning("Failed to read subtitle track %s (%s)", public_id, track.storage_key, exc_info=True)
+        return HttpResponseNotFound("404 Not Found: Unable to read subtitle from storage")
+
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 def serve_rendition_asset(request, rendition_id: int):

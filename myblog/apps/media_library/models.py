@@ -1,6 +1,7 @@
 import uuid
 from django.conf import settings
 from django.db import models
+from django.db.models import Q
 from django.urls import reverse
 from wagtail.images.models import AbstractImage, AbstractRendition, Image
 from wagtail.documents.models import AbstractDocument, Document
@@ -165,6 +166,10 @@ class Audio(models.Model):
         db_index=True,
         verbose_name="存储对象Key",
     )
+    file_size = models.PositiveBigIntegerField(
+        default=0,
+        verbose_name="文件大小(字节)",
+    )
     duration = models.PositiveIntegerField(
         null=True,
         blank=True,
@@ -225,6 +230,10 @@ class Video(models.Model):
         db_index=True,
         verbose_name="存储对象Key",
     )
+    file_size = models.PositiveBigIntegerField(
+        default=0,
+        verbose_name="文件大小(字节)",
+    )
     duration = models.PositiveIntegerField(
         null=True,
         blank=True,
@@ -267,3 +276,135 @@ class MediaReferenceRecord(models.Model):
 
     def __str__(self):
         return f"Ref: asset={self.asset_id} on page={self.page_id} rev={self.revision_id}"
+
+
+class SubtitleFormatChoices(models.TextChoices):
+    VTT = "vtt", "WebVTT (.vtt)"
+    SRT = "srt", "SubRip (.srt)"
+    TXT = "txt", "会议录音文字记录 (.txt)"
+    LRC = "lrc", "同步歌词 (.lrc)"
+
+
+class SubtitleKindChoices(models.TextChoices):
+    SUBTITLES = "subtitles", "字幕 (subtitles)"
+    CAPTIONS = "captions", "隐藏式字幕 (captions)"
+    METADATA = "metadata", "音频同步文稿/歌词 (metadata)"
+
+
+class MediaSubtitleTrack(models.Model):
+    """
+    音视频外挂字幕 / 同步歌词 / 会议文字记录轨。
+
+    设计契约：
+    1. 严格二选一挂载到 Video 或 Audio（数据库 CheckConstraint 兜底）；
+    2. 不单独设置 visibility 或 uploaded_by_user，完全继承父资产的访问控制与作者隔离；
+    3. 无论上传源是 .vtt / .srt / .txt / .lrc，服务端统一清洗转换为标准 UTF-8 WebVTT 存于受控私有前缀。
+    """
+    public_id = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        unique=True,
+        db_index=True,
+        verbose_name="公开字幕标识",
+    )
+    video = models.ForeignKey(
+        Video,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="subtitle_tracks",
+        verbose_name="所属视频",
+    )
+    audio = models.ForeignKey(
+        Audio,
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="subtitle_tracks",
+        verbose_name="所属音频",
+    )
+    storage_key = models.CharField(
+        max_length=255,
+        unique=True,
+        verbose_name="规范VTT存储Key",
+    )
+    byte_size = models.PositiveIntegerField(
+        default=0,
+        verbose_name="VTT文件字节数",
+    )
+    source_format = models.CharField(
+        max_length=8,
+        choices=SubtitleFormatChoices.choices,
+        default=SubtitleFormatChoices.VTT,
+        verbose_name="原始上传格式",
+    )
+    language = models.CharField(
+        max_length=32,
+        default="zh-CN",
+        verbose_name="语言代码(BCP 47)",
+    )
+    label = models.CharField(
+        max_length=120,
+        verbose_name="字幕轨显示名称",
+    )
+    kind = models.CharField(
+        max_length=16,
+        choices=SubtitleKindChoices.choices,
+        default=SubtitleKindChoices.SUBTITLES,
+        verbose_name="轨道类型",
+    )
+    is_default = models.BooleanField(
+        default=False,
+        verbose_name="是否默认轨",
+    )
+    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+
+    class Meta:
+        verbose_name = "音视频字幕轨"
+        verbose_name_plural = "音视频字幕轨"
+        ordering = ["-is_default", "created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    (Q(video__isnull=False) & Q(audio__isnull=True))
+                    | (Q(video__isnull=True) & Q(audio__isnull=False))
+                ),
+                name="media_subtitle_exactly_one_parent",
+            ),
+            models.UniqueConstraint(
+                fields=["video", "language", "kind", "label"],
+                condition=Q(video__isnull=False),
+                name="media_subtitle_unique_video_track_meta",
+            ),
+            models.UniqueConstraint(
+                fields=["audio", "language", "kind", "label"],
+                condition=Q(audio__isnull=False),
+                name="media_subtitle_unique_audio_track_meta",
+            ),
+            models.UniqueConstraint(
+                fields=["video"],
+                condition=Q(video__isnull=False, is_default=True),
+                name="media_subtitle_one_default_per_video",
+            ),
+            models.UniqueConstraint(
+                fields=["audio"],
+                condition=Q(audio__isnull=False, is_default=True),
+                name="media_subtitle_one_default_per_audio",
+            ),
+        ]
+
+    @property
+    def parent_asset(self):
+        return self.video if self.video_id else self.audio
+
+    @property
+    def parent_type(self) -> str:
+        return "video" if self.video_id else "audio"
+
+    @property
+    def gateway_url(self) -> str:
+        return reverse("media_gateway_subtitle", kwargs={"public_id": self.public_id})
+
+    def __str__(self):
+        parent_title = getattr(self.parent_asset, "title", "未知媒体")
+        return f"{parent_title} - {self.label} ({self.language})"

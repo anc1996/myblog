@@ -21,6 +21,9 @@ _GATEWAY_DOC_HREF_RE = re.compile(
 _GATEWAY_IMG_SRC_RE = re.compile(
     r"^/media-gateway/image/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/$"
 )
+_GATEWAY_SUBTITLE_SRC_RE = re.compile(
+    r"^/media-gateway/subtitle/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/$"
+)
 _SAFE_ALIGN_CLASSES = {"cb-align-left", "cb-align-center", "cb-align-right"}
 _SAFE_P_CLASSES = _SAFE_ALIGN_CLASSES | {
     "step-caption",
@@ -40,7 +43,7 @@ _SAFE_HEADING_CLASSES = _SAFE_ALIGN_CLASSES | {
     "cb-heading-anchor",
 }
 
-# 允许的 HTML 标签白名单
+# 允许的作者 HTML 标签白名单（默认不含 <track>，避免作者手写外链字幕轨绕过媒体引用与权限）
 ALLOWED_TAGS = {
     "p", "br", "strong", "b", "em", "i", "u", "s", "strike", "del",
     "h1", "h2", "h3", "h4", "h5", "h6",
@@ -50,8 +53,10 @@ ALLOWED_TAGS = {
     "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td",
     "div", "span", "hr", "details", "summary", "sup", "sub",
     "figure", "figcaption", "button",
-    "audio", "video", "source", "track",
+    "audio", "video", "source",
 }
+# 仅限服务端公共音视频积木渲染器在校验父资产权限后显式开启
+ALLOWED_TAGS_WITH_MEDIA_TRACKS = ALLOWED_TAGS | {"track"}
 
 # 允许的属性白名单
 ALLOWED_ATTRIBUTES = {
@@ -102,7 +107,7 @@ ALLOWED_ATTRIBUTES = {
     "audio": {"controls", "preload", "src", "class"},
     "video": {"controls", "playsinline", "preload", "src", "poster", "width", "height", "class"},
     "source": {"src", "type"},
-    "track": {"src", "kind", "srclang", "label"},
+    "track": {"src", "kind", "srclang", "label", "default"},
 }
 
 # 允许的 URL 协议（严格排除 javascript: / data: / vbscript:）
@@ -148,6 +153,14 @@ def _filter_attributes(tag: str, attr: str, value: str) -> str | None:
         return None
     if tag == "div" and attr == "data-embed-url" and not is_safe_embed_url(value)[0]:
         return None
+    if tag == "track" and attr == "src":
+        return value if _GATEWAY_SUBTITLE_SRC_RE.match(value or "") else None
+    if tag == "track" and attr == "kind":
+        return value if value in {"subtitles", "captions", "metadata"} else None
+    if tag == "track" and attr == "default":
+        # HTML 布尔属性：拒绝 default="false" 被浏览器误判为开启
+        norm = (value or "").strip().lower()
+        return "" if norm in {"", "default", "true"} else None
     return value
 
 
@@ -220,13 +233,17 @@ class _AnchorDownloadGateParser(HTMLParser):
         pass
 
 
-def sanitize_html(raw_html: str) -> str:
-    """对富文本或 Markdown 渲染后的 HTML 执行白名单安全净化"""
+def sanitize_html(raw_html: str, *, allow_media_tracks: bool = False) -> str:
+    """
+    对富文本、Markdown 或公共积木渲染后的 HTML 执行白名单安全净化。
+    默认 allow_media_tracks=False 剔除所有 <track>；
+    仅公共音视频积木在服务端鉴权父资产后传 allow_media_tracks=True 放行受控字幕轨。
+    """
     if not raw_html:
         return ""
     cleaned = nh3.clean(
         raw_html,
-        tags=ALLOWED_TAGS,
+        tags=ALLOWED_TAGS_WITH_MEDIA_TRACKS if allow_media_tracks else ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
         attribute_filter=_filter_attributes,
         filter_style_properties={"width", "max-width"},

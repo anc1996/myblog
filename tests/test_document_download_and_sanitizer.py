@@ -109,6 +109,9 @@ class DocumentDownloadAndSanitizerTests(SimpleTestCase):
             req_206 = self.factory.get(f"/media-gateway/document/{doc_uuid}/", HTTP_RANGE="bytes=0-9")
             res_206 = serve_media_asset(req_206, "document", doc_uuid)
             self.assertEqual(res_206.status_code, 206)
+            if getattr(res_206, "streaming", False):
+                b"".join(res_206.streaming_content)
+                res_206.close()
             self.assertTrue(tracked.closed, "206 分段响应后必须关闭底层文件流")
             self.assertEqual(res_206["X-Content-Type-Options"], "nosniff")
             self.assertEqual(res_206["Content-Security-Policy"], "default-src 'none'")

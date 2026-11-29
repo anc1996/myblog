@@ -123,6 +123,18 @@
                 }
             }
             mediaEl.src = meta.src;
+            if (Array.isArray(meta.tracks) && meta.tracks.length > 0) {
+                meta.tracks.forEach(function (t) {
+                    if (!t || !t.src) return;
+                    var trackEl = document.createElement("track");
+                    trackEl.src = t.src;
+                    trackEl.kind = isAudio ? "metadata" : (t.kind || "subtitles");
+                    if (t.srclang) trackEl.srclang = t.srclang;
+                    if (t.label) trackEl.label = t.label;
+                    if (t.is_default) trackEl.default = true;
+                    mediaEl.appendChild(trackEl);
+                });
+            }
             stage.appendChild(mediaEl);
             wrapper.appendChild(stage);
             this.previewHost.appendChild(wrapper);

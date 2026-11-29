@@ -17,23 +17,25 @@
   - 生成生产专用 `DJANGO_SECRET_KEY` 与 **`CONTENT_AI_ENCRYPTION_KEYS`**（`python manage.py generate_ai_encryption_key`），并与数据库备份分开保存；
   - 执行 `migrate`、`setup_author_roles`、`init_ai_prompt_presets --with-bindings` 与 `collectstatic`；
   - 若需正式切入旧站 `wagtailblog3` 最新生产数据，先授权从 `192.168.20.2` 重新导出 v2 快照，再按 `operations/02_旧站数据迁入_ETL实操手册.md` 执行 `--dry-run` → `--apply` → `--reconcile`。
-- [ ] **3. 决定旧站 1 处未上传本地截图的处置**
-  - 《二十大报告》（旧 `page_id=448`）正文中的未上传 Typora 本地图片 `20大报告.assets/image-20240313230657968.png`：确认直接忽略保留或上线后手工补传。
+- [x] **3. 旧站 1 处未上传本地截图已处置完成**
+  - 已从暂存库（`:8001`）《二十大报告》（`page_id=328` / 旧 `page_id=448`）正文中删除无效本地截图行并重新发布（`live_revision_id=1273`）。
 
 ---
 
 ## 二、 运营与体验收尾（P1，上线前后陆续补齐）
 
-*(说明：原 P1-1 测试隔离 447/447、P1-3 前端样式清理与 404/500 中文化、AI 创作助手第 1–3 期含上传弹窗注释均已完成并推送。)*
+*(说明：原 P1-1 测试隔离 447/447、P1-3 前端样式清理与 404/500 中文化、AI 创作助手第 1–3 期、音视频 4GB 零 OOM 流式 Range 206 与四格式字幕/歌词/会议转写第 1 期均已完成并推送。)*
 
 - [ ] **1. 数据分析定时结算与真实流量验收（原第 9 步）**
   - 在生产服务器配置 `cron` / `systemd timer` 每日定时运行 `python -B manage.py settle_analytics --settings=myblog.settings.production`；
   - 在真实多日访问流量与批量告警/排行快照数据下观察后台 `/admin/analytics/alerts/`、`/admin/analytics/rankings/` 及 `discovery/query.py` 检索排序耗时。
 - [ ] **2. 跨设备真机与手工交互补测（原第 7 步）**
-  - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放与进度条拖动；
+  - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放、进度条拖动、视频 CC 字幕切换与音频同步字幕/歌词面板；
   - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
   - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”；
   - 在 Windows 实操打包后的 Markdown 导入 GUI + 真实 AI 通道导一篇长文。
+- [ ] **3. 4GB 大文件后台分片断点续传与配额护栏（音视频第 2 期，实施中）**
+  - 按 `说明书/media_library_大视频播放断点续传与四格式字幕方案.md` 实现 `MediaUploadSettings`（全局单例配额设置与 `.env` 硬上限双层护栏）、`MediaUploadSession` 与 RustFS 8 MiB S3 Multipart 断点续传上传及 24 小时残片清理命令。
 
 ---
 
@@ -44,7 +46,7 @@
   - `/u/<username>/` 公开会员个人主页、读者自助申请成为作者；
   - 第三方登录（GitHub / 微信等）；
   - 访客自定义多套色板；
-  - 站内音视频外挂字幕、后台转码与 HLS 切片播放。
+  - 站内音视频后台转码与 HLS 切片播放（四格式外挂字幕/歌词/会议记录已在第 1 期完成）。
 - [ ] **本地临时产物清理（确认不再需要时由你授权清理）**：
   - `output/` 下的历史演示 HTML 与快照产物、`process_artifacts/` 过程目录；
   - 暂存测试全部结束后，按需决定是否销毁 `myblog_staging` 暂存库与暂存桶。

@@ -1,0 +1,138 @@
+{% extends "wagtailadmin/base.html" %}
+{% load i18n %}
+
+{% block titletag %}管理{{ media_kind_label }}字幕/歌词 - {{ parent.title }}{% endblock %}
+
+{% block content %}
+    {% include "wagtailadmin/shared/header.html" with title="管理字幕 / 歌词 / 会议记录" subtitle=parent.title icon="doc-full" %}
+
+    <div class="nice-padding">
+        <p>
+            <a href="{{ snippet_edit_url }}" class="button button-secondary button-small">返回编辑{{ media_kind_label }}</a>
+            <a href="{{ snippet_list_url }}" class="button button-secondary button-small">返回{{ media_kind_label }}库列表</a>
+        </p>
+
+        {% if is_public_parent %}
+            <div class="help-block help-warning">
+                <svg class="icon icon-warning icon" aria-hidden="true"><use href="#icon-warning"></use></svg>
+                <p>当前{{ media_kind_label }}为<strong>公开状态</strong>，新增、删除或切换默认字幕轨后，将在所有引用它的已发布文章中立即生效。</p>
+            </div>
+        {% endif %}
+
+        <section class="w-panel">
+            <div class="w-panel__header">
+                <h2 class="w-panel__heading">已挂载字幕轨（{{ tracks|length }}）</h2>
+            </div>
+            <div class="w-panel__content">
+                {% if tracks %}
+                    <table class="listing">
+                        <thead>
+                            <tr>
+                                <th>名称</th>
+                                <th>语言</th>
+                                <th>类型</th>
+                                <th>源格式</th>
+                                <th>大小</th>
+                                <th>默认</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for track in tracks %}
+                                <tr>
+                                    <td><strong>{{ track.label }}</strong></td>
+                                    <td><code>{{ track.language }}</code></td>
+                                    <td>{{ track.get_kind_display }}</td>
+                                    <td><code>.{{ track.source_format }}</code></td>
+                                    <td>{{ track.byte_size|filesizeformat }}</td>
+                                    <td>{% if track.is_default %}默认轨{% else %}—{% endif %}</td>
+                                    <td>
+                                        <a href="{{ track.gateway_url }}" target="_blank" rel="noopener" class="button button-small button-secondary">查看 VTT</a>
+                                        {% if not track.is_default %}
+                                            <form method="post" action="{% url 'media_library_subtitle_set_default' media_kind=media_kind pk=parent.pk track_id=track.pk %}" class="w-inline-block">
+                                                {% csrf_token %}
+                                                <button type="submit" class="button button-small button-secondary">设为默认</button>
+                                            </form>
+                                        {% endif %}
+                                        <form method="post" action="{% url 'media_library_subtitle_delete' media_kind=media_kind pk=parent.pk track_id=track.pk %}" class="w-inline-block">
+                                            {% csrf_token %}
+                                            <button type="submit" class="button button-small no">移除</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                {% else %}
+                    <p>尚未挂载任何字幕、歌词或会议文字记录轨。</p>
+                {% endif %}
+            </div>
+        </section>
+
+        <section class="w-panel">
+            <div class="w-panel__header">
+                <h2 class="w-panel__heading">上传新字幕 / 歌词 / 会议记录</h2>
+            </div>
+            <div class="w-panel__content">
+                {% if form_error %}
+                    <div class="help-block help-critical">
+                        <p>{{ form_error }}</p>
+                    </div>
+                {% endif %}
+                <form method="post" enctype="multipart/form-data">
+                    {% csrf_token %}
+                    <ul class="fields">
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_subtitle_file">字幕 / 歌词 / 会议记录文件<span class="w-required-mark">*</span></label>
+                                <div class="w-field__input">
+                                    <input type="file" id="id_subtitle_file" name="subtitle_file" accept=".vtt,.srt,.txt,.lrc" required>
+                                </div>
+                                <p class="help">支持 .vtt（WebVTT）、.srt（常规字幕）、.txt（飞书妙记/会议转写）、.lrc（MP3 歌词），支持 UTF-8 与 GB18030/GBK，单文件最大 10 MiB。</p>
+                            </div>
+                        </li>
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_label">轨名称（留空默认取文件名）</label>
+                                <div class="w-field__input">
+                                    <input type="text" id="id_label" name="label" maxlength="120" placeholder="例如：会议原文 / 中文歌词 / 简体中文">
+                                </div>
+                            </div>
+                        </li>
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_language">语言代码（BCP 47）</label>
+                                <div class="w-field__input">
+                                    <input type="text" id="id_language" name="language" value="zh-CN" maxlength="32" required>
+                                </div>
+                            </div>
+                        </li>
+                        {% if media_kind == "video" %}
+                            <li>
+                                <div class="w-field">
+                                    <label class="w-field__label" for="id_kind">轨道类型</label>
+                                    <div class="w-field__input">
+                                        <select id="id_kind" name="kind">
+                                            {% for val, text in kind_choices %}
+                                                <option value="{{ val }}">{{ text }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                </div>
+                            </li>
+                        {% endif %}
+                        <li>
+                            <div class="w-field">
+                                <label class="w-field__label" for="id_is_default">
+                                    <input type="checkbox" id="id_is_default" name="is_default" value="1">
+                                    设为默认字幕轨（若当前尚无轨道将自动设为默认）
+                                </label>
+                            </div>
+                        </li>
+                    </ul>
+                    <button type="submit" class="button">上传并转为 WebVTT</button>
+                </form>
+            </div>
+        </section>
+    </div>
+{% endblock %}

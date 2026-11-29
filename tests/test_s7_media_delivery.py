@@ -219,7 +219,8 @@ class S7MediaDeliveryTests(TestCase):
         self.assertEqual(res["Content-Range"], "bytes 10-29/100")
         self.assertEqual(res["Content-Length"], "20")
         self.assertEqual(res["Accept-Ranges"], "bytes")
-        self.assertEqual(res.content, raw_audio_data[10:30])
+        body_bytes = b"".join(res.streaming_content) if getattr(res, "streaming", False) else res.content
+        self.assertEqual(body_bytes, raw_audio_data[10:30])
 
         audio.delete()
 

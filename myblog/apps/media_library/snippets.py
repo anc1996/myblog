@@ -28,6 +28,24 @@ from media_library.forms import (
 from media_library.models import Audio, Video, VisibilityChoices
 
 
+def _sync_file_metadata(instance):
+    """在文件落盘后同步 storage_key 与 file_size（正整数字节），避免后续频繁 HeadObject 与配额漂移。"""
+    update_fields = []
+    if instance.file:
+        if not instance.storage_key or instance.storage_key != instance.file.name:
+            instance.storage_key = instance.file.name
+            update_fields.append("storage_key")
+        try:
+            size = int(instance.file.size or 0)
+        except Exception:
+            size = 0
+        if size > 0 and instance.file_size != size:
+            instance.file_size = size
+            update_fields.append("file_size")
+    if update_fields:
+        instance.save(update_fields=update_fields)
+
+
 class AuthorIsolatedChooseView(ChooseView):
     def get_object_list(self):
         policy = policy_registry.get_by_type(self.model_class)
@@ -49,9 +67,7 @@ class MediaSnippetCreateView(SnippetCreateView):
             instance.uploaded_by_user = self.request.user
             instance.visibility = VisibilityChoices.RESTRICTED
             instance.save()
-            if instance.file and not instance.storage_key:
-                instance.storage_key = instance.file.name
-                instance.save(update_fields=["storage_key"])
+            _sync_file_metadata(instance)
         return instance
 
 
@@ -95,9 +111,7 @@ class MediaSnippetSideCreateView(SnippetIndexCreateView):
             ):
                 instance.visibility = VisibilityChoices.RESTRICTED
             instance.save()
-            if instance.file and not instance.storage_key:
-                instance.storage_key = instance.file.name
-                instance.save(update_fields=["storage_key"])
+            _sync_file_metadata(instance)
         return instance
 
 
@@ -110,6 +124,12 @@ class MediaSnippetSideEditView(SnippetIndexEditView):
         if self.model is Audio:
             return AudioAdminEditorForm if can_manage else AudioUploadForm
         return VideoAdminEditorForm if can_manage else VideoUploadForm
+
+    def save_form(self, form):
+        with transaction.atomic():
+            instance = super().save_form(form)
+            _sync_file_metadata(instance)
+        return instance
 
 
 class AudioSnippetViewSet(SnippetViewSet):

@@ -142,6 +142,40 @@ def _build_gateway_url(asset_type: str, asset_id: str) -> str:
         return ""
 
 
+def _render_media_tracks_html(parent_asset: Any, context: Any, *, is_audio: bool) -> str:
+    """
+    在服务端完成父资产鉴权后，枚举并拼装受控 <track> 标签。
+    有 request 时调用 check_media_access；无 request 时仅对 PUBLIC 资产输出，避免受限字幕名称与 UUID 泄露。
+    """
+    if not parent_asset or not hasattr(parent_asset, "subtitle_tracks"):
+        return ""
+    from media_library.access import check_media_access
+    from media_library.models import VisibilityChoices
+
+    request = context.get("request") if isinstance(context, dict) else None
+    if request is not None:
+        if not check_media_access(parent_asset, request):
+            return ""
+    elif getattr(parent_asset, "visibility", None) != VisibilityChoices.PUBLIC:
+        return ""
+
+    tracks = list(parent_asset.subtitle_tracks.all().order_by("-is_default", "created_at"))
+    if not tracks:
+        return ""
+
+    parts: list[str] = []
+    for t in tracks:
+        src = html.escape(f"/media-gateway/subtitle/{t.public_id}/", quote=True)
+        kind = "metadata" if is_audio else (t.kind if t.kind in {"subtitles", "captions"} else "subtitles")
+        srclang = html.escape(t.language or "zh-CN", quote=True)
+        label = html.escape(t.label or "字幕", quote=True)
+        default_attr = " default" if t.is_default else ""
+        parts.append(
+            f'<track src="{src}" kind="{kind}" srclang="{srclang}" label="{label}"{default_attr}>'
+        )
+    return "\n                    ".join(parts)
+
+
 class CustomImageBlock(blocks.StructBlock):
     type_name = "image"
     schema_version = 1
@@ -589,17 +623,19 @@ class CustomAudioBlock(blocks.StructBlock):
         safe_title = html.escape(title)
         safe_asset_id = html.escape(asset_id, quote=True)
         safe_src = html.escape(gateway_url, quote=True)
+        tracks_html = _render_media_tracks_html(audio_inst, context, is_audio=True)
         html_output = f"""
         <div class="media-audio-player" data-cb-media-kind="audio" data-asset-id="{safe_asset_id}">
             <div class="audio-title">{safe_title}</div>
             <div class="cb-media-stage">
                 <audio controls preload="metadata" src="{safe_src}">
+                    {tracks_html}
                     您的浏览器不支持音频播放。
                 </audio>
             </div>
         </div>
         """
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+        return BlockRenderResult(html=sanitize_html(html_output, allow_media_tracks=True), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         """Wagtail 模板原生渲染集成入口"""
@@ -658,6 +694,7 @@ class CustomVideoBlock(blocks.StructBlock):
         safe_title = html.escape(title)
         safe_asset_id = html.escape(asset_id, quote=True)
         safe_src = html.escape(gateway_url, quote=True)
+        tracks_html = _render_media_tracks_html(video_inst, context, is_audio=False)
         poster_url = ""
         if hasattr(video_inst, "poster") and video_inst.poster:
             poster_id = _resolve_asset_id(video_inst.poster)
@@ -670,12 +707,13 @@ class CustomVideoBlock(blocks.StructBlock):
             {f'<div class="video-title">{safe_title}</div>' if title else ''}
             <div class="cb-media-stage">
                 <video controls playsinline preload="metadata" {poster_url} src="{safe_src}">
+                    {tracks_html}
                     您的浏览器不支持视频播放。
                 </video>
             </div>
         </div>
         """
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+        return BlockRenderResult(html=sanitize_html(html_output, allow_media_tracks=True), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         """Wagtail 模板原生渲染集成入口"""
