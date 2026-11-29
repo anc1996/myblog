@@ -249,3 +249,40 @@ class SocialFooterIconsAndSecurityTests(TestCase):
         # mailto 与站内 /feeds/ 不得带 target="_blank"
         self.assertIn('<a href="/feeds/"', html)
         self.assertIn('<a href="mailto:dev@example.com"', html)
+
+    def test_custom_platform_auto_infers_known_social_icons_and_blocks_host_spoofing(self):
+        """当旧站迁移或手动选择 custom 时，按严格域名后缀自动匹配知乎/Instagram等品牌图标，且防子串伪造"""
+        setting, _ = SocialMediaSettings.objects.get_or_create(singleton_key=1)
+        setting.social_links = [
+            ("social_link", {"platform": "custom", "label": "知乎", "url": "https://www.zhihu.com/people/wenming-5"}),
+            ("social_link", {"platform": "custom", "label": "instagram", "url": "https://www.instagram.com/machico_3s25/"}),
+            ("social_link", {"platform": "custom", "label": "微博", "url": "https://weibo.com/u/123456"}),
+            ("social_link", {"platform": "custom", "label": "YouTube", "url": "https://youtu.be/demo"}),
+            ("social_link", {"platform": "custom", "label": "Gitee", "url": "https://gitee.com/anc1996"}),
+            ("social_link", {"platform": "custom", "label": "Telegram", "url": "https://t.me/myblog_channel"}),
+            ("social_link", {"platform": "custom", "label": "LinkedIn", "url": "https://www.linkedin.com/in/demo"}),
+            ("social_link", {"platform": "custom", "label": "仿冒域名", "url": "https://evil-github.com/u"}),
+        ]
+        setting.save()
+
+        links = SocialMediaSettings.get_public_links_readonly(fallback_to_defaults=False)
+        self.assertEqual(
+            [item["platform"] for item in links],
+            ["zhihu", "instagram", "weibo", "youtube", "gitee", "telegram", "linkedin", "custom"],
+        )
+
+        resp = self.client.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        for plat in ("zhihu", "instagram", "weibo", "youtube", "gitee", "telegram", "linkedin", "custom"):
+            self.assertIn(f"social-link-item--{plat}", html)
+        # Instagram 应渲染相机方框 SVG，而非退化为地球
+        self.assertIn('<rect x="2" y="2" width="20" height="20" rx="5" ry="5"/>', html)
+
+        api_resp = self.client.get("/api/v1/site/settings/", HTTP_HOST="localhost")
+        self.assertEqual(api_resp.status_code, 200)
+        api_platforms = [item["platform"] for item in api_resp.json()["data"]["social_links"]]
+        self.assertEqual(
+            api_platforms,
+            ["zhihu", "instagram", "weibo", "youtube", "gitee", "telegram", "linkedin", "custom"],
+        )

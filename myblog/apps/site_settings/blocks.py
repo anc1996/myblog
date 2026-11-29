@@ -37,6 +37,70 @@ SOCIAL_PLATFORMS = [
 ALLOWED_SOCIAL_PLATFORM_KEYS = {key for key, _ in SOCIAL_PLATFORMS}
 SOCIAL_PLATFORM_LABELS = dict(SOCIAL_PLATFORMS)
 
+# 除 StreamField 下拉选项外，前端额外内置单色 SVG 的常见平台（不改 ChoiceBlock 定义，避免产生无意义迁移）
+EXTRA_SOCIAL_PLATFORM_ICONS = {
+    "instagram": "Instagram",
+    "weibo": "微博 (Weibo)",
+    "youtube": "YouTube",
+    "gitee": "Gitee",
+    "telegram": "Telegram",
+    "linkedin": "LinkedIn",
+}
+ALL_SOCIAL_ICON_KEYS = ALLOWED_SOCIAL_PLATFORM_KEYS | set(EXTRA_SOCIAL_PLATFORM_ICONS.keys())
+ALL_SOCIAL_PLATFORM_LABELS = {**SOCIAL_PLATFORM_LABELS, **EXTRA_SOCIAL_PLATFORM_ICONS}
+
+# 主流平台域名 -> 图标标识（使用严格域名后缀匹配，避免 evil-github.com 等子串伪造误匹配）
+_SOCIAL_HOST_PLATFORM_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("github", ("github.com",)),
+    ("gitee", ("gitee.com",)),
+    ("twitter", ("x.com", "twitter.com")),
+    ("bilibili", ("bilibili.com", "b23.tv")),
+    ("zhihu", ("zhihu.com",)),
+    ("wechat", ("mp.weixin.qq.com", "weixin.qq.com", "wechat.com")),
+    ("instagram", ("instagram.com", "instagr.am")),
+    ("weibo", ("weibo.com", "weibo.cn")),
+    ("youtube", ("youtube.com", "youtu.be")),
+    ("telegram", ("t.me", "telegram.me", "telegram.org")),
+    ("linkedin", ("linkedin.com",)),
+)
+
+
+def _host_matches_domain(host: str, domain: str) -> bool:
+    return host == domain or host.endswith(f".{domain}")
+
+
+def resolve_social_platform(raw_platform: str, safe_url: str) -> str:
+    """
+    解析社交链接最终展示图标标识：
+    1. 已明确选择非 custom 的受支持平台时，直接尊重后台选择；
+    2. 当存量数据或手工录入选择 custom（如旧站迁移的知乎、Instagram）时，
+       按安全 URL 的协议/域名严格后缀自动识别真实平台，避免全部退化成通用地球图标。
+    """
+    raw = str(raw_platform or "custom").strip().lower()
+    if raw in ALL_SOCIAL_ICON_KEYS and raw != "custom":
+        return raw
+
+    url = str(safe_url or "").strip()
+    if not url:
+        return "custom"
+
+    parsed = urlparse(url)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "mailto":
+        return "email"
+
+    path_lower = (parsed.path or "").lower()
+    if url.startswith("/feeds") or path_lower.endswith((".xml", ".rss", ".atom")):
+        return "rss"
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if host:
+        for platform_key, domains in _SOCIAL_HOST_PLATFORM_RULES:
+            if any(_host_matches_domain(host, domain) for domain in domains):
+                return platform_key
+
+    return "custom"
+
 
 def sanitize_social_url(raw_url: str) -> tuple[str, bool]:
     """

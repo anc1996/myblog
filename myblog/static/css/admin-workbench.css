@@ -1,7 +1,8 @@
 /* myblog 统一 Wagtail 8.1 后台工作台公共组件样式（浅色/深色自适应，禁止误用侧栏菜单深紫色背景） */
 
 .admin-wb-shell,
-.admin-wb-scope {
+.admin-wb-scope,
+.admin-wb-drawer-backdrop {
     --wb-surface: var(--w-color-surface-page, #ffffff);
     --wb-surface-subtle: var(--w-color-surface-header, #f6f8fa);
     --wb-surface-elevated: #ffffff;
@@ -40,7 +41,9 @@
 html.w-theme-dark .admin-wb-shell,
 [data-w-theme="dark"] .admin-wb-shell,
 html.w-theme-dark .admin-wb-scope,
-[data-w-theme="dark"] .admin-wb-scope {
+[data-w-theme="dark"] .admin-wb-scope,
+html.w-theme-dark .admin-wb-drawer-backdrop,
+[data-w-theme="dark"] .admin-wb-drawer-backdrop {
     --wb-surface: var(--w-color-surface-page, #161b22);
     --wb-surface-subtle: var(--w-color-surface-header, #1f2937);
     --wb-surface-elevated: #1c2430;
@@ -73,7 +76,8 @@ html.w-theme-dark .admin-wb-scope,
 
 @media (prefers-color-scheme: dark) {
     html.w-theme-system .admin-wb-shell,
-    html.w-theme-system .admin-wb-scope {
+    html.w-theme-system .admin-wb-scope,
+    html.w-theme-system .admin-wb-drawer-backdrop {
         --wb-surface: var(--w-color-surface-page, #161b22);
         --wb-surface-subtle: var(--w-color-surface-header, #1f2937);
         --wb-surface-elevated: #1c2430;
@@ -370,7 +374,7 @@ html.w-theme-dark .admin-wb-scope,
 .admin-wb-drawer-panel {
     width: min(780px, 96vw);
     height: 100vh;
-    background: var(--wb-surface-elevated);
+    background: var(--wb-surface-elevated, var(--w-color-surface-page));
     color: var(--wb-text);
     border-left: 1px solid var(--wb-border);
     box-shadow: -8px 0 32px rgba(0, 0, 0, 0.18);

@@ -29,9 +29,11 @@ from wagtail.models import Page
 
 from site_settings.blocks import (
     ALLOWED_SOCIAL_PLATFORM_KEYS,
+    ALL_SOCIAL_PLATFORM_LABELS,
     SOCIAL_PLATFORM_LABELS,
     MenuItemBlock,
     SocialLinkBlock,
+    resolve_social_platform,
     sanitize_social_url,
 )
 
@@ -84,7 +86,7 @@ class BaseSiteSetting(BaseGenericSetting):
             return res
 
 
-@register_setting
+@register_setting(icon="list-ul")
 class NavigationSettings(BaseSiteSetting):
     """顶部主导航菜单配置"""
     nav_items = StreamField(
@@ -103,7 +105,7 @@ class NavigationSettings(BaseSiteSetting):
         verbose_name_plural = "主导航设置"
 
 
-@register_setting
+@register_setting(icon="site")
 class SocialMediaSettings(BaseSiteSetting):
     """全站社交媒体链接配置"""
     social_links = StreamField(
@@ -114,6 +116,14 @@ class SocialMediaSettings(BaseSiteSetting):
     )
 
     panels = [
+        HelpPanel(
+            content=(
+                "支持内置常见平台（GitHub、Twitter/X、哔哩哔哩、知乎、微信、邮箱、RSS）。"
+                "若选择「自定义链接」并填写 Instagram、知乎、微博、YouTube、Gitee、Telegram、LinkedIn 等主流站点网址，"
+                "前台会自动识别域名并显示对应的单色品牌图标。"
+            ),
+            heading="图标匹配说明",
+        ),
         FieldPanel("social_links"),
     ]
 
@@ -170,11 +180,11 @@ class SocialMediaSettings(BaseSiteSetting):
             for block in obj.social_links:
                 val = getattr(block, "value", None) or {}
                 raw_platform = str(val.get("platform") or "custom").strip().lower()
-                platform = raw_platform if raw_platform in ALLOWED_SOCIAL_PLATFORM_KEYS else "custom"
                 safe_url, is_external = sanitize_social_url(val.get("url", ""))
                 if not safe_url:
                     continue
-                label = str(val.get("label") or "").strip() or SOCIAL_PLATFORM_LABELS.get(platform, "链接")
+                platform = resolve_social_platform(raw_platform, safe_url)
+                label = str(val.get("label") or "").strip() or ALL_SOCIAL_PLATFORM_LABELS.get(platform, "链接")
                 items.append(
                     {
                         "platform": platform,
@@ -189,7 +199,7 @@ class SocialMediaSettings(BaseSiteSetting):
         return items
 
 
-@register_setting
+@register_setting(icon="doc-full")
 class FooterSettings(BaseSiteSetting):
     """全站页脚版权与备案号配置"""
     copyright_text = models.CharField(
@@ -213,7 +223,7 @@ class FooterSettings(BaseSiteSetting):
         verbose_name_plural = "页脚版权设置"
 
 
-@register_setting
+@register_setting(icon="view")
 class SiteThemeSettings(BaseGenericSetting):
     """
     全站前台外观与主题默认配置（独立单例，不继承 BaseSiteSetting）：
@@ -329,7 +339,7 @@ class SiteThemeSettings(BaseGenericSetting):
         return res
 
 
-@register_setting
+@register_setting(icon="warning")
 class SiteAnnouncementSettings(WagtailBaseSiteSetting):
     """
     逐站点详情页公告配置（直接继承 Wagtail 原生 BaseSiteSetting，按 Site 隔离）：
