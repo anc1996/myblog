@@ -36,6 +36,10 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--type", required=True, dest="type_key")
     p_imp.add_argument("--parent", required=True, type=int)
     p_imp.add_argument("--ai", action="store_true", help="无标题/简介/标签时尝试调用服务端 AI 补全")
+    p_imp.add_argument("--ai-template", default="", help="指定 AI 提示词模板 key（留空则按栏目/页面类型自动继承）")
+    p_imp.add_argument("--ai-instruction", default="", help="传递给 AI 的补充生成要求（最多 300 字）")
+    p_imp.add_argument("--cover", default="", help="指定本地封面图片路径（可覆盖 Front Matter cover）")
+    p_imp.add_argument("--allow-new-tags", action="store_true", help="允许创建站内词库尚无的新标签")
     p_imp.add_argument("--allow-insecure-http", action="store_true", help="仅内网开发测试允许非本机 HTTP")
 
     args = parser.parse_args(argv)
@@ -52,8 +56,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "import":
         client = MarkdownImportClient(args.url, args.token, allow_insecure_http=args.allow_insecure_http)
-        scanned = scan_markdown_source(args.source, root_dir=args.root or None)
-        edits = {}
+        scanned = scan_markdown_source(
+            args.source,
+            root_dir=args.root or None,
+            cover_override_path=args.cover or None,
+        )
+        for w in scanned.warnings:
+            print(f"[警告] {w}", file=sys.stderr)
+        edits: dict[str, object] = {}
+        if args.allow_new_tags:
+            edits["allow_new_tags"] = True
+        if scanned.cover_asset_key:
+            edits["cover"] = scanned.cover_asset_key
         if args.ai:
             sug = client.ai_suggest(
                 type_key=args.type_key,
@@ -61,7 +75,12 @@ def main(argv: list[str] | None = None) -> int:
                 source_name=scanned.source_name,
                 markdown_text=scanned.raw_text,
                 allow_external_processing=True,
+                allow_new_tags=bool(args.allow_new_tags),
+                template_key=args.ai_template,
+                user_instruction=args.ai_instruction,
             )
+            for w in sug.get("warnings") or []:
+                print(f"[AI 提醒] {w}", file=sys.stderr)
             s = sug.get("suggestions") or {}
             if s.get("title"):
                 edits["title"] = s["title"]

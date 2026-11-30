@@ -145,22 +145,40 @@ class MarkdownImportClient:
         existing_tags: list[str] | None = None,
         allow_external_processing: bool = True,
         allow_new_tags: bool = False,
+        template_key: str = "",
+        user_instruction: str = "",
     ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "type_key": type_key,
+            "parent_id": parent_id,
+            "source_name": source_name,
+            "markdown": markdown_text,
+            "existing_title": existing_title,
+            "existing_tags": existing_tags or [],
+            "allow_external_processing": allow_external_processing,
+            "allow_new_tags": allow_new_tags,
+        }
+        if template_key.strip():
+            payload["template_key"] = template_key.strip()
+        if user_instruction.strip():
+            payload["user_instruction"] = user_instruction.strip()[:300]
         resp = requests.post(
             self._api("ai/suggest/"),
             headers=self._headers(),
-            json={
-                "type_key": type_key,
-                "parent_id": parent_id,
-                "source_name": source_name,
-                "markdown": markdown_text,
-                "existing_title": existing_title,
-                "existing_tags": existing_tags or [],
-                "allow_external_processing": allow_external_processing,
-                "allow_new_tags": allow_new_tags,
-            },
-            timeout=max(self.timeout, 30.0),
+            json=payload,
+            timeout=max(self.timeout, 45.0),
         )
+        return self._raise_for_api_error(resp)
+
+    def fetch_ai_templates(self) -> dict[str, Any]:
+        """拉取后台启用的 AI 元数据提示词模板列表；若旧服务端未提供则返回空列表优雅降级。"""
+        resp = requests.get(
+            self._api("ai/templates/"),
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        if resp.status_code == 404:
+            return {"provider_enabled": False, "templates": [], "limits": {}}
         return self._raise_for_api_error(resp)
 
     @staticmethod

@@ -58,7 +58,12 @@
 
 - 路由前缀 `/api/markdown-import/`，支持一次性短期配对码兑换 Bearer Token（与 `User.session_epoch` 联动吊销）、三步幂等流程（`preflight` → `jobs` + SHA-256 附件校验上传 → `commit` 建脱水草稿）；
 - `markdown_import/ai/*` 已收敛为指向 `content_ai/engine/*` 的薄兼容转发层，`/api/markdown-import/ai/suggest/` 统一复用 `content_ai` 后台加密渠道配置、站点总开关、限流与 `content_ai.use_ai_assistant` + 目标 `parent_id` 双重权限校验；
-- 配套桌面/CLI 客户端位于 `tools/markdown_import/`，导入结果统一创建未发布草稿，绝不绕过发布校验。
+- **解析器与排版对齐**：`parser.py` 在非代码区支持提取并重写 Typora 常见的本地 HTML `<img src="...">`（自动将 `style="zoom:50%"` / `width="320"` 转为 `|50%` / `|320` 修饰符），重写 Markdown 链接时保留可选 `"图注"` 与管道排版修饰；支持界面/命令行 `edits["cover"]` 封面覆盖；遇到本地音视频/字幕后缀（`.mp4/.mp3/.srt/.vtt/.lrc` 等）不误当普通文档上传，而是输出 `local_av_media_not_imported` 友好提醒引导前往后台「音视频中心」分片断点续传；
+- **桌面 GUI 与 CLI 客户端（`tools/markdown_import/`）**：
+  - 根据服务端 `/api/markdown-import/catalog/` 动态下发的 `fields` 自动渲染各详情页专属表单（日期、跨目录本地封面选图、指南主题下拉、项目仓库等，新增页面类型客户端零改动）；
+  - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
+  - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
+  - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
 
 ---
 

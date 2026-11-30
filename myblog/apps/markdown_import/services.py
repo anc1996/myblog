@@ -203,7 +203,12 @@ def _parse_and_normalize_spec(
     allow_new_tags = bool(edits.get("allow_new_tags", False))
     final_tags = (aligned_tags + unmatched_tags)[:10] if allow_new_tags else aligned_tags[:10]
 
-    media_refs, ref_issues = extract_local_media_refs(stripped_body, front_matter)
+    cover_override = str(edits.get("cover")).strip() if ("cover" in edits and edits.get("cover") is not None) else None
+    media_refs, ref_issues = extract_local_media_refs(
+        stripped_body,
+        front_matter,
+        cover_override=cover_override,
+    )
 
     parsed_doc = {
         "front_matter": front_matter,

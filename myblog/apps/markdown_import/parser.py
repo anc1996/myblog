@@ -10,6 +10,7 @@
 """
 
 from datetime import date, datetime
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
 import re
 import unicodedata
@@ -26,10 +27,19 @@ _TAG_SPLIT_RE = re.compile(r"[,，、;；]+")
 _FILENAME_PREFIX_RE = re.compile(r"^(?:(?:\d{4}[-_.]\d{1,2}[-_.]\d{1,2}[-_. ]+)|(?:\d{1,4}[-_. ]+))+")
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif"}
+_AV_MEDIA_EXTS = {
+    ".mp4", ".webm", ".mov", ".m4v",
+    ".mp3", ".flac", ".wav", ".m4a", ".ogg", ".aac",
+    ".srt", ".vtt", ".lrc",
+}
 _STEP_OPEN_RE = re.compile(r"^:::\s*step(?:\s+(.*))?$", re.IGNORECASE)
 _STEP_CLOSE_RE = re.compile(r"^:::\s*$")
 _FENCE_OPEN_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _LINK_OR_IMAGE_RE = re.compile(r"(!?)\[([^\]]*)\]\(([^)\n]+)\)")
+_HTML_IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+_ZOOM_PCT_RE = re.compile(r"zoom\s*:\s*(\d{1,3})\s*%", re.IGNORECASE)
+_STYLE_WIDTH_RE = re.compile(r"(?<![a-z-])width\s*:\s*(\d{1,4})\s*(px|%)", re.IGNORECASE)
+_ATTR_WIDTH_RE = re.compile(r"^(\d{1,4})\s*(px|%)?$", re.IGNORECASE)
 
 
 class _DuplicateKeyYamlError(yaml.YAMLError):
@@ -501,14 +511,90 @@ def _iter_non_code_line_spans(text: str) -> list[tuple[int, int, str]]:
     return spans
 
 
+class _SingleImgAttrParser(HTMLParser):
+    """仅提取单个 <img> 标签属性，不执行脚本，容忍未闭合斜杠与单双引号。"""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.attrs: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.lower() == "img" and not self.attrs:
+            self.attrs = {k.lower(): (v or "").strip() for k, v in attrs if k}
+
+
+def _parse_html_img_tag(tag_html: str) -> dict[str, str]:
+    parser = _SingleImgAttrParser()
+    try:
+        parser.feed(tag_html)
+        parser.close()
+    except Exception:
+        return {}
+    return parser.attrs
+
+
+def _extract_html_img_size_spec(attrs: dict[str, str]) -> str:
+    """将 Typora 常见的 style="zoom:50%" 或 width="320" 映射为 content_blocks 支持的 |50% / |320 修饰符。"""
+    style = attrs.get("style", "")
+    if style:
+        m_zoom = _ZOOM_PCT_RE.search(style)
+        if m_zoom:
+            pct = int(m_zoom.group(1))
+            if 5 <= pct <= 100:
+                return f"{pct}%"
+        m_sw = _STYLE_WIDTH_RE.search(style)
+        if m_sw:
+            val, unit = int(m_sw.group(1)), m_sw.group(2).lower()
+            if unit == "%" and 5 <= val <= 100:
+                return f"{val}%"
+            if unit == "px" and 16 <= val <= 4000:
+                return str(val)
+
+    raw_w = attrs.get("width", "")
+    if raw_w:
+        m_aw = _ATTR_WIDTH_RE.match(raw_w)
+        if m_aw:
+            val = int(m_aw.group(1))
+            unit = (m_aw.group(2) or "px").lower()
+            if unit == "%" and 5 <= val <= 100:
+                return f"{val}%"
+            if unit == "px" and 16 <= val <= 4000:
+                return str(val)
+    return ""
+
+
+def _split_markdown_target_and_title(raw_target: str) -> tuple[str, str]:
+    """
+    拆分 Markdown 链接目标与可选标题部分：
+    例如 `images/a.png "架构图"` -> (`images/a.png`, ` "架构图"`)。
+    """
+    candidate = str(raw_target or "").strip()
+    if candidate.startswith("<") and ">" in candidate:
+        end = candidate.index(">")
+        path_part = candidate[1:end].strip()
+        rest = candidate[end + 1:].strip()
+        return path_part, (f" {rest}" if rest else "")
+    parts = re.split(r"\s+(?=[\"'])", candidate, maxsplit=1)
+    if len(parts) == 2:
+        return parts[0].strip(), f" {parts[1].strip()}"
+    return candidate, ""
+
+
 def extract_local_media_refs(
     body_markdown: str,
     front_matter: dict[str, Any] | None = None,
+    *,
+    cover_override: str | None = None,
 ) -> tuple[list[ImportMediaAssetRef], list[ImportIssue]]:
-    """从 Front Matter cover 与正文非代码区提取所有本地图片与附件引用。"""
+    """
+    从封面（edits 覆盖优先，其次 Front Matter cover）与正文非代码区提取所有本地图片与附件引用：
+    - 支持标准 Markdown 链接/图片与 Typora 常见的本地 HTML <img src="...">；
+    - 本地音视频/字幕文件（.mp4/.mp3/.srt 等）不误当普通文档上传，输出不阻断的 warning 引导去后台音视频中心。
+    """
     refs: list[ImportMediaAssetRef] = []
     issues: list[ImportIssue] = []
     seen_keys: dict[str, str] = {}
+    seen_av_warnings: set[str] = set()
 
     def _register(raw_path: str, media_type: str, alt: str, title: str, ctx: str) -> None:
         try:
@@ -539,8 +625,9 @@ def extract_local_media_refs(
                 )
             )
 
-    if front_matter and front_matter.get("cover"):
-        cover_raw = str(front_matter["cover"]).strip()
+    effective_cover = cover_override if cover_override is not None else (front_matter.get("cover") if front_matter else "")
+    cover_raw = str(effective_cover or "").strip()
+    if cover_raw:
         if not _is_external_or_special_link(cover_raw):
             _register(cover_raw, "image", "", "封面图", "cover")
         else:
@@ -554,7 +641,9 @@ def extract_local_media_refs(
             )
 
     for _, _, segment in _iter_non_code_line_spans(body_markdown or ""):
+        md_spans: list[tuple[int, int]] = []
         for m in _LINK_OR_IMAGE_RE.finditer(segment):
+            md_spans.append((m.start(), m.end()))
             bang, label, raw_target = m.group(1), m.group(2), m.group(3).strip()
             if _is_external_or_special_link(raw_target):
                 continue
@@ -564,11 +653,41 @@ def extract_local_media_refs(
                 issues.append(ImportIssue(code="invalid_asset_path", message=str(exc), field="assets", severity="error"))
                 continue
             ext = PurePosixPath(norm).suffix.lower()
+            if ext in _AV_MEDIA_EXTS:
+                if norm not in seen_av_warnings:
+                    seen_av_warnings.add(norm)
+                    issues.append(
+                        ImportIssue(
+                            code="local_av_media_not_imported",
+                            message=(
+                                f"检测到本地音视频/字幕引用 '{norm}'：桌面端不直接上传大体积音视频，"
+                                "请导入草稿后前往后台「音视频中心」断点续传并在正文插入对应音视频积木。"
+                            ),
+                            field="assets",
+                            severity="warning",
+                        )
+                    )
+                continue
             if bang == "!" or ext in _IMAGE_EXTS:
                 media_type = "image"
             else:
                 media_type = "document"
             _register(raw_target, media_type, label.strip(), label.strip(), "markdown")
+
+        for m_img in _HTML_IMG_TAG_RE.finditer(segment):
+            if any(not (m_img.end() <= s or m_img.start() >= e) for s, e in md_spans):
+                continue
+            attrs = _parse_html_img_tag(m_img.group(0))
+            raw_src = attrs.get("src", "")
+            if not raw_src or _is_external_or_special_link(raw_src):
+                continue
+            _register(
+                raw_src,
+                "image",
+                attrs.get("alt", ""),
+                attrs.get("title", "") or attrs.get("alt", ""),
+                "markdown",
+            )
 
     return refs, issues
 
@@ -580,14 +699,17 @@ def rewrite_asset_links(
     """
     将正文非代码区内的本地路径替换为受控引用：
     replacements: {normalized_rel_path: (media_type, public_uuid)}
-    输出 `asset://image/<uuid>` 或 `asset://document/<uuid>`，代码块内原样保留。
+    输出 `asset://image/<uuid>` 或 `asset://document/<uuid>`，保留可选图注与管道排版修饰，
+    并将本地 HTML <img> 自动转换为受控 Markdown 图片语法，代码块内原样保留。
     """
     if not body_markdown or not replacements:
         return body_markdown
 
     edits: list[tuple[int, int, str]] = []
     for seg_start, _, segment in _iter_non_code_line_spans(body_markdown):
+        md_spans: list[tuple[int, int]] = []
         for m in _LINK_OR_IMAGE_RE.finditer(segment):
+            md_spans.append((m.start(), m.end()))
             bang, label, raw_target = m.group(1), m.group(2), m.group(3).strip()
             if _is_external_or_special_link(raw_target):
                 continue
@@ -599,8 +721,36 @@ def rewrite_asset_links(
                 continue
             media_type, asset_uuid = replacements[norm]
             scheme_type = "image" if media_type == "image" else "document"
-            new_link = f"{bang}[{label}](asset://{scheme_type}/{asset_uuid})"
+            _, title_suffix = _split_markdown_target_and_title(raw_target)
+            new_link = f"{bang}[{label}](asset://{scheme_type}/{asset_uuid}{title_suffix})"
             edits.append((seg_start + m.start(), seg_start + m.end(), new_link))
+
+        for m_img in _HTML_IMG_TAG_RE.finditer(segment):
+            if any(not (m_img.end() <= s or m_img.start() >= e) for s, e in md_spans):
+                continue
+            attrs = _parse_html_img_tag(m_img.group(0))
+            raw_src = attrs.get("src", "")
+            if not raw_src or _is_external_or_special_link(raw_src):
+                continue
+            try:
+                norm = validate_relative_asset_path(raw_src)
+            except ValueError:
+                continue
+            if norm not in replacements:
+                continue
+            media_type, asset_uuid = replacements[norm]
+            if media_type != "image":
+                continue
+            alt_clean = re.sub(r"[\r\n]+", " ", attrs.get("alt", "")).replace("]", r"\]").strip()
+            size_spec = _extract_html_img_size_spec(attrs)
+            if size_spec and "|" not in alt_clean:
+                label = f"{alt_clean}|{size_spec}"
+            else:
+                label = alt_clean
+            title_raw = re.sub(r"[\r\n]+", " ", attrs.get("title", "")).strip()
+            title_suffix = f' "{title_raw.replace(chr(34), chr(92) + chr(34))}"' if title_raw else ""
+            new_link = f"![{label}](asset://image/{asset_uuid}{title_suffix})"
+            edits.append((seg_start + m_img.start(), seg_start + m_img.end(), new_link))
 
     if not edits:
         return body_markdown

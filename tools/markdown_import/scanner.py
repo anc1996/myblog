@@ -11,6 +11,8 @@
 from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
+import re
+from typing import Any
 
 from markdown_import.parser import (
     extract_local_media_refs,
@@ -40,6 +42,20 @@ class ScannedMarkdownSource:
     assets: tuple[LocalAssetFile, ...] = ()
     missing_assets: tuple[str, ...] = ()
     blocked_paths: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    front_matter: dict[str, Any] = field(default_factory=dict)
+    cover_asset_key: str = ""
+
+
+_SAFE_BASENAME_RE = re.compile(r"[^0-9A-Za-z._\-\u4e00-\u9fff]+")
+
+
+def _build_safe_cover_virtual_key(cover_file: Path) -> str:
+    stem = _SAFE_BASENAME_RE.sub("_", cover_file.stem).strip("._") or "cover"
+    suffix = _SAFE_BASENAME_RE.sub("", cover_file.suffix.lower())
+    if not suffix.startswith(".") or len(suffix) < 2:
+        suffix = ".png"
+    return f"_cover/{stem[:60]}{suffix[:12]}"
 
 
 def _sha256_file(path: Path) -> tuple[int, str]:
@@ -95,8 +111,14 @@ def scan_markdown_source(
     markdown_path: str | Path,
     *,
     root_dir: str | Path | None = None,
+    cover_override_path: str | Path | None = None,
 ) -> ScannedMarkdownSource:
-    """读取单篇 Markdown 并安全定位其引用的所有本地图片与附件。"""
+    """
+    读取单篇 Markdown 并安全定位其引用的所有本地图片与附件。
+    当用户在界面或命令行显式指定 cover_override_path 时：
+    - 若封面图位于 root_dir 内，直接使用规范化相对路径；
+    - 若封面图由用户手动从其他目录选中，仅映射为虚拟相对键 _cover/<清洗文件名>（绝不暴露本机绝对路径）。
+    """
     md_file = Path(markdown_path).expanduser().resolve(strict=True)
     root = Path(root_dir).expanduser().resolve(strict=True) if root_dir else md_file.parent
     try:
@@ -106,15 +128,37 @@ def scan_markdown_source(
 
     raw_text = md_file.read_text(encoding="utf-8-sig")
     fm, body, _ = parse_front_matter(raw_text)
-    refs, ref_issues = extract_local_media_refs(body, fm)
+
+    cover_override_key: str | None = None
+    external_cover_file: Path | None = None
+    if cover_override_path is not None and str(cover_override_path).strip():
+        cover_file = Path(cover_override_path).expanduser().resolve(strict=True)
+        if not cover_file.is_file():
+            raise FileNotFoundError(f"所选封面图不是有效文件: {cover_override_path}")
+        try:
+            rel_cover = cover_file.relative_to(root).as_posix()
+            cover_override_key = validate_relative_asset_path(rel_cover)
+        except ValueError:
+            cover_override_key = _build_safe_cover_virtual_key(cover_file)
+            external_cover_file = cover_file
+
+    refs, ref_issues = extract_local_media_refs(
+        body,
+        fm,
+        cover_override=cover_override_key,
+    )
 
     assets: list[LocalAssetFile] = []
     missing: list[str] = []
-    blocked: list[str] = [iss.message for iss in ref_issues]
+    blocked: list[str] = [iss.message for iss in ref_issues if iss.severity != "warning"]
+    warnings: list[str] = [iss.message for iss in ref_issues if iss.severity == "warning"]
 
     for ref in refs:
         try:
-            resolved_file = resolve_local_asset_file(root, ref.source_path)
+            if external_cover_file is not None and ref.asset_key == cover_override_key:
+                resolved_file = external_cover_file
+            else:
+                resolved_file = resolve_local_asset_file(root, ref.source_path)
             size_bytes, digest = _sha256_file(resolved_file)
             assets.append(
                 LocalAssetFile(
@@ -139,4 +183,7 @@ def scan_markdown_source(
         assets=tuple(assets),
         missing_assets=tuple(missing),
         blocked_paths=tuple(blocked),
+        warnings=tuple(warnings),
+        front_matter=dict(fm) if isinstance(fm, dict) else {},
+        cover_asset_key=cover_override_key or "",
     )

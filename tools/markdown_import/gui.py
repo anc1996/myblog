@@ -2,54 +2,124 @@
 Windows / 桌面通用多页面 Markdown 导入向导 (Tkinter)。
 
 功能：
-1. 支持站点连接与 10 分钟一次性配对码兑换 Token；
+1. 支持站点连接与 10 分钟一次性配对码兑换 Token（本地仅记忆非敏感配置，绝不落盘 Token）；
 2. 动态拉取服务端注册的全部页面类型 (BlogPage / GuidePage / ProjectPage / 未来 XxPage) 与有权限的父栏目；
-3. 支持选单个 .md 或资料文件夹，一键复制当前页面类型的标准 YAML 模板；
-4. 支持一键 AI 阅读全文自动补全标题/导读讲解/标签（兼容 10 万字以上超长文与自动本地回退）；
-5. 展示预检结果与发布门禁提示，确认后分阶段上传并创建未发布草稿，输出后台编辑链接。
+3. 按服务端下发的 catalog.fields 动态渲染各详情页专属字段（日期/封面选图/主题/难度/仓库等，零页面硬编码）；
+4. 接入 content_ai 提示词模板下拉、自定义补充指令与后端告警/降级原因回显；
+5. 支持单篇预检导入与文件夹多篇批量勾选导入，所有网络操作均走后台线程避免界面假死。
 """
 
+from datetime import date
+import json
 from pathlib import Path
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from typing import Any
 import webbrowser
 
 from .client import MarkdownImportClient
-from .scanner import list_root_markdown_files, scan_markdown_source
+from .scanner import ScannedMarkdownSource, list_root_markdown_files, scan_markdown_source
 from .templates import render_front_matter_template
+
+CONFIG_PATH = Path.home() / ".myblog-markdown-importer.json"
+AUTO_TEMPLATE_LABEL = "自动继承（按栏目 / 页面类型默认）"
+
+
+def load_non_sensitive_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
+    """读取本地非敏感界面记忆配置（绝不读取或存储 Token/配对码）。"""
+    if not config_path.exists():
+        return {}
+    try:
+        data = json.loads(config_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {}
+        return {
+            "site_url": str(data.get("site_url") or ""),
+            "allow_insecure_http": bool(data.get("allow_insecure_http", False)),
+            "containers_only": bool(data.get("containers_only", True)),
+            "allow_new_tags": bool(data.get("allow_new_tags", True)),
+            "last_type_key": str(data.get("last_type_key") or ""),
+        }
+    except Exception:
+        return {}
+
+
+def save_non_sensitive_config(payload: dict[str, Any], config_path: Path = CONFIG_PATH) -> None:
+    """只落盘非敏感界面选项，显式白名单过滤，防止任何凭据意外写入磁盘。"""
+    safe = {
+        "site_url": str(payload.get("site_url") or "").strip(),
+        "allow_insecure_http": bool(payload.get("allow_insecure_http", False)),
+        "containers_only": bool(payload.get("containers_only", True)),
+        "allow_new_tags": bool(payload.get("allow_new_tags", True)),
+        "last_type_key": str(payload.get("last_type_key") or "").strip(),
+    }
+    try:
+        config_path.write_text(json.dumps(safe, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 class MarkdownImportWizardApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("myblog 通用多页面 Markdown 导入向导")
-        self.geometry("960x800")
+        self.geometry("1080x880")
+        self.minsize(920, 740)
+
+        self._saved_cfg = load_non_sensitive_config()
         self.client: MarkdownImportClient | None = None
         self.catalog_types: dict[str, dict] = {}
         self.parents_list: list[dict] = []
+        self._displayed_parents: list[dict] = []
         self.selected_parent_obj: dict | None = None
-        self.scanned = None
+        self.scanned: ScannedMarkdownSource | None = None
+        self.cover_override_path: Path | None = None
+
+        self.ai_templates: list[dict[str, Any]] = []
+        self._ai_template_label_to_key: dict[str, str] = {AUTO_TEMPLATE_LABEL: ""}
+
+        self.folder_root: Path | None = None
+        self.folder_mds: list[Path] = []
+        self.batch_checked: dict[str, bool] = {}
+        self.last_edit_url: str = ""
+
+        # 动态表单字段控件映射：{field_name: {"def": field_def, ...}}
+        self.dynamic_widgets: dict[str, dict[str, Any]] = {}
+        self._action_buttons: list[ttk.Button] = []
+        self._is_busy = False
+
         self._build_ui()
 
     def _build_ui(self) -> None:
-        root = ttk.Frame(self, padding=16)
+        root = ttk.Frame(self, padding=14)
         root.pack(fill="both", expand=True)
 
-        conn = ttk.LabelFrame(root, text="1. 连接站点（配对码或导入令牌）", padding=10)
-        conn.pack(fill="x", pady=(0, 10))
+        # 1. 连接站点
+        conn = ttk.LabelFrame(root, text="1. 连接站点（配对码或导入令牌，本地仅记忆站点地址不存令牌）", padding=8)
+        conn.pack(fill="x", pady=(0, 8))
         ttk.Label(conn, text="站点地址:").grid(row=0, column=0, sticky="w")
-        self.url_var = tk.StringVar(value="http://192.168.20.5:8000")
-        ttk.Entry(conn, textvariable=self.url_var, width=32).grid(row=0, column=1, padx=6)
-        self.insecure_http_var = tk.BooleanVar(value=False)
+        default_url = self._saved_cfg.get("site_url") or "http://192.168.20.5:8000"
+        self.url_var = tk.StringVar(value=default_url)
+        ttk.Entry(conn, textvariable=self.url_var, width=34).grid(row=0, column=1, padx=6, sticky="ew")
+        self.insecure_http_var = tk.BooleanVar(value=bool(self._saved_cfg.get("allow_insecure_http", False)))
         ttk.Checkbutton(conn, text="允许内网 HTTP", variable=self.insecure_http_var).grid(row=1, column=1, sticky="w", padx=6)
         ttk.Label(conn, text="配对码 / Token:").grid(row=0, column=2, sticky="w")
         self.auth_var = tk.StringVar()
-        ttk.Entry(conn, textvariable=self.auth_var, width=36, show="*").grid(row=0, column=3, padx=6)
-        ttk.Button(conn, text="连接并拉取页面类型", command=self.connect_site).grid(row=0, column=4, padx=6)
+        ttk.Entry(conn, textvariable=self.auth_var, width=36, show="*").grid(row=0, column=3, padx=6, sticky="ew")
+        self.btn_connect = ttk.Button(conn, text="连接并拉取页面类型", command=self.connect_site)
+        self.btn_connect.grid(row=0, column=4, padx=6)
+        self._action_buttons.append(self.btn_connect)
+        self.status_var = tk.StringVar(value="就绪：请填入站点与配对码/令牌后连接")
+        ttk.Label(conn, textvariable=self.status_var, foreground="#0369a1").grid(
+            row=1, column=2, columnspan=3, sticky="w", padx=6
+        )
+        conn.columnconfigure(1, weight=1)
+        conn.columnconfigure(3, weight=1)
 
-        target = ttk.LabelFrame(root, text="2. 选择页面类型与目标父位置（支持搜索、完整路径换行与规则展示）", padding=10)
-        target.pack(fill="x", pady=(0, 10))
+        # 2. 选择页面类型与目标父位置
+        target = ttk.LabelFrame(root, text="2. 选择页面类型与目标父位置（支持搜索、完整路径与规则展示）", padding=8)
+        target.pack(fill="x", pady=(0, 8))
 
         top_row = ttk.Frame(target)
         top_row.pack(fill="x")
@@ -57,9 +127,9 @@ class MarkdownImportWizardApp(tk.Tk):
         self.type_var = tk.StringVar()
         self.type_combo = ttk.Combobox(top_row, textvariable=self.type_var, state="readonly", width=30)
         self.type_combo.pack(side="left", padx=6)
-        self.type_combo.bind("<<ComboboxSelected>>", lambda _e: self.refresh_parents())
+        self.type_combo.bind("<<ComboboxSelected>>", self._on_type_changed)
         ttk.Button(top_row, text="复制该类型 MD 模板", command=self.copy_template).pack(side="left", padx=6)
-        self.containers_only_var = tk.BooleanVar(value=True)
+        self.containers_only_var = tk.BooleanVar(value=bool(self._saved_cfg.get("containers_only", True)))
         ttk.Checkbutton(
             top_row,
             text="仅显示栏目容器页（隐藏文章子页）",
@@ -68,18 +138,20 @@ class MarkdownImportWizardApp(tk.Tk):
         ).pack(side="right")
 
         search_row = ttk.Frame(target)
-        search_row.pack(fill="x", pady=(8, 4))
-        ttk.Label(search_row, text="🔍 搜索父位置:").pack(side="left")
+        search_row.pack(fill="x", pady=(6, 4))
+        ttk.Label(search_row, text="搜索父位置:").pack(side="left")
         self.parent_search_var = tk.StringVar()
         search_entry = ttk.Entry(search_row, textvariable=self.parent_search_var, width=48)
         search_entry.pack(side="left", fill="x", expand=True, padx=6)
         search_entry.bind("<Return>", lambda _e: self.refresh_parents())
         search_entry.bind("<KeyRelease>", self._on_parent_search_key)
-        ttk.Button(search_row, text="搜索服务端", command=self.refresh_parents).pack(side="left")
+        self.btn_refresh_parents = ttk.Button(search_row, text="搜索服务端", command=self.refresh_parents)
+        self.btn_refresh_parents.pack(side="left")
+        self._action_buttons.append(self.btn_refresh_parents)
 
         list_frame = ttk.Frame(target)
         list_frame.pack(fill="x")
-        self.parent_listbox = tk.Listbox(list_frame, height=5, exportselection=False)
+        self.parent_listbox = tk.Listbox(list_frame, height=4, exportselection=False)
         y_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.parent_listbox.yview)
         x_scroll = ttk.Scrollbar(target, orient="horizontal", command=self.parent_listbox.xview)
         self.parent_listbox.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
@@ -93,12 +165,13 @@ class MarkdownImportWizardApp(tk.Tk):
             target,
             textvariable=self.parent_detail_var,
             foreground="#0f766e",
-            wraplength=880,
+            wraplength=1000,
             justify="left",
-        ).pack(fill="x", pady=(6, 0))
+        ).pack(fill="x", pady=(4, 0))
 
-        src = ttk.LabelFrame(root, text="3. 选择单个 .md 或文章+图片文件夹", padding=10)
-        src.pack(fill="x", pady=(0, 10))
+        # 3. 文档源（单篇 + 文件夹多篇批量勾选）
+        src = ttk.LabelFrame(root, text="3. 选择单个 .md 或资料文件夹（支持多篇批量勾选导入）", padding=8)
+        src.pack(fill="x", pady=(0, 8))
         self.src_var = tk.StringVar()
         src_row1 = ttk.Frame(src)
         src_row1.pack(fill="x")
@@ -108,48 +181,151 @@ class MarkdownImportWizardApp(tk.Tk):
 
         src_row2 = ttk.Frame(src)
         src_row2.pack(fill="x", pady=(6, 0))
-        ttk.Label(src_row2, text="文件夹内文章切换:").pack(side="left")
-        self.folder_root: Path | None = None
-        self.folder_mds: list[Path] = []
-        self.md_pick_var = tk.StringVar()
-        self.md_pick_combo = ttk.Combobox(src_row2, textvariable=self.md_pick_var, state="readonly", width=64)
-        self.md_pick_combo.pack(side="left", fill="x", expand=True, padx=(8, 0))
-        self.md_pick_combo.bind("<<ComboboxSelected>>", self._on_folder_md_selected)
-
-        meta = ttk.LabelFrame(root, text="4. 标题 / 简介 / 标签（可留空由自动/AI 补全）", padding=10)
-        meta.pack(fill="x", pady=(0, 10))
-        ttk.Label(meta, text="标题:").grid(row=0, column=0, sticky="w", pady=3)
-        self.title_var = tk.StringVar()
-        ttk.Entry(meta, textvariable=self.title_var, width=72).grid(row=0, column=1, sticky="ew", padx=6)
-        ttk.Label(meta, text="简介/摘要:").grid(row=1, column=0, sticky="w", pady=3)
-        self.summary_var = tk.StringVar()
-        ttk.Entry(meta, textvariable=self.summary_var, width=72).grid(row=1, column=1, sticky="ew", padx=6)
-        ttk.Label(meta, text="标签(逗号分隔):").grid(row=2, column=0, sticky="w", pady=3)
-        self.tags_var = tk.StringVar()
-        ttk.Entry(meta, textvariable=self.tags_var, width=72).grid(row=2, column=1, sticky="ew", padx=6)
-        meta.columnconfigure(1, weight=1)
-
-        self.allow_new_tags_var = tk.BooleanVar(value=True)
+        self.batch_info_var = tk.StringVar(value="当前未选择文档（选文件夹后可点击列表第一列切换批量勾选，单击文件名切换当前预览）")
+        ttk.Label(src_row2, textvariable=self.batch_info_var, foreground="#475569").pack(side="left")
+        ttk.Button(src_row2, text="全选", width=6, command=lambda: self._set_all_batch_checked(True)).pack(side="right", padx=(4, 0))
+        ttk.Button(src_row2, text="全不选", width=7, command=lambda: self._set_all_batch_checked(False)).pack(side="right", padx=(4, 0))
+        self.batch_ai_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            meta,
-            text="允许自动/手动创建站内尚无的新标签（推荐，避免新标签被忽略）",
+            src_row2,
+            text="批量导入时自动调用 AI 补全",
+            variable=self.batch_ai_var,
+        ).pack(side="right", padx=(0, 8))
+
+        tree_frame = ttk.Frame(src)
+        tree_frame.pack(fill="x", pady=(4, 0))
+        self.file_tree = ttk.Treeview(
+            tree_frame,
+            columns=("checked", "filename", "status"),
+            show="headings",
+            height=4,
+            selectmode="browse",
+        )
+        self.file_tree.heading("checked", text="批量")
+        self.file_tree.heading("filename", text="Markdown 文件名（单击切换预览，点击“批量”列或双击勾选）")
+        self.file_tree.heading("status", text="扫描 / 导入状态")
+        self.file_tree.column("checked", width=56, anchor="center", stretch=False)
+        self.file_tree.column("filename", width=520, anchor="w", stretch=True)
+        self.file_tree.column("status", width=360, anchor="w", stretch=True)
+        tree_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.file_tree.yview)
+        self.file_tree.configure(yscrollcommand=tree_scroll.set)
+        self.file_tree.pack(side="left", fill="both", expand=True)
+        tree_scroll.pack(side="right", fill="y")
+        self.file_tree.bind("<Button-1>", self._on_file_tree_click)
+        self.file_tree.bind("<Double-1>", self._on_file_tree_double_click)
+        self.file_tree.bind("<<TreeviewSelect>>", self._on_file_tree_select)
+
+        # 4. 动态页面字段与 AI 助手
+        meta = ttk.LabelFrame(root, text="4. 当前页面类型字段（由服务端动态下发）与 AI 创作助手", padding=8)
+        meta.pack(fill="both", expand=False, pady=(0, 8))
+
+        ai_bar = ttk.Frame(meta)
+        ai_bar.pack(fill="x", pady=(0, 6))
+        ttk.Label(ai_bar, text="AI 提示词模板:").pack(side="left")
+        self.ai_template_var = tk.StringVar(value=AUTO_TEMPLATE_LABEL)
+        self.ai_template_combo = ttk.Combobox(
+            ai_bar,
+            textvariable=self.ai_template_var,
+            values=[AUTO_TEMPLATE_LABEL],
+            state="readonly",
+            width=34,
+        )
+        self.ai_template_combo.pack(side="left", padx=(4, 10))
+        ttk.Label(ai_bar, text="补充指令(可选):").pack(side="left")
+        self.ai_instruction_var = tk.StringVar()
+        ttk.Entry(ai_bar, textvariable=self.ai_instruction_var, width=32).pack(side="left", fill="x", expand=True, padx=(4, 0))
+
+        # 可滚动动态字段容器（兼容任意数量字段的未来 XxPage）
+        fields_outer = ttk.Frame(meta)
+        fields_outer.pack(fill="both", expand=True)
+        self.fields_canvas = tk.Canvas(fields_outer, height=195, highlightthickness=0)
+        fields_scroll = ttk.Scrollbar(fields_outer, orient="vertical", command=self.fields_canvas.yview)
+        self.fields_inner = ttk.Frame(self.fields_canvas)
+        self._fields_window_id = self.fields_canvas.create_window((0, 0), window=self.fields_inner, anchor="nw")
+        self.fields_canvas.configure(yscrollcommand=fields_scroll.set)
+        self.fields_inner.bind(
+            "<Configure>",
+            lambda _e: self.fields_canvas.configure(scrollregion=self.fields_canvas.bbox("all")),
+        )
+        self.fields_canvas.bind(
+            "<Configure>",
+            lambda e: self.fields_canvas.itemconfigure(self._fields_window_id, width=e.width),
+        )
+        self.fields_canvas.pack(side="left", fill="both", expand=True)
+        fields_scroll.pack(side="right", fill="y")
+        self.fields_inner.columnconfigure(1, weight=1)
+
+        ttk.Label(
+            self.fields_inner,
+            text="连接站点并选择页面类型后，此处将自动渲染该详情页的全部可填字段（标题、成文日期、封面、摘要、专栏主题、仓库地址等）。",
+            foreground="#64748b",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=12)
+
+        footer_meta = ttk.Frame(meta)
+        footer_meta.pack(fill="x", pady=(6, 0))
+        self.allow_new_tags_var = tk.BooleanVar(value=bool(self._saved_cfg.get("allow_new_tags", True)))
+        ttk.Checkbutton(
+            footer_meta,
+            text="允许创建站内尚无的新标签",
             variable=self.allow_new_tags_var,
-        ).grid(row=3, column=1, sticky="w", padx=6, pady=(4, 0))
+        ).pack(side="left")
 
-        actions = ttk.Frame(meta)
-        actions.grid(row=4, column=1, sticky="w", pady=(8, 0))
-        ttk.Button(actions, text="✨ AI 自动补全标题/导读/标签", command=self.run_ai_suggest).pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="1) 预检", command=self.run_preflight).pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="2) 导入未发布草稿", command=self.run_import).pack(side="left")
+        self.btn_batch_import = ttk.Button(footer_meta, text="3) 批量导入已勾选篇目", command=self.run_batch_import)
+        self.btn_batch_import.pack(side="right", padx=(6, 0))
+        self.btn_import = ttk.Button(footer_meta, text="2) 导入当前草稿", command=self.run_import)
+        self.btn_import.pack(side="right", padx=(6, 0))
+        self.btn_preflight = ttk.Button(footer_meta, text="1) 预检当前文档", command=self.run_preflight)
+        self.btn_preflight.pack(side="right", padx=(6, 0))
+        self.btn_ai = ttk.Button(footer_meta, text="AI 自动补全元数据", command=self.run_ai_suggest)
+        self.btn_ai.pack(side="right", padx=(6, 0))
+        self._action_buttons.extend([self.btn_ai, self.btn_preflight, self.btn_import, self.btn_batch_import])
 
-        log_box = ttk.LabelFrame(root, text="5. 预检报告与导入结果", padding=10)
+        # 5. 日志区
+        log_box = ttk.LabelFrame(root, text="5. 预检报告、AI 提醒与导入结果", padding=8)
         log_box.pack(fill="both", expand=True)
-        self.log_text = tk.Text(log_box, height=14, wrap="word")
-        self.log_text.pack(fill="both", expand=True)
+        log_tools = ttk.Frame(log_box)
+        log_tools.pack(fill="x", pady=(0, 4))
+        self.btn_open_last = ttk.Button(log_tools, text="在浏览器打开最近创建的草稿", command=self._open_last_edit_url, state="disabled")
+        self.btn_open_last.pack(side="left")
+        ttk.Button(log_tools, text="清空日志", command=lambda: self.log_text.delete("1.0", "end")).pack(side="right")
+
+        log_inner = ttk.Frame(log_box)
+        log_inner.pack(fill="both", expand=True)
+        self.log_text = tk.Text(log_inner, height=10, wrap="word")
+        log_scroll = ttk.Scrollbar(log_inner, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=log_scroll.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        log_scroll.pack(side="right", fill="y")
+
+    def _persist_prefs(self) -> None:
+        save_non_sensitive_config(
+            {
+                "site_url": self.url_var.get().strip(),
+                "allow_insecure_http": bool(self.insecure_http_var.get()),
+                "containers_only": bool(self.containers_only_var.get()),
+                "allow_new_tags": bool(self.allow_new_tags_var.get()),
+                "last_type_key": self._selected_type_key(),
+            }
+        )
+
+    def _set_busy(self, busy: bool, status_text: str = "") -> None:
+        self._is_busy = busy
+        state = "disabled" if busy else "normal"
+        for btn in self._action_buttons:
+            try:
+                btn.configure(state=state)
+            except Exception:
+                pass
+        if status_text:
+            self.status_var.set(status_text)
 
     def _log(self, msg: str) -> None:
         self.log_text.insert("end", msg + "\n")
         self.log_text.see("end")
+
+    def _open_last_edit_url(self) -> None:
+        if self.last_edit_url:
+            webbrowser.open(self.last_edit_url)
 
     def _selected_type_key(self) -> str:
         label = self.type_var.get()
@@ -162,6 +338,181 @@ class MarkdownImportWizardApp(tk.Tk):
         if self.selected_parent_obj:
             return int(self.selected_parent_obj["id"])
         return 0
+
+    def _selected_ai_template_key(self) -> str:
+        return self._ai_template_label_to_key.get(self.ai_template_var.get(), "")
+
+    # ---------------- 动态字段构建与读写 ----------------
+    def _rebuild_dynamic_fields(self, type_key: str) -> None:
+        for child in self.fields_inner.winfo_children():
+            child.destroy()
+        self.dynamic_widgets.clear()
+        self.cover_override_path = None
+
+        schema = self.catalog_types.get(type_key) or {}
+        fields = schema.get("fields") or []
+        if not fields:
+            ttk.Label(self.fields_inner, text="该页面类型未声明可编辑元数据字段。").grid(row=0, column=0, sticky="w", pady=8)
+            return
+
+        for row_idx, fdef in enumerate(fields):
+            fname = str(fdef.get("name") or "")
+            flabel = str(fdef.get("label") or fname)
+            ftype = str(fdef.get("field_type") or "string")
+            required = bool(fdef.get("required", False))
+            default_val = fdef.get("default")
+            choices = list(fdef.get("choices") or [])
+            help_text = str(fdef.get("help_text") or "")
+
+            title_txt = f"{flabel}{'*' if required else ''}:"
+            ttk.Label(self.fields_inner, text=title_txt).grid(row=row_idx, column=0, sticky="nw", padx=(0, 8), pady=3)
+
+            cell = ttk.Frame(self.fields_inner)
+            cell.grid(row=row_idx, column=1, sticky="ew", pady=3)
+            cell.columnconfigure(0, weight=1)
+
+            entry_info: dict[str, Any] = {"def": fdef, "field_type": ftype}
+
+            if ftype == "text":
+                txt = tk.Text(cell, height=3, wrap="word")
+                txt.grid(row=0, column=0, sticky="ew")
+                if default_val:
+                    txt.insert("1.0", str(default_val))
+                entry_info["widget"] = txt
+            elif ftype == "select":
+                label_to_val: dict[str, str] = {}
+                val_to_label: dict[str, str] = {}
+                display_opts: list[str] = []
+                if not required:
+                    empty_lbl = "（留空 / 默认）"
+                    display_opts.append(empty_lbl)
+                    label_to_val[empty_lbl] = ""
+                    val_to_label[""] = empty_lbl
+                for c_item in choices:
+                    if isinstance(c_item, (list, tuple)) and len(c_item) >= 2:
+                        c_val, c_lbl = str(c_item[0]), str(c_item[1])
+                    else:
+                        c_val = c_lbl = str(c_item)
+                    disp = f"{c_lbl} ({c_val})" if c_lbl != c_val else c_lbl
+                    display_opts.append(disp)
+                    label_to_val[disp] = c_val
+                    val_to_label[c_val] = disp
+                var = tk.StringVar()
+                combo = ttk.Combobox(cell, textvariable=var, values=display_opts, state="readonly")
+                combo.grid(row=0, column=0, sticky="ew")
+                init_key = str(default_val) if default_val is not None else ""
+                if init_key in val_to_label:
+                    var.set(val_to_label[init_key])
+                elif display_opts:
+                    var.set(display_opts[0])
+                entry_info.update({"var": var, "widget": combo, "label_to_val": label_to_val, "val_to_label": val_to_label})
+            elif ftype == "image_ref":
+                var = tk.StringVar(value=str(default_val or ""))
+                ent = ttk.Entry(cell, textvariable=var)
+                ent.grid(row=0, column=0, sticky="ew")
+                ttk.Button(cell, text="选图...", width=7, command=lambda n=fname: self._pick_cover_image(n)).grid(row=0, column=1, padx=(4, 0))
+                ttk.Button(cell, text="清空", width=5, command=lambda n=fname: self._clear_cover_image(n)).grid(row=0, column=2, padx=(4, 0))
+                entry_info.update({"var": var, "widget": ent})
+            elif ftype == "date":
+                var = tk.StringVar(value=str(default_val or ""))
+                ent = ttk.Entry(cell, textvariable=var)
+                ent.grid(row=0, column=0, sticky="ew")
+                ttk.Button(cell, text="今日", width=5, command=lambda v=var: v.set(date.today().isoformat())).grid(row=0, column=1, padx=(4, 0))
+                entry_info.update({"var": var, "widget": ent})
+            else:
+                var = tk.StringVar(value=str(default_val if default_val is not None else ""))
+                ent = ttk.Entry(cell, textvariable=var)
+                ent.grid(row=0, column=0, sticky="ew")
+                entry_info.update({"var": var, "widget": ent})
+
+            if help_text:
+                ttk.Label(cell, text=help_text, foreground="#64748b", font=("", 8)).grid(
+                    row=1, column=0, columnspan=3, sticky="w"
+                )
+
+            self.dynamic_widgets[fname] = entry_info
+
+        if self.scanned:
+            self._populate_fields_from_front_matter(self.scanned.front_matter)
+
+    def _get_field_value(self, fname: str) -> str:
+        info = self.dynamic_widgets.get(fname)
+        if not info:
+            return ""
+        ftype = info["field_type"]
+        if ftype == "text":
+            return info["widget"].get("1.0", "end").strip()
+        if ftype == "select":
+            disp = info["var"].get()
+            return info["label_to_val"].get(disp, "")
+        return info["var"].get().strip()
+
+    def _set_field_value(self, fname: str, value: Any) -> None:
+        info = self.dynamic_widgets.get(fname)
+        if not info:
+            return
+        ftype = info["field_type"]
+        text_val = "" if value is None else str(value).strip()
+        if ftype == "text":
+            w = info["widget"]
+            w.delete("1.0", "end")
+            if text_val:
+                w.insert("1.0", text_val)
+        elif ftype == "select":
+            v2l = info["val_to_label"]
+            if text_val in v2l:
+                info["var"].set(v2l[text_val])
+            else:
+                for disp, key in info["label_to_val"].items():
+                    if text_val and (text_val == key or disp.startswith(f"{text_val} (") or disp == text_val):
+                        info["var"].set(disp)
+                        return
+        else:
+            info["var"].set(text_val)
+
+    def _populate_fields_from_front_matter(self, fm: dict[str, Any]) -> None:
+        """切换文档后将 YAML Front Matter 中的已知字段预填进动态表单，未填写的字段重置为默认值。"""
+        fm = fm or {}
+        for fname, info in self.dynamic_widgets.items():
+            fdef = info["def"]
+            default_val = fdef.get("default")
+            raw = None
+            if fname in fm and fm.get(fname) is not None:
+                raw = fm.get(fname)
+            elif fname == "authored_on" and fm.get("date") is not None:
+                raw = fm.get("date")
+            elif fname == "intro" and fm.get("summary") is not None:
+                raw = fm.get("summary")
+            elif fname == "summary" and fm.get("intro") is not None:
+                raw = fm.get("intro")
+
+            if raw is None:
+                self._set_field_value(fname, "" if default_val is None else default_val)
+            elif fname == "tags" and isinstance(raw, (list, tuple)):
+                self._set_field_value(fname, ", ".join(str(x).strip() for x in raw if str(x).strip()))
+            else:
+                self._set_field_value(fname, raw)
+
+    def _pick_cover_image(self, fname: str) -> None:
+        path = filedialog.askopenfilename(
+            title="选择封面图片",
+            filetypes=[("图片文件", "*.png *.jpg *.jpeg *.webp *.gif *.bmp *.avif"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        self.cover_override_path = Path(path)
+        if self.scanned:
+            self._scan(self.scanned.markdown_path, self.scanned.root_dir, keep_edits=True)
+            if self.scanned and self.scanned.cover_asset_key:
+                self._set_field_value(fname, self.scanned.cover_asset_key)
+        else:
+            self._set_field_value(fname, self.cover_override_path.name)
+
+    def _clear_cover_image(self, fname: str) -> None:
+        self.cover_override_path = None
+        self._set_field_value(fname, "")
+        if self.scanned:
+            self._scan(self.scanned.markdown_path, self.scanned.root_dir, keep_edits=True)
 
     def _on_parent_search_key(self, _event=None) -> None:
         kw = self.parent_search_var.get().strip().casefold()
@@ -203,29 +554,92 @@ class MarkdownImportWizardApp(tk.Tk):
             f"节点类型：{p.get('content_type_label', '')} (ID={p['id']}，路径={p['url_path']})  |  该位置允许导入：{allowed}"
         )
 
+    def _on_type_changed(self, _event=None) -> None:
+        tkey = self._selected_type_key()
+        if tkey:
+            self._rebuild_dynamic_fields(tkey)
+            self._persist_prefs()
+            self.refresh_parents()
+
     def connect_site(self) -> None:
         url = self.url_var.get().strip()
         secret = self.auth_var.get().strip()
-        try:
-            client = MarkdownImportClient(url, allow_insecure_http=self.insecure_http_var.get())
-            if secret.upper().startswith("PAIR-"):
-                res = client.exchange_pair_code(secret)
-                self.auth_var.set(res["token"])
-                self._log(f"配对成功，已换取短期导入令牌 ({res['prefix']}...)。")
-            else:
-                client.token = secret
-            catalog = client.fetch_catalog()
-            self.client = client
-            self.catalog_types = {t["type_key"]: t for t in catalog.get("types", [])}
-            values = [f"{t['label']} ({t['type_key']})" for t in self.catalog_types.values()]
-            self.type_combo["values"] = values
-            if values:
-                self.type_combo.current(0)
-                self.refresh_parents()
-            ai_state = "开启" if catalog.get("ai_enabled") else "本地兜底模式"
-            self._log(f"连接成功！共发现 {len(values)} 种可用页面类型（AI 服务端状态: {ai_state}）。")
-        except Exception as exc:
-            messagebox.showerror("连接失败", str(exc))
+        insecure = bool(self.insecure_http_var.get())
+        if not url or not secret:
+            messagebox.showwarning("提示", "请先填写站点地址与配对码或导入令牌。")
+            return
+
+        self._set_busy(True, "正在连接站点并拉取页面类型与 AI 模板...")
+
+        def _worker() -> None:
+            try:
+                client = MarkdownImportClient(url, allow_insecure_http=insecure)
+                pair_res = None
+                if secret.upper().startswith("PAIR-"):
+                    pair_res = client.exchange_pair_code(secret)
+                else:
+                    client.token = secret
+                catalog = client.fetch_catalog()
+                ai_tpl_resp = client.fetch_ai_templates()
+                self.after(0, self._on_connected, client, pair_res, catalog, ai_tpl_resp)
+            except Exception as exc:
+                self.after(0, self._on_worker_error, "连接失败", str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_connected(
+        self,
+        client: MarkdownImportClient,
+        pair_res: dict | None,
+        catalog: dict,
+        ai_tpl_resp: dict,
+    ) -> None:
+        self._set_busy(False, "已连接站点")
+        self.client = client
+        if pair_res:
+            self.auth_var.set(pair_res["token"])
+            self._log(f"配对成功，已换取短期导入令牌 ({pair_res['prefix']}...)。")
+
+        self.catalog_types = {t["type_key"]: t for t in catalog.get("types", [])}
+        values = [f"{t['label']} ({t['type_key']})" for t in self.catalog_types.values()]
+        self.type_combo["values"] = values
+
+        # 同步 AI 提示词模板列表
+        self.ai_templates = list(ai_tpl_resp.get("templates") or [])
+        self._ai_template_label_to_key = {AUTO_TEMPLATE_LABEL: ""}
+        tpl_labels = [AUTO_TEMPLATE_LABEL]
+        for tpl in self.ai_templates:
+            tid = str(tpl.get("id") or "").strip()
+            tlabel = str(tpl.get("label") or tid).strip()
+            if tid:
+                disp = f"{tlabel} ({tid})"
+                self._ai_template_label_to_key[disp] = tid
+                tpl_labels.append(disp)
+        self.ai_template_combo["values"] = tpl_labels
+        self.ai_template_var.set(AUTO_TEMPLATE_LABEL)
+
+        ai_state = "开启" if catalog.get("ai_enabled") else "本地兜底模式"
+        self._log(
+            f"连接成功！共发现 {len(values)} 种页面类型、{len(self.ai_templates)} 套 AI 提示词模板（AI 服务端状态: {ai_state}）。"
+        )
+
+        if values:
+            preferred = self._saved_cfg.get("last_type_key") or ""
+            chosen_idx = 0
+            if preferred:
+                for idx, val in enumerate(values):
+                    if val.endswith(f"({preferred})"):
+                        chosen_idx = idx
+                        break
+            self.type_combo.current(chosen_idx)
+            self._rebuild_dynamic_fields(self._selected_type_key())
+            self._persist_prefs()
+            self.refresh_parents()
+
+    def _on_worker_error(self, title: str, message: str) -> None:
+        self._set_busy(False, f"{title}")
+        self._log(f"[{title}] {message}")
+        messagebox.showerror(title, message)
 
     def refresh_parents(self) -> None:
         if not self.client:
@@ -233,17 +647,34 @@ class MarkdownImportWizardApp(tk.Tk):
         tkey = self._selected_type_key()
         if not tkey:
             return
-        try:
-            cat = self.client.fetch_catalog(
-                type_key=tkey,
-                q=self.parent_search_var.get().strip(),
-                containers_only=self.containers_only_var.get(),
-                limit=200,
-            )
-            self.parents_list = cat.get("parents", [])
-            self._render_parent_list()
-        except Exception as exc:
-            self._log(f"拉取父栏目失败: {exc}")
+        client = self.client
+        q = self.parent_search_var.get().strip()
+        containers_only = bool(self.containers_only_var.get())
+        self._persist_prefs()
+        self._set_busy(True, "正在拉取可导入的目标父栏目...")
+
+        def _worker() -> None:
+            try:
+                cat = client.fetch_catalog(
+                    type_key=tkey,
+                    q=q,
+                    containers_only=containers_only,
+                    limit=200,
+                )
+                self.after(0, self._on_parents_loaded, cat.get("parents", []))
+            except Exception as exc:
+                self.after(0, self._on_parents_error, str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_parents_loaded(self, parents: list[dict]) -> None:
+        self._set_busy(False, f"已加载 {len(parents)} 个可选目标父位置")
+        self.parents_list = parents
+        self._render_parent_list()
+
+    def _on_parents_error(self, msg: str) -> None:
+        self._set_busy(False, "拉取父栏目失败")
+        self._log(f"拉取父栏目失败: {msg}")
 
     def copy_template(self) -> None:
         tkey = self._selected_type_key() or "blog_page"
@@ -252,15 +683,85 @@ class MarkdownImportWizardApp(tk.Tk):
         self.clipboard_append(tpl)
         self._log(f"已复制 [{tkey}] 标准 YAML Front Matter 模板到剪贴板。")
 
+    # ---------------- 文件选择与批量列表 ----------------
+    def _populate_file_tree(self, mds: list[Path], default_checked: bool) -> None:
+        self.file_tree.delete(*self.file_tree.get_children())
+        self.batch_checked.clear()
+        for p in mds:
+            iid = str(p)
+            self.batch_checked[iid] = default_checked
+            mark = "☑" if default_checked else "☐"
+            self.file_tree.insert("", "end", iid=iid, values=(mark, p.name, "待扫描"))
+        if mds:
+            first_iid = str(mds[0])
+            self.file_tree.selection_set(first_iid)
+            self.file_tree.focus(first_iid)
+        self._update_batch_info_label()
+
+    def _update_batch_info_label(self) -> None:
+        total = len(self.folder_mds)
+        checked = sum(1 for v in self.batch_checked.values() if v)
+        self.batch_info_var.set(f"共 {total} 篇 Markdown，已勾选批量导入 {checked} 篇（点击“批量”列或双击行切换勾选）")
+
+    def _set_all_batch_checked(self, state: bool) -> None:
+        for iid in list(self.batch_checked.keys()):
+            self.batch_checked[iid] = state
+            vals = list(self.file_tree.item(iid, "values"))
+            if vals:
+                vals[0] = "☑" if state else "☐"
+                self.file_tree.item(iid, values=vals)
+        self._update_batch_info_label()
+
+    def _toggle_tree_item_check(self, iid: str) -> None:
+        if iid not in self.batch_checked:
+            return
+        new_state = not self.batch_checked[iid]
+        self.batch_checked[iid] = new_state
+        vals = list(self.file_tree.item(iid, "values"))
+        if vals:
+            vals[0] = "☑" if new_state else "☐"
+            self.file_tree.item(iid, values=vals)
+        self._update_batch_info_label()
+
+    def _on_file_tree_click(self, event) -> None:
+        col = self.file_tree.identify_column(event.x)
+        iid = self.file_tree.identify_row(event.y)
+        if iid and col == "#1":
+            self._toggle_tree_item_check(iid)
+
+    def _on_file_tree_double_click(self, event) -> None:
+        iid = self.file_tree.identify_row(event.y)
+        if iid:
+            self._toggle_tree_item_check(iid)
+
+    def _on_file_tree_select(self, _event=None) -> None:
+        sel = self.file_tree.selection()
+        if not sel or not self.folder_root:
+            return
+        chosen = Path(sel[0])
+        if self.scanned and self.scanned.markdown_path == chosen:
+            return
+        self.cover_override_path = None
+        self.src_var.set(str(chosen))
+        self._scan(chosen, self.folder_root)
+
+    def _set_tree_status(self, md_path: Path, status_text: str) -> None:
+        iid = str(md_path)
+        if self.file_tree.exists(iid):
+            vals = list(self.file_tree.item(iid, "values"))
+            if len(vals) >= 3:
+                vals[2] = status_text
+                self.file_tree.item(iid, values=vals)
+
     def pick_file(self) -> None:
         path = filedialog.askopenfilename(filetypes=[("Markdown", "*.md *.markdown")])
         if path:
-            md_path = Path(path)
+            md_path = Path(path).resolve()
             self.folder_root = md_path.parent
             self.folder_mds = [md_path]
-            self.md_pick_combo["values"] = [md_path.name]
-            self.md_pick_var.set(md_path.name)
-            self.src_var.set(path)
+            self.cover_override_path = None
+            self.src_var.set(str(md_path))
+            self._populate_file_tree(self.folder_mds, default_checked=True)
             self._scan(md_path, md_path.parent)
 
     def pick_folder(self) -> None:
@@ -273,72 +774,130 @@ class MarkdownImportWizardApp(tk.Tk):
             return
         self.folder_root = root
         self.folder_mds = mds
-        names = [p.name for p in mds]
-        self.md_pick_combo["values"] = names
-        self.md_pick_combo.current(0)
+        self.cover_override_path = None
         chosen = mds[0]
-        if len(mds) > 1:
-            self._log(f"检测到 {len(mds)} 篇顶层 Markdown，可在下拉框自由切换；当前选中 {chosen.name}。")
         self.src_var.set(str(chosen))
+        self._populate_file_tree(mds, default_checked=True)
+        if len(mds) > 1:
+            self._log(f"检测到 {len(mds)} 篇顶层 Markdown：可单篇切换预览，或直接点「批量导入已勾选篇目」。")
         self._scan(chosen, root)
 
-    def _on_folder_md_selected(self, _event=None) -> None:
-        if not self.folder_root or not self.folder_mds:
-            return
-        idx = self.md_pick_combo.current()
-        if 0 <= idx < len(self.folder_mds):
-            chosen = self.folder_mds[idx]
-            self.src_var.set(str(chosen))
-            self._scan(chosen, self.folder_root)
-
-    def _scan(self, md_path: Path, root_dir: Path) -> None:
+    def _scan(self, md_path: Path, root_dir: Path, *, keep_edits: bool = False) -> None:
         try:
-            self.scanned = scan_markdown_source(md_path, root_dir=root_dir)
+            self.scanned = scan_markdown_source(
+                md_path,
+                root_dir=root_dir,
+                cover_override_path=self.cover_override_path,
+            )
+            if not keep_edits:
+                self._populate_fields_from_front_matter(self.scanned.front_matter)
+            summary_status = (
+                f"资源 {len(self.scanned.assets)} | 缺失 {len(self.scanned.missing_assets)}"
+                f" | 告警 {len(self.scanned.warnings)}"
+            )
+            self._set_tree_status(md_path, summary_status)
             self._log(
                 f"扫描完成: {self.scanned.source_name} | 本地资源 {len(self.scanned.assets)} 个"
-                f" | 缺失 {len(self.scanned.missing_assets)} | 拦截不安全路径 {len(self.scanned.blocked_paths)}"
+                f" | 缺失 {len(self.scanned.missing_assets)} | 拦截 {len(self.scanned.blocked_paths)}"
+                f" | 提醒 {len(self.scanned.warnings)}"
             )
+            for w in self.scanned.warnings:
+                self._log(f"  [提醒] {w}")
+            for m in self.scanned.missing_assets:
+                self._log(f"  [缺失文件] {m}")
+            for b in self.scanned.blocked_paths:
+                self._log(f"  [路径拦截] {b}")
         except Exception as exc:
             messagebox.showerror("扫描失败", str(exc))
 
-    def _collect_edits(self, tkey: str) -> dict:
-        edits: dict = {"allow_new_tags": bool(self.allow_new_tags_var.get())}
-        if self.title_var.get().strip():
-            edits["title"] = self.title_var.get().strip()
-        if self.summary_var.get().strip():
-            edits["intro" if tkey == "blog_page" else "summary"] = self.summary_var.get().strip()
-        if self.tags_var.get().strip():
-            edits["tags"] = self.tags_var.get().strip()
+    def _collect_edits(self) -> dict[str, Any]:
+        """从动态字段控件按服务端下发 Schema 收集用户编辑值，零硬编码具体 Page 类型。"""
+        edits: dict[str, Any] = {"allow_new_tags": bool(self.allow_new_tags_var.get())}
+        for fname, info in self.dynamic_widgets.items():
+            val = self._get_field_value(fname)
+            if not val:
+                continue
+            if info["field_type"] == "integer":
+                try:
+                    edits[fname] = int(val)
+                except ValueError:
+                    edits[fname] = val
+            else:
+                edits[fname] = val
+        if self.scanned and self.scanned.cover_asset_key:
+            edits["cover"] = self.scanned.cover_asset_key
         return edits
 
+    # ---------------- AI 补全 / 预检 / 单篇导入 / 批量导入 ----------------
     def run_ai_suggest(self) -> None:
         if not self.client or not self.scanned:
             messagebox.showwarning("提示", "请先连接站点并选择 Markdown 文件。")
             return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
-        try:
-            res = self.client.ai_suggest(
-                type_key=tkey,
-                parent_id=pid,
-                source_name=self.scanned.source_name,
-                markdown_text=self.scanned.raw_text,
-                existing_title=self.title_var.get().strip(),
-                allow_external_processing=True,
-                allow_new_tags=bool(self.allow_new_tags_var.get()),
-            )
-            s = res.get("suggestions") or {}
-            if s.get("title") and not self.title_var.get().strip():
-                self.title_var.set(s["title"])
-            if s.get("summary"):
-                self.summary_var.set(s["summary"])
-            if s.get("tags"):
-                self.tags_var.set(", ".join(s["tags"]))
-            else:
-                self._log("提示：未自动匹配到标签，可在上方标签框手动补充后导入。")
-            self._log(f"AI 建议生成完成（来源: {res.get('source')}）。")
-        except Exception as exc:
-            messagebox.showerror("生成失败", str(exc))
+        if pid <= 0:
+            messagebox.showwarning("提示", "请先选择有效的目标父栏目。")
+            return
+        client = self.client
+        scanned = self.scanned
+        existing_title = self._get_field_value("title")
+        allow_new_tags = bool(self.allow_new_tags_var.get())
+        template_key = self._selected_ai_template_key()
+        user_instruction = self.ai_instruction_var.get().strip()
+
+        self._set_busy(True, "AI 正在阅读全文并生成标题/摘要/标签...")
+
+        def _worker() -> None:
+            try:
+                res = client.ai_suggest(
+                    type_key=tkey,
+                    parent_id=pid,
+                    source_name=scanned.source_name,
+                    markdown_text=scanned.raw_text,
+                    existing_title=existing_title,
+                    allow_external_processing=True,
+                    allow_new_tags=allow_new_tags,
+                    template_key=template_key,
+                    user_instruction=user_instruction,
+                )
+                self.after(0, self._on_ai_suggest_done, res)
+            except Exception as exc:
+                self.after(0, self._on_worker_error, "AI 生成失败", str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_ai_suggest_done(self, res: dict[str, Any]) -> None:
+        self._set_busy(False, "AI 元数据建议已生成")
+        s = res.get("suggestions") or {}
+        if s.get("title") and not self._get_field_value("title"):
+            self._set_field_value("title", s["title"])
+        if s.get("summary"):
+            target_text_field = None
+            for candidate in ("intro", "summary"):
+                if candidate in self.dynamic_widgets:
+                    target_text_field = candidate
+                    break
+            if target_text_field is None:
+                for fname, info in self.dynamic_widgets.items():
+                    if info["field_type"] == "text":
+                        target_text_field = fname
+                        break
+            if target_text_field:
+                self._set_field_value(target_text_field, s["summary"])
+        if s.get("tags") and "tags" in self.dynamic_widgets:
+            self._set_field_value("tags", ", ".join(s["tags"]))
+        else:
+            self._log("提示：未自动匹配到标签，可在标签栏手动补充后导入。")
+
+        tpl_info = res.get("template_key") or "默认"
+        tpl_ver = res.get("template_version") or 1
+        self._log(f"AI 建议生成完成 | 来源: {res.get('source')} | 模板: {tpl_info} (v{tpl_ver})")
+        if res.get("matched_tags"):
+            self._log(f"  匹配站内规范标签: {', '.join(res['matched_tags'])}")
+        if res.get("suggested_new_tags"):
+            self._log(f"  AI 建议新词: {', '.join(res['suggested_new_tags'])}")
+        for w in res.get("warnings") or []:
+            self._log(f"  [AI 告警] {w}")
 
     def run_preflight(self) -> None:
         if not self.client or not self.scanned:
@@ -346,23 +905,50 @@ class MarkdownImportWizardApp(tk.Tk):
             return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
-        try:
-            pre = self.client.preflight(
-                type_key=tkey,
-                parent_id=pid,
-                scanned=self.scanned,
-                edits=self._collect_edits(tkey),
-            )
-            nm = pre["normalized_metadata"]
-            if not self.title_var.get().strip():
-                self.title_var.set(nm["title"])
-            self._log(f"预检完成: 标题=《{nm['title']}》(来源: {nm['title_source']}), 日期={nm['authored_on']}")
-            for err in pre.get("errors", []):
-                self._log(f"[错误] {err['message']}")
-            for blk in pre.get("publish_blockers", []):
-                self._log(f"[发布前需补齐] {blk['message']}")
-        except Exception as exc:
-            messagebox.showerror("预检失败", str(exc))
+        if pid <= 0:
+            messagebox.showwarning("提示", "请先选择有效的目标父栏目。")
+            return
+        client = self.client
+        scanned = self.scanned
+        edits = self._collect_edits()
+        self._set_busy(True, f"正在预检 {scanned.source_name}...")
+
+        def _worker() -> None:
+            try:
+                pre = client.preflight(
+                    type_key=tkey,
+                    parent_id=pid,
+                    scanned=scanned,
+                    edits=edits,
+                )
+                self.after(0, self._on_preflight_done, scanned.markdown_path, pre)
+            except Exception as exc:
+                self.after(0, self._on_worker_error, "预检失败", str(exc))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_preflight_done(self, md_path: Path, pre: dict[str, Any]) -> None:
+        self._set_busy(False, "预检完成")
+        nm = pre["normalized_metadata"]
+        if not self._get_field_value("title") and nm.get("title"):
+            self._set_field_value("title", nm["title"])
+        if not self._get_field_value("authored_on") and nm.get("authored_on"):
+            self._set_field_value("authored_on", nm["authored_on"])
+
+        errs = pre.get("errors") or []
+        warns = pre.get("warnings") or []
+        blockers = pre.get("publish_blockers") or []
+        self._log(
+            f"预检完成: 标题=《{nm['title']}》(来源: {nm['title_source']}), 日期={nm['authored_on']}, "
+            f"错误={len(errs)}, 提醒={len(warns)}, 发布前补齐={len(blockers)}"
+        )
+        for err in errs:
+            self._log(f"  [错误] {err['message']}")
+        for w in warns:
+            self._log(f"  [提醒] {w['message']}")
+        for blk in blockers:
+            self._log(f"  [发布前需补齐] {blk['message']}")
+        self._set_tree_status(md_path, "预检有错误" if errs else "预检通过")
 
     def run_import(self) -> None:
         if not self.client or not self.scanned:
@@ -370,29 +956,140 @@ class MarkdownImportWizardApp(tk.Tk):
             return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
-        edits = self._collect_edits(tkey)
+        if pid <= 0:
+            messagebox.showwarning("提示", "请先选择有效的目标父栏目。")
+            return
+        client = self.client
+        scanned = self.scanned
+        edits = self._collect_edits()
+        self._set_busy(True, f"正在导入 {scanned.source_name}...")
 
-        def _worker():
+        def _worker() -> None:
             try:
-                res = self.client.import_source(
+                res = client.import_source(
                     type_key=tkey,
                     parent_id=pid,
-                    scanned=self.scanned,
+                    scanned=scanned,
                     edits=edits,
                     progress_cb=lambda st, i, n: self.after(0, self._log, f"上传媒体 ({i}/{n}): {st}"),
                 )
-                self.after(0, self._on_import_success, res)
+                self.after(0, self._on_import_success, scanned.markdown_path, res)
             except Exception as exc:
-                self.after(0, messagebox.showerror, "导入失败", str(exc))
+                self.after(0, self._on_worker_error, "导入失败", str(exc))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_import_success(self, res: dict) -> None:
-        url = res.get("edit_full_url") or res.get("edit_url")
+    def _on_import_success(self, md_path: Path, res: dict) -> None:
+        self._set_busy(False, f"草稿导入成功 (Page ID={res['page_id']})")
+        url = res.get("edit_full_url") or res.get("edit_url") or ""
+        self.last_edit_url = url
+        if url:
+            self.btn_open_last.configure(state="normal")
+        self._set_tree_status(md_path, f"已导入草稿 #{res['page_id']}")
         self._log(f"草稿已创建！Page ID={res['page_id']}, Revision={res['revision_id']}")
         self._log(f"后台编辑地址: {url}")
         if messagebox.askyesno("导入成功", f"草稿已创建（Page ID={res['page_id']}）。是否在浏览器打开编辑？"):
             webbrowser.open(url)
+
+    def run_batch_import(self) -> None:
+        if not self.client or not self.folder_root:
+            messagebox.showwarning("提示", "请先连接站点并选择文件夹或文档。")
+            return
+        tkey = self._selected_type_key()
+        pid = self._selected_parent_id()
+        if pid <= 0:
+            messagebox.showwarning("提示", "请先选择有效的目标父栏目。")
+            return
+        targets = [p for p in self.folder_mds if self.batch_checked.get(str(p))]
+        if not targets:
+            messagebox.showwarning("提示", "请至少勾选 1 篇 Markdown 文档后再批量导入。")
+            return
+        if not messagebox.askyesno("确认批量导入", f"即将逐篇导入已勾选的 {len(targets)} 篇 Markdown 为未发布草稿，是否继续？"):
+            return
+
+        client = self.client
+        folder_root = self.folder_root
+        allow_new_tags = bool(self.allow_new_tags_var.get())
+        use_ai = bool(self.batch_ai_var.get())
+        template_key = self._selected_ai_template_key()
+        user_instruction = self.ai_instruction_var.get().strip()
+        # 收集除 title/intro/summary/tags/cover/authored_on 外的共享页面级字段（如 GuidePage.topic/difficulty）
+        shared_defaults: dict[str, Any] = {"allow_new_tags": allow_new_tags}
+        for fname in self.dynamic_widgets:
+            if fname in {"title", "intro", "summary", "tags", "cover", "authored_on"}:
+                continue
+            v = self._get_field_value(fname)
+            if v:
+                shared_defaults[fname] = v
+
+        summary_field_name = "intro" if "intro" in self.dynamic_widgets else "summary"
+        self._set_busy(True, f"正在批量导入 {len(targets)} 篇文档...")
+
+        def _worker() -> None:
+            ok_items: list[tuple[str, int, str]] = []
+            fail_items: list[tuple[str, str]] = []
+            total = len(targets)
+            for idx, md_path in enumerate(targets, start=1):
+                self.after(0, self.status_var.set, f"批量导入进度 ({idx}/{total}): {md_path.name}")
+                self.after(0, self._set_tree_status, md_path, f"处理中 ({idx}/{total})...")
+                try:
+                    sc = scan_markdown_source(md_path, root_dir=folder_root)
+                    for w in sc.warnings:
+                        self.after(0, self._log, f"[{md_path.name} 提醒] {w}")
+                    edits = dict(shared_defaults)
+                    if use_ai:
+                        sug = client.ai_suggest(
+                            type_key=tkey,
+                            parent_id=pid,
+                            source_name=sc.source_name,
+                            markdown_text=sc.raw_text,
+                            allow_external_processing=True,
+                            allow_new_tags=allow_new_tags,
+                            template_key=template_key,
+                            user_instruction=user_instruction,
+                        )
+                        for w in sug.get("warnings") or []:
+                            self.after(0, self._log, f"[{md_path.name} AI 告警] {w}")
+                        s = sug.get("suggestions") or {}
+                        if s.get("title") and not sc.front_matter.get("title"):
+                            edits["title"] = s["title"]
+                        if s.get("summary") and not (sc.front_matter.get("intro") or sc.front_matter.get("summary")):
+                            edits[summary_field_name] = s["summary"]
+                        if s.get("tags") and not sc.front_matter.get("tags"):
+                            edits["tags"] = s["tags"]
+                    res = client.import_source(
+                        type_key=tkey,
+                        parent_id=pid,
+                        scanned=sc,
+                        edits=edits,
+                    )
+                    edit_url = res.get("edit_full_url") or res.get("edit_url") or ""
+                    ok_items.append((md_path.name, int(res["page_id"]), edit_url))
+                    self.after(0, self._set_tree_status, md_path, f"已导入草稿 #{res['page_id']}")
+                    self.after(0, self._log, f"[成功 {idx}/{total}] {md_path.name} -> Page #{res['page_id']} ({edit_url})")
+                except Exception as exc:
+                    fail_items.append((md_path.name, str(exc)))
+                    self.after(0, self._set_tree_status, md_path, f"失败: {str(exc)[:40]}")
+                    self.after(0, self._log, f"[失败 {idx}/{total}] {md_path.name}: {exc}")
+
+            self.after(0, self._on_batch_done, ok_items, fail_items)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_batch_done(self, ok_items: list[tuple[str, int, str]], fail_items: list[tuple[str, str]]) -> None:
+        self._set_busy(False, f"批量导入结束：成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇")
+        if ok_items:
+            self.last_edit_url = ok_items[-1][2]
+            if self.last_edit_url:
+                self.btn_open_last.configure(state="normal")
+        self._log("=" * 60)
+        self._log(f"批量导入汇总：成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇。")
+        for name, pid, url in ok_items:
+            self._log(f"  ✓ {name} -> Page #{pid} | {url}")
+        for name, reason in fail_items:
+            self._log(f"  ✗ {name} -> {reason}")
+        self._log("=" * 60)
+        messagebox.showinfo("批量导入完成", f"成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇（详情见下方日志区）。")
 
 
 def main() -> None:

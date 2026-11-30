@@ -14,6 +14,7 @@ hiddenimports = [
     "markdown_import",
     "markdown_import.contracts",
     "markdown_import.parser",
+    "html.parser",
     "yaml",
     "markdown_it",
     "requests",
@@ -38,8 +39,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="myblog-markdown-importer-v2",
-    # 若旧版 exe 正在运行被占用，先输出新版本或覆盖；若无占用仍叫 myblog-markdown-importer
+    name="myblog-markdown-importer",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

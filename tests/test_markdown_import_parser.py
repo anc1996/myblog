@@ -160,3 +160,88 @@ class MarkdownImportParserAndRegistryTests(unittest.TestCase):
         self.assertIn("[下载课件](asset://document/22222222-2222-2222-2222-222222222222)", rewritten)
         self.assertIn("`![示例](images/arch.png)`", rewritten)
         self.assertIn("![代码块内](images/arch.png)", rewritten)
+
+    def test_typora_html_img_title_preservation_cover_override_and_av_warning(self):
+        md = (
+            '![架构图|md,left,card](images/arch.png "核心架构")\n\n'
+            '<img src="images/typora.png" alt="流程图" style="zoom: 50%;" title="缩放图" />\n\n'
+            '<img src="images/fixed.jpg" width="320" />\n\n'
+            '<img src="https://example.com/remote.png" alt="远程忽略" />\n\n'
+            '[演示视频](media/demo.mp4)\n'
+            '[歌词字幕](media/demo.srt)\n\n'
+            '```html\n<img src="images/in-code.png" />\n```\n'
+        )
+        refs, issues = extract_local_media_refs(
+            md,
+            {"cover": "images/old-cover.png"},
+            cover_override="_cover/gui_cover.webp",
+        )
+        self.assertEqual(
+            [(r.source_path, r.media_type) for r in refs],
+            [
+                ("_cover/gui_cover.webp", "image"),
+                ("images/arch.png", "image"),
+                ("images/typora.png", "image"),
+                ("images/fixed.jpg", "image"),
+            ],
+        )
+        av_warns = [i for i in issues if i.code == "local_av_media_not_imported"]
+        self.assertEqual(len(av_warns), 2)
+        self.assertTrue(all(i.severity == "warning" for i in av_warns))
+
+        rewritten = rewrite_asset_links(
+            md,
+            {
+                "images/arch.png": ("image", "11111111-1111-1111-1111-111111111111"),
+                "images/typora.png": ("image", "22222222-2222-2222-2222-222222222222"),
+                "images/fixed.jpg": ("image", "33333333-3333-3333-3333-333333333333"),
+            },
+        )
+        self.assertIn('![架构图|md,left,card](asset://image/11111111-1111-1111-1111-111111111111 "核心架构")', rewritten)
+        self.assertIn('![流程图|50%](asset://image/22222222-2222-2222-2222-222222222222 "缩放图")', rewritten)
+        self.assertIn('![|320](asset://image/33333333-3333-3333-3333-333333333333)', rewritten)
+        self.assertIn('<img src="https://example.com/remote.png" alt="远程忽略" />', rewritten)
+        self.assertIn('<img src="images/in-code.png" />', rewritten)
+
+    def test_scanner_external_cover_override_and_non_sensitive_gui_config(self):
+        from pathlib import Path
+        import tempfile
+        from tools.markdown_import.gui import load_non_sensitive_config, save_non_sensitive_config
+        from tools.markdown_import.scanner import scan_markdown_source
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            doc_dir = tmp_path / "post"
+            ext_dir = tmp_path / "desktop"
+            doc_dir.mkdir()
+            ext_dir.mkdir()
+            md_file = doc_dir / "note.md"
+            md_file.write_text("# 标题\n\n[视频](demo.mp4)\n", encoding="utf-8")
+            ext_cover = ext_dir / "my banner.png"
+            ext_cover.write_bytes(b"\x89PNG\r\n\x1a\n1234")
+
+            scanned = scan_markdown_source(md_file, root_dir=doc_dir, cover_override_path=ext_cover)
+            self.assertEqual(scanned.blocked_paths, ())
+            self.assertEqual(scanned.missing_assets, ())
+            self.assertEqual(len(scanned.warnings), 1)
+            self.assertIn("音视频中心", scanned.warnings[0])
+            self.assertEqual(scanned.cover_asset_key, "_cover/my_banner.png")
+            self.assertEqual([a.asset_key for a in scanned.assets], ["_cover/my_banner.png"])
+
+            cfg_file = tmp_path / "cfg.json"
+            save_non_sensitive_config(
+                {
+                    "site_url": "http://192.168.20.5:8000",
+                    "allow_insecure_http": True,
+                    "token": "mdimp_secret_should_never_save",
+                    "pair_code": "PAIR-SECRET",
+                    "last_type_key": "guide_page",
+                },
+                config_path=cfg_file,
+            )
+            raw_text = cfg_file.read_text(encoding="utf-8")
+            self.assertNotIn("mdimp_secret", raw_text)
+            self.assertNotIn("PAIR-SECRET", raw_text)
+            loaded = load_non_sensitive_config(cfg_file)
+            self.assertEqual(loaded["site_url"], "http://192.168.20.5:8000")
+            self.assertEqual(loaded["last_type_key"], "guide_page")

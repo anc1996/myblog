@@ -512,3 +512,116 @@ class MarkdownImportIntegrationTests(TestCase):
         sug_tags = ai_res.json()["suggestions"]["tags"]
         self.assertIn("PostgreSQL", sug_tags)
         self.assertIn("Wagtail", sug_tags)
+
+    def test_gui_cover_override_typora_img_and_av_warning_end_to_end(self):
+        """端到端验证 GUI 外部封面覆盖、Typora HTML <img> 转换与本地音视频非阻断提醒。"""
+        from io import BytesIO
+        from PIL import Image as PILImage
+        import hashlib
+
+        admin_user = User.objects.create_superuser(username="md_admin2", password="PassWord12345!", email="a2@b.c")
+        _, raw_code = issue_pair_code(user=admin_user, site=self.site)
+        c = Client()
+        token = c.post(
+            "/api/markdown-import/pair/exchange/",
+            data=json.dumps({"pair_code": raw_code}),
+            content_type="application/json",
+        ).json()["token"]
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+        def _make_png() -> bytes:
+            buf = BytesIO()
+            PILImage.new("RGB", (32, 24), color=(20, 90, 160)).save(buf, format="PNG")
+            return buf.getvalue()
+
+        cover_bytes = _make_png()
+        body_img_bytes = _make_png()
+        md_text = (
+            "# Typora 与封面覆盖集成测试\n\n"
+            '<img src="images/chart.png" alt="架构图" style="zoom:50%" title="示例" />\n\n'
+            "[本地视频](demo.mp4)\n"
+        )
+        assets_manifest = [
+            {
+                "asset_key": "_cover/hero.png",
+                "media_type": "image",
+                "filename": "hero.png",
+                "size": len(cover_bytes),
+                "sha256": hashlib.sha256(cover_bytes).hexdigest(),
+            },
+            {
+                "asset_key": "images/chart.png",
+                "media_type": "image",
+                "filename": "chart.png",
+                "size": len(body_img_bytes),
+                "sha256": hashlib.sha256(body_img_bytes).hexdigest(),
+            },
+        ]
+        edits = {"cover": "_cover/hero.png", "authored_on": "2026-11-30"}
+
+        pre_resp = c.post(
+            "/api/markdown-import/preflight/",
+            data=json.dumps(
+                {
+                    "type_key": "blog_page",
+                    "parent_id": self.blog_idx.id,
+                    "source_name": "typora_demo.md",
+                    "markdown": md_text,
+                    "assets": assets_manifest,
+                    "edits": edits,
+                }
+            ),
+            content_type="application/json",
+            **auth,
+        )
+        self.assertEqual(pre_resp.status_code, 200, pre_resp.content)
+        pre = pre_resp.json()
+        self.assertEqual(pre["errors"], [])
+        self.assertTrue(any(w["code"] == "local_av_media_not_imported" for w in pre["warnings"]))
+        self.assertTrue(pre["plan_token"])
+
+        job_resp = c.post(
+            "/api/markdown-import/jobs/",
+            data=json.dumps(
+                {
+                    "plan_token": pre["plan_token"],
+                    "type_key": "blog_page",
+                    "parent_id": self.blog_idx.id,
+                    "source_name": "typora_demo.md",
+                    "markdown": md_text,
+                    "assets": assets_manifest,
+                    "edits": edits,
+                }
+            ),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-typora-cover-001",
+            **auth,
+        )
+        self.assertEqual(job_resp.status_code, 201, job_resp.content)
+        job_id = job_resp.json()["job_id"]
+
+        for key, fname, raw_b in (
+            ("_cover/hero.png", "hero.png", cover_bytes),
+            ("images/chart.png", "chart.png", body_img_bytes),
+        ):
+            up_resp = c.post(
+                f"/api/markdown-import/jobs/{job_id}/assets/",
+                data={"asset_key": key, "file": SimpleUploadedFile(fname, raw_b, content_type="image/png")},
+                **auth,
+            )
+            self.assertEqual(up_resp.status_code, 200, up_resp.content)
+
+        commit_resp = c.post(f"/api/markdown-import/jobs/{job_id}/commit/", **auth)
+        self.assertEqual(commit_resp.status_code, 200, commit_resp.content)
+        page_id = commit_resp.json()["page_id"]
+        page = BlogPage.objects.get(id=page_id)
+        self.assertIsNotNone(page.featured_image)
+        hydrated = page.latest_revision.as_object()
+        body_raw = hydrated.body[0].value
+        self.assertIn("![架构图|50%](asset://image/", body_raw)
+        self.assertIn('"示例"', body_raw)
+
+        # 同时核验 AI 模板接口返回非空模板结构
+        tpl_resp = c.get("/api/markdown-import/ai/templates/", **auth)
+        self.assertEqual(tpl_resp.status_code, 200)
+        self.assertIn("templates", tpl_resp.json())
