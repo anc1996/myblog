@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>CSDN 去除行号与复杂表格测试_测试专栏-CSDN博客</title>
+</head>
+<body>
+  <h1 id="articleContentId">CSDN 去除行号与复杂表格测试</h1>
+  <article class="baidu_pl">
+    <p>正文包含代码块行号噪音、复制按钮以及带 rowspan/colspan 的复合对比表格。</p>
+    <pre><code class="language-sql">SELECT id, title FROM blog_page;</code><ul class="pre-numbering"><li>1</li></ul><button class="copy-code-btn">复制</button></pre>
+    <table onclick="alert(1)" style="width:999px">
+      <thead><tr><th rowspan="2">指标</th><th colspan="2">对比结果</th></tr><tr><th>旧方案</th><th>新方案</th></tr></thead>
+      <tbody><tr><td>延迟</td><td>120ms</td><td>18ms</td></tr></tbody>
+    </table>
+  </article>
+</body>
+</html>

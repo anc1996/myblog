@@ -1,0 +1,18 @@
+// ==UserScript==
+// @name         myblog 网页文章 Markdown 导入助手
+// @namespace    https://github.com/anc1996/myblog/userscript
+// @version      {{VERSION}}
+// @description  兼容 AdGuard / Tampermonkey / 脚本猫：将支持网站的正文转换为 Markdown，支持多页面类型、AI 10 套模板补全、防盗链图片转存与应急选择器热修，创建未发布草稿；请尊重原文版权。
+// @author       myblog
+{{MATCH_LINES}}
+// @license      Apache-2.0
+// @icon         data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E%3Cpolyline points='17 8 12 3 7 8'/%3E%3Cline x1='12' y1='3' x2='12' y2='15'/%3E%3C/svg%3E
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
+// @grant        GM.xmlHttpRequest
+// @connect      *
+// @run-at       document-idle
+// ==/UserScript==
+

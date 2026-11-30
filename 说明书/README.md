@@ -1,7 +1,7 @@
 # myblog 项目工程与技术说明书总入口
 
-> **更新日期**：2026-11-29
-> **当前规模**：**20 个业务子应用**（收拢于 `myblog/myblog/apps/*`）、**70 份自动化测试文件**（`tests/test_*.py`）、Django 6.1 + Wagtail 8.1 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。
+> **更新日期**：2026-11-30
+> **当前规模**：**20 个业务子应用**（收拢于 `myblog/myblog/apps/*`）、**71 份自动化测试文件**（`tests/test_*.py`）、Django 6.1 + Wagtail 8.1 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。
 > **文档管理原则**：主目录仅保留反映当前最新代码的**活文档（As-Built）**、**实操手册（Runbook）**与**唯一待办清单（`ROADMAP.md`）**；已完成的历史过程 RFC 统一收进 `archive/` 只读留底，每次改动代码后直接同步更新对应活文档。
 
 ---
@@ -19,6 +19,7 @@
 1. [01 · 原生部署与三库联合备份恢复指南](operations/01_原生部署与三库联合备份恢复指南.md)：非 Docker 原生生产配置（`settings/production.py`、`wsgi.py`、`.env.production.example`、`infra/deploy/`）、`CONTENT_AI_ENCRYPTION_KEYS` 管理与 PostgreSQL+MongoDB+RustFS 联合备份恢复演练。
 2. [02 · 旧站数据迁入（ETL）实操手册](operations/02_旧站数据迁入_ETL实操手册.md)：从旧生产站 `wagtailblog3` 导出 v2 快照、三端目标成套锁定、预检、幂等迁入与全量内容哈希对账。
 3. [03 · 前端公共 Vendor 离线资产管理指南](operations/03_前端Vendor离线资产管理指南.md)：`myblog/static/vendor/`（不入库）的 11 个锁定包还原、校验与升级规范。
+4. [04 · 浏览器油猴导入脚本维护与适配指南](operations/04_浏览器油猴导入脚本维护与适配指南.md)：Tampermonkey / 脚本猫一键安装配对、网站改版应急热修、诊断 JSON 排错、`sites.json` 规则增改与 `build_userscript.py` 拼装校验。
 
 ### 3. 待办追踪与历史归档
 - **唯一待办与上线清单**：[ROADMAP.md](ROADMAP.md)（所有未完成事项、上线切站动作与 P2 远期功能统一在此追踪）。

@@ -254,3 +254,40 @@ class MarkdownImportAIAndScannerTests(unittest.TestCase):
         res = provider.generate(LLMRequest(digest_text="摘要", instructions="指令", json_schema={"type": "object"}))
         self.assertIs(captured["store"], False)
         self.assertEqual(res.parsed_json["title"], "SDK标题")
+    def test_noisy_hex_tags_filtered_from_prompt_vocab_and_ai_output(self):
+        from content_ai.engine.service import (
+            _build_instructions,
+            _validate_ai_json,
+            is_noisy_tag,
+        )
+
+        for bad in ("tag-008f3d", "tag-3a56d", "PG-02ecd1", "ComboTagb964", "Djangob9682", "+++", "机密绝密项目名称-61bc"):
+            self.assertTrue(is_noisy_tag(bad), f"应拦截噪声标签: {bad}")
+        for good in ("PostgreSQL", "PostgreSQL18", "SHA256", "Base64", "HTML5", "IPv6", "OAuth2", "51CTO", "高质量发展", "二十届五中全会"):
+            self.assertFalse(is_noisy_tag(good), f"不应误杀合法标签: {good}")
+
+        polluted_vocab = [f"tag-{i:04x}a1" for i in range(150)] + ["PG-02ecd1", "Djangob9682", "+++", "政治", "高质量发展", "Django"]
+        instr = _build_instructions(
+            system_persona="测试助手",
+            field_prompts=None,
+            user_instruction="",
+            vocabulary_tags=polluted_vocab,
+            allow_new_tags=True,
+            extra_schema_properties=None,
+            markdown_text="坚持高质量发展与现代化治理体系建设。",
+        )
+        self.assertIn("高质量发展", instr)
+        self.assertIn("政治", instr)
+        self.assertNotIn("tag-0000a1", instr)
+        self.assertNotIn("PG-02ecd1", instr)
+        self.assertNotIn("Djangob9682", instr)
+
+        _, _, final_tags, matched, new_tags, _ = _validate_ai_json(
+            {"title": "测试标题", "summary": "一段干净的中文导读摘要。", "tags": ["tag-008f3d", "PG-02ecd1", "高质量发展", "十五五规划"]},
+            existing_title="测试标题",
+            vocabulary_tags=polluted_vocab,
+            allow_new_tags=True,
+        )
+        self.assertEqual(final_tags, ["高质量发展", "十五五规划"])
+        self.assertEqual(matched, ["高质量发展"])
+        self.assertEqual(new_tags, ["十五五规划"])

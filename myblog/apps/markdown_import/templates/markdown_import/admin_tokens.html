@@ -33,6 +33,64 @@
         </button>
     </form>
 
+    {% if userscript_meta.available %}
+    <section class="help-block help-info">
+        <h2>浏览器扩展脚本（AdGuard / Tampermonkey / 脚本猫）安装与更新</h2>
+        <p>
+            当前版本 <strong>v{{ userscript_meta.version }}</strong>，已内置
+            <strong>{{ userscript_meta.match_count }}</strong> 条站点匹配规则（支持技术社区与党政政务媒体，含多页面切换、AI 10 套模板补全、防盗链图片转存与应急选择器热修）。
+        </p>
+        <p>
+            <strong>AdGuard 扩展脚本安装步骤：</strong>1）点击下方「复制安装链接」；2）打开 AdGuard → 扩展 → 添加扩展 → 通过 URL 安装，粘贴该链接（该直链免浏览器登录 Cookie，支持 AdGuard 后台直接拉取与后续检查更新）；3）在上方生成 10 分钟配对码，打开任意支持网站点击右下角「导入到 myblog」粘贴配对即可使用。
+        </p>
+    </section>
+    <div class="admin-wb-token-form">
+        <input
+            type="text"
+            id="myblog-userscript-public-url"
+            value="{{ userscript_public_url }}"
+            readonly
+            aria-label="扩展脚本安装直链"
+            class="admin-wb-token-input"
+        >
+        <button type="button" id="myblog-copy-userscript-url" class="button button-primary">
+            复制安装链接（AdGuard 推荐）
+        </button>
+        <a href="{{ userscript_public_url }}" class="button button-secondary" target="_blank" rel="noopener">
+            直接打开链接（油猴一键装）
+        </a>
+        <a href="{{ userscript_public_url }}?download=1" class="button button-secondary">
+            下载本地 .user.js
+        </a>
+        <span id="myblog-copy-userscript-status" role="status" aria-live="polite"></span>
+    </div>
+    <script>
+    (function () {
+        var btn = document.getElementById("myblog-copy-userscript-url");
+        var inp = document.getElementById("myblog-userscript-public-url");
+        var tip = document.getElementById("myblog-copy-userscript-status");
+        if (!btn || !inp) return;
+        btn.addEventListener("click", function () {
+            var text = inp.value || "";
+            function done(ok) {
+                if (tip) tip.textContent = ok ? "已复制！请粘贴到 AdGuard「通过 URL 添加扩展」" : "请手动全选输入框复制";
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(function () { done(true); }, function () {
+                    inp.focus();
+                    inp.select();
+                    done(document.execCommand("copy"));
+                });
+            } else {
+                inp.focus();
+                inp.select();
+                done(document.execCommand("copy"));
+            }
+        });
+    })();
+    </script>
+    {% endif %}
+
     <h2>我的导入令牌列表</h2>
     <table class="listing">
         <thead>

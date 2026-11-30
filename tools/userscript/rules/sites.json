@@ -1,0 +1,557 @@
+{
+  "schema_version": 1,
+  "version": "1.0.5",
+  "default_image_attrs": [
+    "data-original",
+    "data-actualsrc",
+    "data-src",
+    "data-lazy-src",
+    "src"
+  ],
+  "default_remove_selectors": [
+    "script",
+    "style",
+    "noscript",
+    "iframe",
+    "nav",
+    "footer",
+    "aside",
+    "ul.pre-numbering",
+    ".hljs-ln-numbers",
+    ".line-numbers-rows",
+    ".copy-code-btn",
+    ".code-copy",
+    ".hljs-button"
+  ],
+  "sites": [
+    {
+      "id": "csdn",
+      "name": "CSDN 博客",
+      "matches": ["*://blog.csdn.net/*", "*://*.blog.csdn.net/*"],
+      "hosts": ["blog.csdn.net"],
+      "variants": [
+        {
+          "name": "CSDN 标准文章",
+          "contentSelectors": ["article.baidu_pl", "#content_views"],
+          "titleSelectors": ["#articleContentId", "h1.title-article"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "jianshu",
+      "name": "简书",
+      "matches": ["*://www.jianshu.com/p/*"],
+      "hosts": ["www.jianshu.com"],
+      "variants": [
+        {
+          "name": "简书正文",
+          "contentSelectors": ["article._2rhmJa", "article"],
+          "titleSelectors": ["h1._1RuRku", "h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "juejin",
+      "name": "稀土掘金",
+      "matches": ["*://juejin.cn/post/*"],
+      "hosts": ["juejin.cn"],
+      "variants": [
+        {
+          "name": "掘金文章",
+          "contentSelectors": [".article-viewer.markdown-body.result", "#article-root", ".markdown-body"],
+          "titleSelectors": ["h1.article-title", "h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "zhihu_zhuanlan",
+      "name": "知乎专栏",
+      "matches": ["*://zhuanlan.zhihu.com/p/*"],
+      "hosts": ["zhuanlan.zhihu.com"],
+      "variants": [
+        {
+          "name": "知乎专栏文章",
+          "contentSelectors": [".Post-RichTextContainer", ".RichText.ztext"],
+          "titleSelectors": ["h1.Post-Title", "h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "cnblogs",
+      "name": "博客园",
+      "matches": ["*://www.cnblogs.com/*/p/*", "*://www.cnblogs.com/*/archive/*"],
+      "hosts": ["www.cnblogs.com"],
+      "variants": [
+        {
+          "name": "博客园正文",
+          "contentSelectors": ["#cnblogs_post_body"],
+          "titleSelectors": ["#cb_post_title_url", "h1.postTitle"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "jb51",
+      "name": "脚本之家",
+      "matches": ["*://www.jb51.net/article/*"],
+      "hosts": ["www.jb51.net"],
+      "variants": [
+        {
+          "name": "脚本之家正文",
+          "contentSelectors": ["#content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "51cto",
+      "name": "51CTO 博客",
+      "matches": ["*://blog.51cto.com/u_*"],
+      "hosts": ["blog.51cto.com"],
+      "variants": [
+        {
+          "name": "51CTO 正文",
+          "contentSelectors": ["#result", ".article-content-wrap"],
+          "titleSelectors": ["h1.title-content", "h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "pianshen",
+      "name": "程序员大本营",
+      "matches": ["*://www.pianshen.com/article/*"],
+      "hosts": ["www.pianshen.com"],
+      "variants": [
+        {
+          "name": "程序员大本营正文",
+          "contentSelectors": [".blogpost-body"],
+          "titleSelectors": ["h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "360doc",
+      "name": "360doc 个人图书馆",
+      "matches": ["*://www.360doc.com/content/*"],
+      "hosts": ["www.360doc.com"],
+      "variants": [
+        {
+          "name": "360doc 正文",
+          "contentSelectors": ["#artContent"],
+          "titleSelectors": ["#titiletext", "h2#titiletext", "h1"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "baijiahao",
+      "name": "百家号",
+      "matches": ["*://baijiahao.baidu.com/s?id=*"],
+      "hosts": ["baijiahao.baidu.com"],
+      "variants": [
+        {
+          "name": "百家号文章",
+          "contentSelectors": ["div[data-testid='article']", ".article-content"],
+          "titleSelectors": ["h1", ".index-module_articleTitle_28fPT"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "baidu_jingyan",
+      "name": "百度经验",
+      "matches": ["*://jingyan.baidu.com/article/*"],
+      "hosts": ["jingyan.baidu.com"],
+      "variants": [
+        {
+          "name": "百度经验正文",
+          "contentSelectors": [".exp-content-outer"],
+          "titleSelectors": ["h1.exp-title-h1", "h1"],
+          "cutTitle": "-"
+        }
+      ]
+    },
+    {
+      "id": "52pojie",
+      "name": "吾爱破解",
+      "matches": ["*://www.52pojie.cn/thread-*"],
+      "hosts": ["www.52pojie.cn"],
+      "variants": [
+        {
+          "name": "吾爱破解主楼",
+          "contentSelectors": [".t_f"],
+          "titleSelectors": ["#thread_subject", "h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "tencent_cloud",
+      "name": "腾讯云开发者社区",
+      "matches": ["*://cloud.tencent.com/developer/article/*"],
+      "hosts": ["cloud.tencent.com"],
+      "variants": [
+        {
+          "name": "腾讯云正文",
+          "contentSelectors": [".mod-content__markdown", ".J-articlePanel"],
+          "titleSelectors": ["h1.article-title", "h1"],
+          "cutTitle": "-"
+        }
+      ]
+    },
+    {
+      "id": "aliyun_developer",
+      "name": "阿里云开发者社区",
+      "matches": ["*://developer.aliyun.com/article/*"],
+      "hosts": ["developer.aliyun.com"],
+      "variants": [
+        {
+          "name": "阿里云正文",
+          "contentSelectors": [".content-wrapper", ".article-inner"],
+          "titleSelectors": ["h1.article-title", "h1"],
+          "cutTitle": "-"
+        }
+      ]
+    },
+    {
+      "id": "huaweicloud_csdn",
+      "name": "华为云 CSDN 社区",
+      "matches": ["*://huaweicloud.csdn.net/*"],
+      "hosts": ["huaweicloud.csdn.net"],
+      "variants": [
+        {
+          "name": "华为云社区正文",
+          "contentSelectors": [".main-content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "bilibili_read",
+      "name": "哔哩哔哩专栏",
+      "matches": ["*://www.bilibili.com/read/*"],
+      "hosts": ["www.bilibili.com"],
+      "variants": [
+        {
+          "name": "B站专栏正文",
+          "contentSelectors": ["#read-article-holder", ".article-holder"],
+          "titleSelectors": ["h1.title", "h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "weibo_ttarticle",
+      "name": "微博头条文章",
+      "matches": ["*://weibo.com/ttarticle/p/show*", "*://www.weibo.com/ttarticle/p/show*"],
+      "hosts": ["weibo.com", "www.weibo.com"],
+      "variants": [
+        {
+          "name": "微博头条正文",
+          "contentSelectors": [".main_editor", ".WB_editor_iframe_new"],
+          "titleSelectors": [".title", "h1"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "weixin_mp",
+      "name": "微信公众号文章",
+      "matches": ["*://mp.weixin.qq.com/s*"],
+      "hosts": ["mp.weixin.qq.com"],
+      "variants": [
+        {
+          "name": "微信公众号正文",
+          "contentSelectors": ["#js_content"],
+          "titleSelectors": ["#activity-name", "h1"],
+          "cutTitle": "",
+          "dateSelectors": ["#publish_time"]
+        }
+      ],
+      "imageAttrs": ["data-src", "data-original", "src"]
+    },
+    {
+      "id": "segmentfault",
+      "name": "SegmentFault 思否",
+      "matches": ["*://segmentfault.com/*/*"],
+      "hosts": ["segmentfault.com"],
+      "variants": [
+        {
+          "name": "思否文章正文",
+          "contentSelectors": [".article.fmt.article-content", "article.article"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "- SegmentFault 思否"
+        }
+      ]
+    },
+    {
+      "id": "qinglite",
+      "name": "轻识",
+      "matches": ["*://www.qinglite.cn/doc/*"],
+      "hosts": ["www.qinglite.cn"],
+      "variants": [
+        {
+          "name": "轻识正文",
+          "contentSelectors": [".markdown-body"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "-"
+        }
+      ]
+    },
+    {
+      "id": "manongjc",
+      "name": "码农教程",
+      "matches": ["*://www.manongjc.com/detail*"],
+      "hosts": ["www.manongjc.com"],
+      "variants": [
+        {
+          "name": "码农教程正文",
+          "contentSelectors": ["#code_example"],
+          "titleSelectors": ["h1"],
+          "cutTitle": " - "
+        }
+      ]
+    },
+    {
+      "id": "qstheory",
+      "name": "求是网",
+      "matches": ["*://www.qstheory.cn/*"],
+      "hosts": ["www.qstheory.cn"],
+      "variants": [
+        {
+          "name": "求是网正文",
+          "contentSelectors": [".highlight", ".content", "#Content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "people_theory_opinion",
+      "name": "人民网（理论/观点频道）",
+      "matches": ["*://theory.people.com.cn/*", "*://opinion.people.com.cn/*"],
+      "hosts": ["theory.people.com.cn", "opinion.people.com.cn"],
+      "variants": [
+        {
+          "name": "人民网专栏新版",
+          "contentSelectors": [".show_text"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "--"
+        },
+        {
+          "name": "人民网传统正文版",
+          "contentSelectors": ["#rm_txt_zw"],
+          "titleSelectors": ["h1"],
+          "cutTitle": " --"
+        },
+        {
+          "name": "人民网历史旧版",
+          "contentSelectors": [".rm_txt_con.cf"],
+          "titleSelectors": ["h1"],
+          "cutTitle": " --"
+        }
+      ]
+    },
+    {
+      "id": "people_channels",
+      "name": "人民网（财经/社会/党网/时政）",
+      "matches": [
+        "*://finance.people.com.cn/*",
+        "*://society.people.com.cn/*",
+        "*://cpc.people.com.cn/*",
+        "*://politics.people.com.cn/*"
+      ],
+      "hosts": [
+        "finance.people.com.cn",
+        "society.people.com.cn",
+        "cpc.people.com.cn",
+        "politics.people.com.cn"
+      ],
+      "variants": [
+        {
+          "name": "人民网通用正文",
+          "contentSelectors": ["#rm_txt_zw", ".show_text", ".rm_txt_con.cf"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "--"
+        }
+      ]
+    },
+    {
+      "id": "12371_gcdy",
+      "name": "共产党员网",
+      "matches": [
+        "*://www.12371.cn/*",
+        "*://news.12371.cn/*",
+        "*://tougao.12371.cn/gaojian.php*"
+      ],
+      "hosts": ["www.12371.cn", "news.12371.cn", "tougao.12371.cn"],
+      "variants": [
+        {
+          "name": "共产党员网正文",
+          "contentSelectors": ["#font_area"],
+          "titleSelectors": ["h1.big_title", "h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "qizhiwang",
+      "name": "旗帜网",
+      "matches": ["*://www.qizhiwang.org.cn/*"],
+      "hosts": ["www.qizhiwang.org.cn"],
+      "variants": [
+        {
+          "name": "旗帜网正文",
+          "contentSelectors": [".w1200.flag-text-con.clearfix"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "--旗帜网"
+        }
+      ]
+    },
+    {
+      "id": "xuexi",
+      "name": "学习强国",
+      "matches": ["*://www.xuexi.cn/lgpage/detail/*"],
+      "hosts": ["www.xuexi.cn"],
+      "variants": [
+        {
+          "name": "学习强国文章",
+          "contentSelectors": [".render-detail-article-content"],
+          "titleSelectors": [".render-detail-title", "h1"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "rmlt",
+      "name": "人民论坛网",
+      "matches": ["*://www.rmlt.com.cn/*"],
+      "hosts": ["www.rmlt.com.cn"],
+      "variants": [
+        {
+          "name": "人民论坛正文",
+          "contentSelectors": [".article-content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "banyuetan",
+      "name": "半月谈",
+      "matches": ["*://www.banyuetan.org/*"],
+      "hosts": ["www.banyuetan.org"],
+      "variants": [
+        {
+          "name": "半月谈正文",
+          "contentSelectors": ["#detail_content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "-半月谈"
+        }
+      ]
+    },
+    {
+      "id": "dangjian",
+      "name": "党建网",
+      "matches": ["*://www.dangjian.cn/*"],
+      "hosts": ["www.dangjian.cn"],
+      "variants": [
+        {
+          "name": "党建网正文",
+          "contentSelectors": ["#tex.article", ".article"],
+          "titleSelectors": ["h1"],
+          "cutTitle": ""
+        }
+      ]
+    },
+    {
+      "id": "jhsjk_people",
+      "name": "重要讲话数据库",
+      "matches": ["*://jhsjk.people.cn/article/*"],
+      "hosts": ["jhsjk.people.cn"],
+      "variants": [
+        {
+          "name": "讲话数据库正文",
+          "contentSelectors": [".d2txt_con.clearfix"],
+          "titleSelectors": [".d2txt > h1", "h1"],
+          "cutTitle": "",
+          "dateSelectors": [".d2txt_1"]
+        }
+      ]
+    },
+    {
+      "id": "gov_cn",
+      "name": "中国政府网",
+      "matches": ["*://www.gov.cn/*"],
+      "hosts": ["www.gov.cn"],
+      "variants": [
+        {
+          "name": "中国政府网正文",
+          "contentSelectors": ["#UCAP-CONTENT", ".pages_content"],
+          "titleSelectors": ["#ti", "h1"],
+          "cutTitle": "_"
+        }
+      ]
+    },
+    {
+      "id": "xinhuanet",
+      "name": "新华网",
+      "matches": ["*://www.xinhuanet.com/*", "*://*.xinhuanet.com/*", "*://*.news.cn/*"],
+      "hosts": ["xinhuanet.com", "news.cn"],
+      "variants": [
+        {
+          "name": "新华网标准正文",
+          "contentSelectors": ["#detailContent"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "-新华网"
+        },
+        {
+          "name": "新华网历史详情",
+          "contentSelectors": ["#detail"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "-新华网"
+        },
+        {
+          "name": "新华网宽屏主内容",
+          "contentSelectors": ["#content"],
+          "titleSelectors": ["h1"],
+          "cutTitle": "-新华网"
+        },
+        {
+          "name": "新华网专栏版",
+          "contentSelectors": [".main-content"],
+          "titleSelectors": [".title", "h1"],
+          "cutTitle": "-新华网"
+        }
+      ]
+    },
+    {
+      "id": "mee_gov",
+      "name": "生态环境部",
+      "matches": ["*://www.mee.gov.cn/*", "*://*.mee.gov.cn/*"],
+      "hosts": ["mee.gov.cn"],
+      "variants": [
+        {
+          "name": "生态环境部标准正文",
+          "contentSelectors": [".TRS_Editor"],
+          "titleSelectors": [".neiright_Title", "h1"],
+          "cutTitle": "_中华人民共和国生态环境部"
+        },
+        {
+          "name": "生态环境部通用正文",
+          "contentSelectors": [".neiright_Content"],
+          "titleSelectors": [".neiright_Title", "h1"],
+          "cutTitle": "_中华人民共和国生态环境部"
+        }
+      ]
+    }
+  ]
+}

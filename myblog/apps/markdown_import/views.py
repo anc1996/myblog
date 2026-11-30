@@ -7,17 +7,22 @@
 - 所有错误返回统一结构 {code, message, fields, retryable}，不泄漏内部堆栈或凭据。
 """
 
+import base64
 from dataclasses import asdict
+import hashlib
 import json
 import os
+from pathlib import Path
+import tempfile
 import uuid
 from typing import Any
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import DatabaseError
-from django.http import JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
@@ -132,10 +137,20 @@ def catalog_view(request):
             )
 
     ai_enabled = _is_markdown_import_ai_enabled(site)
+    can_use_ai = (
+        bool(getattr(actor, "is_superuser", False) or actor.has_perm("content_ai.use_ai_assistant"))
+        if apps.is_installed("content_ai")
+        else True
+    )
 
     return JsonResponse(
         {
             "api_version": 1,
+            "actor": {
+                "username": str(getattr(actor, "username", "") or ""),
+                "is_superuser": bool(getattr(actor, "is_superuser", False)),
+                "can_use_ai": can_use_ai,
+            },
             "types": types_out,
             "parents": selected_parents,
             "parents_has_more": has_more_parents,
@@ -175,6 +190,32 @@ def pair_exchange_view(request):
         return _error_response("pair_exchange_denied", str(exc), status=403)
     except ImportServiceError as exc:
         return _error_response(exc.code, exc.message, status=exc.status, fields=exc.fields)
+
+
+def build_userscript_http_response(request) -> HttpResponse:
+    """
+    读取并返回纯开源客户端脚本 tools/userscript/myblog_markdown_importer.user.js：
+    - 脚本本身不含任何凭据或站点私密数据，实际导入仍严格受 Bearer 令牌或配对码鉴权；
+    - 默认不附带 attachment，兼容 AdGuard「通过 URL 添加/自动更新扩展」以及 Tampermonkey/脚本猫一键安装；
+    - 携带 ?download=1 时以附件形式下载。
+    """
+    script_path = Path(settings.BASE_DIR) / "tools" / "userscript" / "myblog_markdown_importer.user.js"
+    if not script_path.is_file():
+        raise Http404("油猴脚本成品文件不存在，请先运行 scripts/build_userscript.py 生成。")
+    content = script_path.read_text(encoding="utf-8")
+    resp = HttpResponse(content, content_type="text/javascript; charset=utf-8")
+    resp["Cache-Control"] = "no-store"
+    resp["X-Content-Type-Options"] = "nosniff"
+    if (request.GET.get("download") or "").strip() == "1":
+        resp["Content-Disposition"] = 'attachment; filename="myblog_markdown_importer.user.js"'
+    return resp
+
+
+@never_cache
+@require_GET
+def userscript_public_view(request):
+    """公开只读脚本安装/更新直链，专为 AdGuard 后台无 Cookie 拉取 URL 与一键更新设计。"""
+    return build_userscript_http_response(request)
 
 
 @csrf_exempt
@@ -263,10 +304,88 @@ def job_detail_view(request, job_id: uuid.UUID):
 def job_asset_upload_view(request, job_id: uuid.UUID):
     try:
         actor, _, _ = _enforce_auth_and_csrf(request)
-        asset_key = (request.POST.get("asset_key") or request.GET.get("asset_key") or "").strip()
-        if not asset_key:
-            return _error_response("missing_asset_key", "必须指定 asset_key。", status=422)
-        uploaded_file = request.FILES.get("file")
+        content_type = (request.content_type or "").lower()
+        if "application/json" in content_type:
+            # 兼容 AdGuard 等既无法可靠序列化 FormData、单次 GM_xmlhttpRequest 又有约 64 KiB 负载上限的扩展环境：
+            # 支持单次或分片（每片 <= 24 KiB 原始字节）JSON Base64 上传，
+            # 解码后仍完整进入 upload_import_asset 执行精确大小、SHA-256 与图片/文档表单安全校验。
+            data = _parse_json_body(request)
+            asset_key = str(data.get("asset_key") or request.GET.get("asset_key") or "").strip()
+            if not asset_key:
+                return _error_response("missing_asset_key", "必须指定 asset_key。", status=422)
+            raw_b64 = str(data.get("content_base64") or "").strip()
+            if not raw_b64:
+                return _error_response("missing_file", "未收到上传文件（缺少 content_base64）。", status=422)
+            try:
+                raw_bytes = base64.b64decode(raw_b64, validate=True)
+            except Exception:
+                return _error_response("invalid_base64", "上传文件的 Base64 编码无效。", status=422)
+            filename = str(data.get("filename") or asset_key.split("/")[-1] or "asset.bin").strip()[:255]
+            file_ct = str(data.get("content_type") or "application/octet-stream").strip()[:120]
+
+            try:
+                total_chunks = int(data.get("total_chunks") or 1)
+                chunk_index = int(data.get("chunk_index") or 0)
+                chunk_offset = int(data.get("chunk_offset") or 0)
+            except (TypeError, ValueError):
+                return _error_response("invalid_chunk_params", "分片参数必须为整数。", status=422)
+
+            if total_chunks > 1:
+                if chunk_index < 0 or chunk_index >= total_chunks or total_chunks > 600:
+                    return _error_response("invalid_chunk_index", "分片索引超出合法范围。", status=422)
+                if len(raw_bytes) > 64 * 1024:
+                    return _error_response("chunk_too_large", "单个 Base64 分片大小超过 64 KiB 上限。", status=413)
+                job = ImportJob.objects.filter(job_id=job_id, actor=actor).first()
+                if not job:
+                    return _error_response("job_not_found", "导入作业不存在。", status=404)
+                asset_meta = ImportAsset.objects.filter(job=job, asset_key=asset_key).first()
+                if not asset_meta:
+                    return _error_response("asset_not_in_manifest", f"资源不在已确认清单中: {asset_key}", status=422)
+
+                chunk_dir = Path(tempfile.gettempdir()) / "myblog_md_import_chunks"
+                chunk_dir.mkdir(parents=True, exist_ok=True)
+                key_hash = hashlib.sha256(asset_key.encode("utf-8")).hexdigest()[:24]
+                part_path = chunk_dir / f"{job.job_id.hex}_{key_hash}.part"
+
+                if chunk_index == 0:
+                    if len(raw_bytes) > asset_meta.expected_size:
+                        return _error_response("asset_size_mismatch", f"文件大小超出预检声明: {asset_key}", status=422)
+                    part_path.write_bytes(raw_bytes)
+                    current_size = len(raw_bytes)
+                else:
+                    if not part_path.is_file():
+                        return _error_response("chunk_missing_prefix", "缺少前置分片，请重新上传该资源。", status=409)
+                    existing_size = part_path.stat().st_size
+                    if chunk_offset != existing_size:
+                        part_path.unlink(missing_ok=True)
+                        return _error_response("chunk_offset_mismatch", "分片偏移不一致，请重试上传。", status=409)
+                    if existing_size + len(raw_bytes) > asset_meta.expected_size:
+                        part_path.unlink(missing_ok=True)
+                        return _error_response("asset_size_mismatch", f"累计分片大小超出预检声明: {asset_key}", status=422)
+                    with part_path.open("ab") as fh:
+                        fh.write(raw_bytes)
+                    current_size = existing_size + len(raw_bytes)
+
+                if chunk_index + 1 < total_chunks:
+                    return JsonResponse(
+                        {
+                            "asset_key": asset_key,
+                            "chunk_received": chunk_index,
+                            "total_chunks": total_chunks,
+                            "bytes_received": current_size,
+                        }
+                    )
+                try:
+                    raw_bytes = part_path.read_bytes()
+                finally:
+                    part_path.unlink(missing_ok=True)
+
+            uploaded_file = SimpleUploadedFile(filename, raw_bytes, content_type=file_ct)
+        else:
+            asset_key = (request.POST.get("asset_key") or request.GET.get("asset_key") or "").strip()
+            if not asset_key:
+                return _error_response("missing_asset_key", "必须指定 asset_key。", status=422)
+            uploaded_file = request.FILES.get("file")
         asset_row = upload_import_asset(
             actor=actor,
             job_id=job_id,

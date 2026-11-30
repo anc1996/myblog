@@ -24,6 +24,100 @@ from .errors import LLMProviderError
 _GENERIC_TAGS = {"技术", "博客", "文章", "教程", "笔记", "分享", "总结", "开发", "编程"}
 _TAG_SPLIT_RE = re.compile(r"[,，、;；]+")
 _FILENAME_PREFIX_RE = re.compile(r"^(?:(?:\d{4}[-_.]\d{1,2}[-_.]\d{1,2}[-_. ]+)|(?:\d{1,4}[-_. ]+))+")
+_HAS_WORD_CHAR_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+_NOISY_PREFIX_HEX_RE = re.compile(r"^(?:tag|pg|test|qa|tmp|demo|item|slug|post|doc)[-_]?[0-9a-f]{4,}$", re.IGNORECASE)
+_NOISY_DASH_HEX_RE = re.compile(r"[-_]([0-9a-f]{4,})$", re.IGNORECASE)
+_NOISY_WORD_HEX_RE = re.compile(r"^[A-Za-z]{3,}?([a-f][0-9][0-9a-f]{2,}|[0-9][a-f][0-9a-f]{2,})$", re.IGNORECASE)
+
+
+def _is_mixed_hex_token(token: str) -> bool:
+    """判断 4 位及以上十六进制片段是否同时含数字与 a-f 字母（典型随机哈希后缀，如 b964 / 02ecd1 / 3a56d）。"""
+    if len(token) < 4:
+        return False
+    has_digit = any(ch.isdigit() for ch in token)
+    has_hex_alpha = any(ch.lower() in "abcdef" for ch in token)
+    return has_digit and has_hex_alpha
+
+
+def is_noisy_tag(tag: str) -> bool:
+    """
+    识别并过滤测试随机标签与无意义乱码标签（如 tag-008f3d、PG-02ecd1、ComboTagb964、Djangob9682、+++），
+    同时完整放行合法技术/业务标签（如 PostgreSQL18、SHA256、Base64、HTML5、IPv6、OAuth2、51CTO、2026）。
+    """
+    clean = unicodedata.normalize("NFKC", str(tag or "")).strip()
+    if len(clean) < 2 or not _HAS_WORD_CHAR_RE.search(clean):
+        return True
+    if _NOISY_PREFIX_HEX_RE.match(clean):
+        return True
+    m_dash = _NOISY_DASH_HEX_RE.search(clean)
+    if m_dash and _is_mixed_hex_token(m_dash.group(1)):
+        return True
+    m_word = _NOISY_WORD_HEX_RE.match(clean)
+    if m_word and _is_mixed_hex_token(m_word.group(1)):
+        return True
+    return False
+
+
+def _select_relevant_vocab_for_prompt(
+    markdown_text: str,
+    vocabulary_tags: list[str],
+    *,
+    limit: int = 80,
+) -> tuple[list[str], int]:
+    """
+    从全站词库中筛选干净且与本文最相关的候选标签注入提示词，避免按 ASCII 字典序硬截断
+    把所有中文标签截掉、反把测试随机标签（tag-xxxxxx）塞满上下文。
+    返回 (精选候选词库列表, 正文直接命中个数)。
+    """
+    sample_lower = (markdown_text or "")[:120_000].casefold()
+    clean_unique: list[str] = []
+    seen_cf: set[str] = set()
+    for raw in vocabulary_tags or []:
+        t = unicodedata.normalize("NFKC", str(raw or "")).strip()
+        if not t or len(t) > 30 or t.casefold() in _GENERIC_TAGS or is_noisy_tag(t):
+            continue
+        cf = t.casefold()
+        if cf in seen_cf:
+            continue
+        seen_cf.add(cf)
+        clean_unique.append(t)
+
+    if not clean_unique:
+        return [], 0
+
+    hit_scored: list[tuple[int, int, str]] = []
+    rest_cjk: list[str] = []
+    rest_other: list[str] = []
+    for t in clean_unique:
+        cf = t.casefold()
+        if re.match(r"^[A-Za-z0-9_+#.-]+$", t):
+            hits = len(re.findall(rf"(?<![A-Za-z0-9_]){re.escape(cf)}(?![A-Za-z0-9_])", sample_lower))
+        else:
+            hits = sample_lower.count(cf)
+        if hits > 0:
+            hit_scored.append((hits, len(t), t))
+        elif any("\u4e00" <= ch <= "\u9fff" for ch in t):
+            rest_cjk.append(t)
+        else:
+            rest_other.append(t)
+
+    hit_scored.sort(key=lambda x: (-x[0], -x[1], x[2]))
+    selected = [t for _, _, t in hit_scored[:limit]]
+    direct_hits = len(selected)
+
+    # 剩余名额优先均衡补充中文标签与少量英文标签，避免中文词库被 ASCII 排序挤出
+    rem = limit - len(selected)
+    if rem > 0:
+        cjk_quota = min(len(rest_cjk), max(rem // 2, rem - min(len(rest_other), 15)))
+        selected.extend(rest_cjk[:cjk_quota])
+        rem = limit - len(selected)
+        if rem > 0:
+            selected.extend(rest_other[:rem])
+            rem = limit - len(selected)
+            if rem > 0 and len(rest_cjk) > cjk_quota:
+                selected.extend(rest_cjk[cjk_quota : cjk_quota + rem])
+
+    return selected[:limit], direct_hits
 
 _BASE_METADATA_PROPERTIES: dict[str, dict[str, Any]] = {
     "title": {"type": "string"},
@@ -152,6 +246,7 @@ def _build_instructions(
     vocabulary_tags: list[str],
     allow_new_tags: bool,
     extra_schema_properties: dict[str, dict[str, Any]] | None,
+    markdown_text: str = "",
 ) -> str:
     persona = (system_persona or "").strip()[:2000] or "你是专业严谨的中文内容编辑与知识库整理助手。"
     fp = field_prompts or {}
@@ -191,12 +286,27 @@ def _build_instructions(
         lines.append(f"- 补充要求: {extra_rule}")
 
     if vocabulary_tags:
-        # 控制候选词库注入长度，防止占用过多上下文窗口
-        sample_vocab = ", ".join(vocabulary_tags[:120])
+        # 按正文相关性与去噪规则挑选候选词库，防止随机测试标签或 ASCII 排序挤掉中文业务标签
+        selected_vocab, direct_hits = _select_relevant_vocab_for_prompt(
+            markdown_text,
+            vocabulary_tags,
+            limit=80 if allow_new_tags else 120,
+        )
+        if allow_new_tags and direct_hits == 0:
+            selected_vocab = selected_vocab[:40]
+        sample_vocab = ", ".join(selected_vocab)
         if allow_new_tags:
-            lines.append(f"- 站内优先标签词库（优先复用，必要时可补充少量精准新词）：{sample_vocab}")
+            if sample_vocab:
+                lines.append(
+                    f"- 站内参考标签词库（仅当与本文主题高度相关时复用；若无贴合词请直接根据正文提炼精准新标签，严禁强行套用无关标签或输出随机字母数字编号）：{sample_vocab}"
+                )
+            else:
+                lines.append("- 请直接根据正文核心主题提炼 2-5 个简洁精准的中文或专业技术标签，严禁输出随机字母数字编号。")
         else:
-            lines.append(f"- 站内标签词库（请优先从中挑选最贴合的标签）：{sample_vocab}")
+            if sample_vocab:
+                lines.append(f"- 站内标签词库（请仅从中挑选与本文主题确实贴合的标签，无关词宁缺毋滥）：{sample_vocab}")
+            else:
+                lines.append("- 当前站点未提供有效候选标签词库，tags 请保持为空数组 []。")
     elif not allow_new_tags:
         lines.append("- 当前站点未开启自动新建标签，tags 请保持为空数组 []。")
 
@@ -241,7 +351,7 @@ def _local_deterministic_fallback(
             clean_v = str(vtag or "").strip()
             if len(clean_v) < 2 or clean_v.casefold() in _GENERIC_TAGS:
                 continue
-            if re.match(r"^tag-[0-9a-f]{4,}$", clean_v, re.IGNORECASE):
+            if is_noisy_tag(clean_v):
                 continue
             cf = clean_v.casefold()
             if cf in seen_cf:
@@ -320,7 +430,7 @@ def _validate_ai_json(
     cleaned_tags = [
         t
         for t in normalize_tags_list(raw_tags)
-        if t.casefold() not in _GENERIC_TAGS and len(t) <= 30
+        if t.casefold() not in _GENERIC_TAGS and len(t) <= 30 and not is_noisy_tag(t)
     ]
 
     # 严格区分站内已有标签与模型建议新词；
@@ -400,6 +510,7 @@ def generate_metadata_with_fallback(
         vocabulary_tags=vocab,
         allow_new_tags=allow_new_tags,
         extra_schema_properties=extra_schema_properties,
+        markdown_text=markdown_text,
     )
     json_schema = _build_metadata_json_schema(
         extra_schema_properties=extra_schema_properties,

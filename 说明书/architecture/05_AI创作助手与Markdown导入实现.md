@@ -64,6 +64,9 @@
   - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
   - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
   - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
+- **浏览器扩展脚本（`tools/userscript/`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
+  - 采用「声明式规则 `rules/sites.json`（46 条 `@match` 涵盖技术社区与党政政务媒体 + 多版式 `variants`）+ 模块化 `src/core/`（纯 JS SHA-256 兜底 / 三层抗改版提取与公式·代码块·复杂表格清洗 / `GM_xmlhttpRequest`+`GM.xmlHttpRequest` 兼容客户端 / 闭模式 Shadow DOM 弹窗）+ 零依赖纯 Python 拼装脚本 `scripts/build_userscript.py`」架构，成品单文件输出至 `tools/userscript/myblog_markdown_importer.user.js`；
+  - 提供免浏览器 Cookie 的只读安装/更新直链 `/api/markdown-import/userscript/myblog_markdown_importer.user.js`（`text/javascript`、`no-store`、`nosniff`），原生支持 **AdGuard「通过 URL 导入扩展」与自动检查更新**，并在后台 `/admin/markdown-import/tokens/` 提供一键复制直链、直接打开与本地下载入口（脚本本身不含任何密钥，导入仍强制校验 Bearer 令牌或配对码）；日常维护见 `说明书/operations/04_浏览器油猴导入脚本维护与适配指南.md`。
 
 ---
 

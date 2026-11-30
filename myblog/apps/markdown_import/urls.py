@@ -14,4 +14,5 @@ urlpatterns = [
     path("jobs/<uuid:job_id>/commit/", views.job_commit_view, name="job_commit"),
     path("ai/templates/", views.ai_templates_view, name="ai_templates"),
     path("ai/suggest/", views.ai_suggest_view, name="ai_suggest"),
+    path("userscript/myblog_markdown_importer.user.js", views.userscript_public_view, name="userscript_public"),
 ]
