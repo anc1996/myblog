@@ -47,6 +47,8 @@
 | Tab / 入口 | 接口端点 | 核心能力与安全保护 |
 | --- | --- | --- |
 | **1. 元数据（第 1 期）** | `POST /admin/content-ai/editor/generate/` | 严读当前屏幕 `body` 实时纯文本（不读旧 `intro` 或数据库），10 万字四区采样 + 脱敏 + 三级折半降级 + 本地兜底；按栏目祖先链 → 页面类型 → 站点默认自动选中 10 套预置模板（`init_ai_prompt_presets --with-bindings`）；区分站内规范标签与建议新词；`BlogPage.intro` 空时一键插单块、非空仅对比复制；新建页回填标题自动经 `w-sync` 联动生成 `slug`；冲突感知撤销 |
+
+> **全站 AI 标签词库去噪（共享 `content_ai/engine/service.py`）**：通过 `is_noisy_tag()` 与 `_select_relevant_vocab_for_prompt()` 自动过滤开发/测试库残留的随机十六进制噪声标签（如 `tag-008f3d`、`PG-02ecd1`、`ComboTagb964`、`+++` 等，同时完整保留 `PostgreSQL18`/`SHA256`/`Base64`/`IPv6`/`51CTO` 等合法技术词），并按正文相关性与中英文均衡策略挑选候选词库注入提示词，避免 ASCII 排序截断中文业务标签，三端（后台抽屉 / 桌面 `.exe` / 浏览器扩展脚本）统一受益。
 | **2. 生成大纲（第 2 期）** | `POST /admin/content-ai/editor/outline/` | 5 套结构风格（通用长文 / 技术复盘 / 公文行测 / 实操指南 / 项目介绍）；安全追加到 `body` 末尾绝不覆盖已有积木；`GuidePage` 支持输出「导读 `lead` + 步骤 `step`」卡片并自动转为合法 Draftail `ContentState` JSON；支持撤销插入 |
 | **3. 段落改写（第 2 期）** | `POST /admin/content-ai/editor/rewrite/` | 一键读取当前 Vditor 选区或下拉载入单个 Markdown 块；6 种动作（润色 / 精简 / 扩写 / 严谨公文或技术风 / 纠错 / 转表格或列表）；发前将 `asset://` 等媒体引用替换为安全占位符、回传无损还原并检测丢图告警；服务端计算行级 Diff，前端提供「行级 Diff / 双栏对比」与冲突感知替换/撤销 |
 | **4. 发布体检（第 2 期）** | `POST /admin/content-ai/editor/structure-check/` | 毫秒级本地规则体检（标题/摘要/标签/封面/字数/标题跳级含代码块防误报/空章节/超长段/`TODO` 占位词）+ 页面适配器专属门禁预检（如指南缺 `step`/`topic`）+ 可选 AI 深度可读性审读；纯只读参考，不阻断发布校验 |
@@ -64,9 +66,10 @@
   - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
   - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
   - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
-- **浏览器扩展脚本（`tools/userscript/`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
-  - 采用「声明式规则 `rules/sites.json`（46 条 `@match` 涵盖技术社区与党政政务媒体 + 多版式 `variants`）+ 模块化 `src/core/`（纯 JS SHA-256 兜底 / 三层抗改版提取与公式·代码块·复杂表格清洗 / `GM_xmlhttpRequest`+`GM.xmlHttpRequest` 兼容客户端 / 闭模式 Shadow DOM 弹窗）+ 零依赖纯 Python 拼装脚本 `scripts/build_userscript.py`」架构，成品单文件输出至 `tools/userscript/myblog_markdown_importer.user.js`；
-  - 提供免浏览器 Cookie 的只读安装/更新直链 `/api/markdown-import/userscript/myblog_markdown_importer.user.js`（`text/javascript`、`no-store`、`nosniff`），原生支持 **AdGuard「通过 URL 导入扩展」与自动检查更新**，并在后台 `/admin/markdown-import/tokens/` 提供一键复制直链、直接打开与本地下载入口（脚本本身不含任何密钥，导入仍强制校验 Bearer 令牌或配对码）；日常维护见 `说明书/operations/04_浏览器油猴导入脚本维护与适配指南.md`。
+- **浏览器扩展脚本（`tools/userscript/`，当前 `v1.0.5`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
+  - 采用「声明式规则 `rules/sites.json`（34 组站点 / 46 条 `@match` 涵盖技术社区与党政政务媒体 + 多版式 `variants`）+ 模块化 `src/core/`（纯 JS SHA-256 兜底 / 三层抗改版提取与公式·代码块·复杂表格·人民网 `table.pci_c` 排版表拆解 / `GM_xmlhttpRequest`+`GM.xmlHttpRequest` 兼容客户端 / 闭模式 Shadow DOM 弹窗）+ 零依赖纯 Python 拼装脚本 `scripts/build_userscript.py`」架构，成品单文件输出至 `tools/userscript/myblog_markdown_importer.user.js`；
+  - **AdGuard 深度兼容与安全交互**：后端 `job_asset_upload_view` 额外支持 **24 KiB 分片 Base64 JSON 上传**（彻底绕开 AdGuard `GM_xmlhttpRequest` 无法序列化 `FormData` 及单包 ~64 KiB 上限，合并后仍严格走精确大小与 SHA-256 校验）；`catalog` 透出当前令牌归属用户名与 AI 权限；AI 补全遵循「空框自动填充，非空字段绝不直接覆盖，提供采用覆盖/追加合并/恢复原值确认条」；输出纯净正文不追加来源摘录尾注；
+  - 提供免浏览器 Cookie 的只读安装/更新直链 `/api/markdown-import/userscript/myblog_markdown_importer.user.js`（`text/javascript`、`no-store`、`nosniff`），原生支持 **AdGuard「通过 URL 导入扩展」与自动检查更新**，并在后台 `/admin/markdown-import/tokens/` 提供一键复制直链、直接打开与本地下载入口；日常维护见 `说明书/operations/04_浏览器油猴导入脚本维护与适配指南.md`。
 
 ---
 

@@ -1,13 +1,13 @@
 # myblog 当前未完成事项与上线推进路线图（唯一待办总表）
 
-> **更新日期**：2026-11-29
+> **更新日期**：2026-11-30（对照最新代码提交 `94e9c4f` 全量核对）
 > **规则**：全项目所有“还没做、待验证、准备上线再做”的事项**只维护在这 1 份文件**。每完成一项立即划掉并同步到对应 `architecture/` 或 `operations/` 活文档。
 
 ---
 
 ## 一、 正式上线切站前必做（P0，当前仅剩上线期实操）
 
-*(说明：早期规划的 P0-1 公开权限收口、P0-2 ETL 安全护栏、P0-3 三库联合备份恢复演练、P0-4 原生生产配置均已完成并推送至 `origin/main`。)*
+*(说明：早期规划的 P0-1 公开权限收口、P0-2 ETL 安全护栏、P0-3 三库联合备份恢复演练、P0-4 原生生产配置，以及旧站《二十大报告》1 处无效本地截图清理均已完成并推送至 `origin/main`。)*
 
 - [ ] **1. 正式服务器 Nginx + HTTPS + 受控媒体代理实测（原第 5 步）**
   - 按 `infra/deploy/nginx-myblog.conf.example` 配置线上 HTTPS 与内部 `location /internal-rustfs/`（带私有 S3 SigV4 代理）；
@@ -17,14 +17,12 @@
   - 生成生产专用 `DJANGO_SECRET_KEY` 与 **`CONTENT_AI_ENCRYPTION_KEYS`**（`python manage.py generate_ai_encryption_key`），并与数据库备份分开保存；
   - 执行 `migrate`、`setup_author_roles`、`init_ai_prompt_presets --with-bindings` 与 `collectstatic`；
   - 若需正式切入旧站 `wagtailblog3` 最新生产数据，先授权从 `192.168.20.2` 重新导出 v2 快照，再按 `operations/02_旧站数据迁入_ETL实操手册.md` 执行 `--dry-run` → `--apply` → `--reconcile`。
-- [x] **3. 旧站 1 处未上传本地截图已处置完成**
-  - 已从暂存库（`:8001`）《二十大报告》（`page_id=328` / 旧 `page_id=448`）正文中删除无效本地截图行并重新发布（`live_revision_id=1273`）。
 
 ---
 
 ## 二、 运营与体验收尾（P1，上线前后陆续补齐）
 
-*(说明：原 P1-1 测试隔离 447/447、P1-3 前端样式清理与 404/500 中文化、AI 创作助手第 1–3 期、音视频 4GB 零 OOM 流式 Range 206 + 连接池防泄漏、四格式字幕/歌词/会议转写、4GB 大文件 8 MiB 分片断点续传与后台「音视频中心」三栏统一工作台均已完成并推送。)*
+*(说明：以下功能均已开发验收并推送至 `origin/main`：测试隔离与全量回归、前端视觉收尾与 404/500 中文化、AI 创作助手第 1–3 期与全站 AI 标签词库去噪、音视频 4GB 零 OOM 流式 Range 206 + 四格式字幕/歌词 + 8 MiB 分片断点续传 + 配额护栏 + 后台「音视频中心」三栏工作台、社交媒体 14 平台自动图标识别与数据分析漏斗抽屉修复、Windows 桌面 Markdown 导入 `.exe` 动态字段/AI 模板/批量导入升级、AdGuard/油猴浏览器扩展脚本 `v1.0.5` 与专门维护手册。)*
 
 - [ ] **1. 数据分析定时结算与真实流量验收（原第 9 步）**
   - 在生产服务器配置 `cron` / `systemd timer` 每日定时运行 `python -B manage.py settle_analytics --settings=myblog.settings.production`；
@@ -32,10 +30,7 @@
 - [ ] **2. 跨设备真机与手工交互补测（原第 7 步）**
   - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放、进度条拖动、视频 CC 字幕切换与音频同步字幕/歌词面板；
   - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
-  - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”；
-  - 在 Windows 实操打包后的 Markdown 导入 GUI + 真实 AI 通道导一篇长文。
-- [x] **3. 4GB 大文件后台分片断点续传与配额护栏（音视频第 2 期已完成）**
-  - 已落地 `site_settings.MediaUploadSettings`（全局单例 GiB/MiB 后台软配额 + `.env` 10 GiB 硬上限双层护栏）、`media_library.MediaUploadSession` 与 RustFS 8 MiB S3 Multipart 断点续传（含 MP3 大封面 ID3v2 与非 FastStart MP4 容器校验）及 `cleanup_abandoned_media_uploads` 清理命令（原提案已归档至 `说明书/archive/`）。
+  - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”。
 
 ---
 
