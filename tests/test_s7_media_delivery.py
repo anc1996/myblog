@@ -246,5 +246,37 @@ class S7MediaDeliveryTests(TestCase):
             self.assertEqual(res.status_code, 200)
             self.assertIn("X-Accel-Redirect", res)
             self.assertIn(img.file.name, res["X-Accel-Redirect"])
+            self.assertEqual(res.get("Cache-Control"), "public, max-age=3600")
+
+        img.delete()
+
+    def test_rendition_x_accel_redirect_quotes_non_ascii_key(self):
+        from django.test import override_settings
+        from django.contrib.auth.models import AnonymousUser
+        from media_library.models import CustomImage, CustomRendition, VisibilityChoices
+        from media_library.delivery import serve_rendition_asset
+
+        img = CustomImage.objects.create(
+            title="中文缩略图代理测试",
+            public_id=uuid4(),
+            visibility=VisibilityChoices.PUBLIC,
+            file=create_dummy_png("屏幕截图_测试.png"),
+        )
+        rendition = img.get_rendition("width-10")
+        # 模拟从旧站迁入的历史中文/空格文件名派生图记录
+        CustomRendition.objects.filter(pk=rendition.pk).update(file="images/屏幕截图 测试.width-10.png")
+        req = self.factory.get(f"/media-gateway/rendition/{rendition.id}/", HTTP_HOST="localhost")
+        req.user = AnonymousUser()
+
+        with override_settings(USE_X_ACCEL_REDIRECT=True):
+            res = serve_rendition_asset(req, rendition.id)
+            self.assertEqual(res.status_code, 200)
+            accel = res["X-Accel-Redirect"]
+            self.assertTrue(accel.startswith("/internal-rustfs/"))
+            self.assertTrue(accel.isascii(), f"X-Accel-Redirect must be percent-encoded ASCII: {accel}")
+            self.assertEqual(
+                accel,
+                "/internal-rustfs/images/%E5%B1%8F%E5%B9%95%E6%88%AA%E5%9B%BE%20%E6%B5%8B%E8%AF%95.width-10.png",
+            )
 
         img.delete()

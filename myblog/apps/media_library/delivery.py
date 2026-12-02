@@ -437,6 +437,8 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
         response["X-Accel-Redirect"] = f"/internal-rustfs/{encoded_key}"
         response["Accept-Ranges"] = "bytes"
         _apply_document_security_headers(response, asset_type, asset, file_name)
+        if asset_type != "document" and getattr(asset, "visibility", None) == VisibilityChoices.PUBLIC:
+            response.setdefault("Cache-Control", "public, max-age=3600")
         _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
         return response
 
@@ -580,7 +582,8 @@ def serve_rendition_asset(request, rendition_id: int):
 
     if getattr(settings, "USE_X_ACCEL_REDIRECT", False):
         response = HttpResponse(content_type=content_type)
-        response["X-Accel-Redirect"] = f"/internal-rustfs/{file_name}"
+        encoded_key = quote(file_name.lstrip("/"), safe="/")
+        response["X-Accel-Redirect"] = f"/internal-rustfs/{encoded_key}"
         response["Cache-Control"] = cache_control
         return response
 

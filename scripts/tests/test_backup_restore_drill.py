@@ -22,6 +22,8 @@ class BackupRestoreDrillSafetyTests(unittest.TestCase):
         for bad_pg, bad_mongo, bad_bucket in (
             ("myblog_dev", "myblog_drill_tmp", "myblog-drill-tmp"),
             ("myblog_staging", "myblog_drill_tmp", "myblog-drill-tmp"),
+            ("myblog_prod", "myblog_drill_tmp", "myblog-drill-tmp"),
+            ("myblog_drill_tmp", "myblog_drill_tmp", "myblog-prod"),
             ("myblog_drill_tmp", "myblog_staging", "myblog-drill-tmp"),
             ("myblog_drill_tmp", "myblog_drill_tmp", "myblog-staging"),
             ("myblog_drill_tmp", "myblog_drill_tmp", "myblog-dev"),
@@ -46,10 +48,64 @@ class BackupRestoreDrillSafetyTests(unittest.TestCase):
             {"MONGO_USER": "root", "MONGO_PASSWORD": "x", "MONGO_AUTH_SOURCE": "admin"},
             source_mongo="myblog_staging",
             target_mongo="myblog_drill_tmp",
+            backend="docker",
         )
         self.assertIn("--nsInclude=myblog_staging.*", cmd)
         self.assertIn("--nsFrom=myblog_staging.*", cmd)
         self.assertIn("--nsTo=myblog_drill_tmp.*", cmd)
+        self.assertEqual(cmd[0], "docker")
+
+    def test_native_backend_commands_and_prune_old_backups(self):
+        cfg = {
+            "POSTGRES_HOST": "192.168.20.5",
+            "POSTGRES_PORT": "5432",
+            "POSTGRES_USER": "myblog_prod_app",
+            "POSTGRES_PASSWORD": "secret-app-pw",
+            "MONGO_HOST": "192.168.20.5",
+            "MONGO_PORT": "27017",
+            "MONGO_USER": "root",
+            "MONGO_PASSWORD": "secret-mongo-pw",
+            "MONGO_AUTH_SOURCE": "admin",
+        }
+        with patch.object(drill, "_find_native_binary", side_effect=lambda name: f"/usr/local/bin/{name}"):
+            self.assertEqual(drill.resolve_backend("auto"), "native")
+            pg_cmd, pg_env = drill.build_pg_dump_command(cfg, source_pg="myblog_prod", backend="native")
+            self.assertEqual(pg_cmd[0], "/usr/local/bin/pg_dump")
+            self.assertIn("--no-owner", pg_cmd)
+            self.assertIn("--no-privileges", pg_cmd)
+            self.assertNotIn("secret-app-pw", " ".join(pg_cmd))
+            self.assertEqual(pg_env["PGPASSWORD"], "secret-app-pw")
+
+            mg_cmd = drill.build_mongorestore_command(
+                cfg,
+                source_mongo="myblog_prod",
+                target_mongo="myblog_drill_tmp",
+                backend="native",
+            )
+            self.assertEqual(mg_cmd[0], "/usr/local/bin/mongorestore")
+            self.assertIn("--host", mg_cmd)
+            self.assertIn("192.168.20.5", mg_cmd)
+            self.assertIn("--nsTo=myblog_drill_tmp.*", mg_cmd)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            for name in ("prod_20261201_030000", "prod_20261202_030000", "prod_20261203_030000"):
+                d = root / name
+                d.mkdir()
+                (d / "backup_manifest.json").write_text("{}", encoding="utf-8")
+            # 无清单目录与不匹配前缀目录绝不能被误删
+            (root / "prod_keep_no_manifest").mkdir()
+            other = root / "other_20261201_000000"
+            other.mkdir()
+            (other / "backup_manifest.json").write_text("{}", encoding="utf-8")
+
+            removed = drill.prune_old_backups(root, keep_last=2, prefix="prod_")
+            self.assertEqual(removed, ["prod_20261201_030000"])
+            self.assertFalse((root / "prod_20261201_030000").exists())
+            self.assertTrue((root / "prod_20261202_030000").exists())
+            self.assertTrue((root / "prod_20261203_030000").exists())
+            self.assertTrue((root / "prod_keep_no_manifest").exists())
+            self.assertTrue(other.exists())
 
     def test_source_mismatch_aborts_before_cleanup_or_restore(self):
         with tempfile.TemporaryDirectory() as tmpdir:

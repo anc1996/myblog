@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any
@@ -40,6 +41,8 @@ _FORBIDDEN_RESTORE_TARGETS = {
     "myblog-dev",
     "myblog_staging",
     "myblog-staging",
+    "myblog_prod",
+    "myblog-prod",
     "myblog_test",
     "myblog-test",
     "test_myblog",
@@ -53,6 +56,36 @@ _FORBIDDEN_RESTORE_TARGETS = {
 }
 _SAFE_DB_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{2,62}$")
 _SAFE_BUCKET_IDENT_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}$")
+_VALID_BACKENDS = {"auto", "native", "docker"}
+_NATIVE_BIN_CANDIDATES = {
+    "pg_dump": ("/usr/lib/postgresql/18/bin/pg_dump", "/usr/bin/pg_dump", "/usr/local/bin/pg_dump"),
+    "pg_restore": ("/usr/lib/postgresql/18/bin/pg_restore", "/usr/bin/pg_restore", "/usr/local/bin/pg_restore"),
+    "mongodump": ("/usr/local/bin/mongodump", "/usr/bin/mongodump"),
+    "mongorestore": ("/usr/local/bin/mongorestore", "/usr/bin/mongorestore"),
+}
+
+
+def _find_native_binary(name: str) -> str | None:
+    """查找本机原生数据库备份/恢复工具路径，优先 PATH 与 PostgreSQL 18 安装目录。"""
+    for cand in _NATIVE_BIN_CANDIDATES.get(name, ()):
+        if Path(cand).is_file() and os.access(cand, os.X_OK):
+            return cand
+    return shutil.which(name)
+
+
+def resolve_backend(backend: str = "auto") -> str:
+    """解析执行模式：auto 自动在 native（本机直连）与 docker（旧容器模式）间选择。"""
+    mode = (backend or "auto").strip().lower()
+    if mode not in _VALID_BACKENDS:
+        raise ValueError(f"不支持的 backend 模式: {backend!r}（仅允许 auto / native / docker）")
+    if mode == "docker":
+        return "docker"
+    missing = [name for name in ("pg_dump", "pg_restore", "mongodump", "mongorestore") if not _find_native_binary(name)]
+    if mode == "native":
+        if missing:
+            raise RuntimeError(f"native 模式缺少本机命令: {', '.join(missing)}")
+        return "native"
+    return "native" if not missing else "docker"
 
 
 def load_env_config(env_file: Path | str) -> dict[str, str]:
@@ -186,6 +219,141 @@ def _pg_connect(cfg: dict[str, str], dbname: str):
     )
 
 
+def _with_pg_admin_overrides(
+    cfg: dict[str, str],
+    *,
+    pg_admin_user: str | None = None,
+    pg_admin_password: str | None = None,
+) -> dict[str, str]:
+    """恢复演练需要 CREATE/DROP DATABASE 权限；允许显式传入或从环境变量读取管理员凭据，不改动原配置字典。"""
+    merged = dict(cfg)
+    admin_user = (pg_admin_user if pg_admin_user is not None else os.environ.get("BACKUP_PG_ADMIN_USER", "")).strip()
+    admin_pass = pg_admin_password if pg_admin_password is not None else os.environ.get("BACKUP_PG_ADMIN_PASSWORD")
+    if admin_user:
+        merged["POSTGRES_USER"] = admin_user
+    if admin_pass is not None and admin_pass != "":
+        merged["POSTGRES_PASSWORD"] = admin_pass
+    return merged
+
+
+def build_pg_dump_command(
+    cfg: dict[str, str],
+    *,
+    source_pg: str,
+    backend: str = "auto",
+) -> tuple[list[str], dict[str, str]]:
+    """构建 pg_dump 命令与子进程环境变量（native 模式通过 PGPASSWORD 环境变量传密，避免暴露命令行）。"""
+    if not _SAFE_DB_IDENT_RE.fullmatch(source_pg or ""):
+        raise ValueError(f"非法的 PostgreSQL 库名: {source_pg!r}")
+    mode = resolve_backend(backend)
+    env = os.environ.copy()
+    if mode == "native":
+        env["PGPASSWORD"] = cfg.get("POSTGRES_PASSWORD", "")
+        cmd = [
+            _find_native_binary("pg_dump") or "pg_dump",
+            "-h", cfg.get("POSTGRES_HOST", "127.0.0.1"),
+            "-p", str(cfg.get("POSTGRES_PORT", "5432") or "5432"),
+            "-U", cfg.get("POSTGRES_USER", "postgres"),
+            "-Fc",
+            "--no-owner",
+            "--no-privileges",
+            source_pg,
+        ]
+        return cmd, env
+    _assert_local_docker_endpoints(cfg)
+    cmd = [
+        "docker", "exec", "-i",
+        "-e", f"PGPASSWORD={cfg.get('POSTGRES_PASSWORD', '')}",
+        POSTGRES_CONTAINER,
+        "pg_dump",
+        "-h", "127.0.0.1",
+        "-p", "5432",
+        "-U", cfg.get("POSTGRES_USER", "postgres"),
+        "-Fc",
+        "--no-owner",
+        "--no-privileges",
+        source_pg,
+    ]
+    return cmd, env
+
+
+def build_pg_restore_command(
+    cfg: dict[str, str],
+    *,
+    target_pg: str,
+    backend: str = "auto",
+) -> tuple[list[str], dict[str, str]]:
+    """构建 pg_restore 命令与子进程环境变量。"""
+    if not _SAFE_DB_IDENT_RE.fullmatch(target_pg or ""):
+        raise ValueError(f"非法的 PostgreSQL 目标库名: {target_pg!r}")
+    mode = resolve_backend(backend)
+    env = os.environ.copy()
+    if mode == "native":
+        env["PGPASSWORD"] = cfg.get("POSTGRES_PASSWORD", "")
+        cmd = [
+            _find_native_binary("pg_restore") or "pg_restore",
+            "-h", cfg.get("POSTGRES_HOST", "127.0.0.1"),
+            "-p", str(cfg.get("POSTGRES_PORT", "5432") or "5432"),
+            "-U", cfg.get("POSTGRES_USER", "postgres"),
+            "--no-owner",
+            "--no-privileges",
+            f"--dbname={target_pg}",
+        ]
+        return cmd, env
+    _assert_local_docker_endpoints(cfg)
+    cmd = [
+        "docker", "exec", "-i",
+        "-e", f"PGPASSWORD={cfg.get('POSTGRES_PASSWORD', '')}",
+        POSTGRES_CONTAINER,
+        "pg_restore",
+        "-h", "127.0.0.1",
+        "-p", "5432",
+        "-U", cfg.get("POSTGRES_USER", "postgres"),
+        "--no-owner",
+        "--no-privileges",
+        f"--dbname={target_pg}",
+    ]
+    return cmd, env
+
+
+def build_mongodump_command(
+    cfg: dict[str, str],
+    *,
+    source_mongo: str,
+    backend: str = "auto",
+) -> list[str]:
+    """构建 mongodump 命令。"""
+    if not _SAFE_DB_IDENT_RE.fullmatch(source_mongo or ""):
+        raise ValueError(f"非法的 MongoDB 库名: {source_mongo!r}")
+    mode = resolve_backend(backend)
+    if mode == "native":
+        return [
+            _find_native_binary("mongodump") or "mongodump",
+            "--host", cfg.get("MONGO_HOST", "127.0.0.1"),
+            "--port", str(cfg.get("MONGO_PORT", "27017") or "27017"),
+            "--username", cfg.get("MONGO_USER", "root"),
+            "--password", cfg.get("MONGO_PASSWORD", ""),
+            "--authenticationDatabase", cfg.get("MONGO_AUTH_SOURCE", "admin"),
+            "--db", source_mongo,
+            "--archive",
+            "--gzip",
+        ]
+    _assert_local_docker_endpoints(cfg)
+    return [
+        "docker", "exec", "-i",
+        MONGO_CONTAINER,
+        "mongodump",
+        "--host", "127.0.0.1",
+        "--port", "27017",
+        "--username", cfg.get("MONGO_USER", "root"),
+        "--password", cfg.get("MONGO_PASSWORD", ""),
+        "--authenticationDatabase", cfg.get("MONGO_AUTH_SOURCE", "admin"),
+        "--db", source_mongo,
+        "--archive",
+        "--gzip",
+    ]
+
+
 def _mongo_client(cfg: dict[str, str]) -> MongoClient:
     return MongoClient(
         host=cfg.get("MONGO_HOST", "127.0.0.1"),
@@ -201,10 +369,13 @@ def run_backup(
     *,
     env_file: Path | str,
     backup_dir: Path,
+    backend: str = "auto",
 ) -> dict[str, Any]:
     """只读备份 PostgreSQL（custom dump）、MongoDB（gzip archive）与 RustFS 全量对象到 backup_dir。"""
     cfg = load_env_config(env_file)
-    _assert_local_docker_endpoints(cfg)
+    resolved_backend = resolve_backend(backend)
+    if resolved_backend == "docker":
+        _assert_local_docker_endpoints(cfg)
     src_pg = cfg["POSTGRES_DB"]
     src_mongo = cfg["MONGO_NAME"]
     src_bucket = cfg["S3_BUCKET"]
@@ -216,37 +387,15 @@ def run_backup(
 
     # 1. PostgreSQL pg_dump (-Fc) 流式输出到本地
     pg_dump_path = backup_dir / "postgres.dump"
-    pg_cmd = [
-        "docker", "exec", "-i",
-        "-e", f"PGPASSWORD={cfg.get('POSTGRES_PASSWORD', '')}",
-        POSTGRES_CONTAINER,
-        "pg_dump",
-        "-h", "127.0.0.1",
-        "-p", "5432",
-        "-U", cfg.get("POSTGRES_USER", "postgres"),
-        "-Fc",
-        src_pg,
-    ]
+    pg_cmd, pg_env = build_pg_dump_command(cfg, source_pg=src_pg, backend=resolved_backend)
     with pg_dump_path.open("wb") as fp:
-        pg_proc = subprocess.run(pg_cmd, stdout=fp, stderr=subprocess.PIPE, check=False)
+        pg_proc = subprocess.run(pg_cmd, env=pg_env, stdout=fp, stderr=subprocess.PIPE, check=False)
     if pg_proc.returncode != 0:
         raise RuntimeError(f"pg_dump failed: {pg_proc.stderr.decode('utf-8', 'replace')}")
 
     # 2. MongoDB mongodump (--archive --gzip) 流式输出到本地
     mongo_dump_path = backup_dir / "mongo.archive.gz"
-    mongo_cmd = [
-        "docker", "exec", "-i",
-        MONGO_CONTAINER,
-        "mongodump",
-        "--host", "127.0.0.1",
-        "--port", "27017",
-        "--username", cfg.get("MONGO_USER", "root"),
-        "--password", cfg.get("MONGO_PASSWORD", ""),
-        "--authenticationDatabase", cfg.get("MONGO_AUTH_SOURCE", "admin"),
-        "--db", src_mongo,
-        "--archive",
-        "--gzip",
-    ]
+    mongo_cmd = build_mongodump_command(cfg, source_mongo=src_mongo, backend=resolved_backend)
     with mongo_dump_path.open("wb") as fp:
         m_proc = subprocess.run(mongo_cmd, stdout=fp, stderr=subprocess.PIPE, check=False)
     if m_proc.returncode != 0:
@@ -267,14 +416,19 @@ def run_backup(
             seen_rel_paths.add(rel_posix)
             local_obj = _resolve_under_base(s3_dir, rel)
             local_obj.parent.mkdir(parents=True, exist_ok=True)
-            body = s3.get_object(Bucket=src_bucket, Key=key)["Body"].read()
+            resp = s3.get_object(Bucket=src_bucket, Key=key)
+            body = resp["Body"].read()
+            content_type = str(resp.get("ContentType") or "")
             local_obj.write_bytes(body)
-            s3_items.append({
+            item_entry: dict[str, Any] = {
                 "key": key,
                 "rel_path": rel_posix,
                 "size": len(body),
                 "sha256": hashlib.sha256(body).hexdigest(),
-            })
+            }
+            if content_type:
+                item_entry["content_type"] = content_type
+            s3_items.append(item_entry)
 
     s3_manifest = {
         "bucket": src_bucket,
@@ -289,6 +443,7 @@ def run_backup(
 
     manifest = {
         "created_at": datetime.now(timezone.utc).isoformat(),
+        "backend": resolved_backend,
         "source": {
             "postgres_db": src_pg,
             "mongo_db": src_mongo,
@@ -375,7 +530,11 @@ def _snapshot_pg_summary(cfg: dict[str, str], dbname: str) -> dict[str, Any]:
                 "media_library_customdocument",
                 "media_library_audio",
                 "media_library_video",
+                "media_library_mediasubtitletrack",
             ):
+                cur.execute("SELECT to_regclass(%s)", (f"public.{tbl}",))
+                if not cur.fetchone()[0]:
+                    continue
                 cur.execute(f"SELECT storage_key FROM {tbl} WHERE COALESCE(storage_key, '') <> ''")
                 storage_keys.extend(str(r[0]) for r in cur.fetchall())
     return {
@@ -400,6 +559,7 @@ def _cleanup_drill_targets(
     target_pg: str,
     target_mongo: str,
     target_bucket: str,
+    backend: str = "docker",
 ) -> None:
     assert_safe_drill_targets(
         source_pg=source_pg,
@@ -409,7 +569,8 @@ def _cleanup_drill_targets(
         target_mongo=target_mongo,
         target_bucket=target_bucket,
     )
-    _assert_local_docker_endpoints(cfg)
+    if backend == "docker":
+        _assert_local_docker_endpoints(cfg)
     with _pg_connect(cfg, "postgres") as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -439,16 +600,13 @@ def build_mongorestore_command(
     *,
     source_mongo: str,
     target_mongo: str,
+    backend: str = "auto",
 ) -> list[str]:
     """构建带严格 --nsInclude / --nsFrom / --nsTo 范围约束的 mongorestore 命令，绝不放行其他库集合。"""
     if not _SAFE_DB_IDENT_RE.fullmatch(source_mongo or "") or not _SAFE_DB_IDENT_RE.fullmatch(target_mongo or ""):
         raise ValueError(f"非法的 MongoDB 库名: source={source_mongo!r}, target={target_mongo!r}")
-    return [
-        "docker", "exec", "-i",
-        MONGO_CONTAINER,
-        "mongorestore",
-        "--host", "127.0.0.1",
-        "--port", "27017",
+    mode = resolve_backend(backend)
+    common_tail = [
         "--username", cfg.get("MONGO_USER", "root"),
         "--password", cfg.get("MONGO_PASSWORD", ""),
         "--authenticationDatabase", cfg.get("MONGO_AUTH_SOURCE", "admin"),
@@ -459,6 +617,54 @@ def build_mongorestore_command(
         f"--nsFrom={source_mongo}.*",
         f"--nsTo={target_mongo}.*",
     ]
+    if mode == "native":
+        return [
+            _find_native_binary("mongorestore") or "mongorestore",
+            "--host", cfg.get("MONGO_HOST", "127.0.0.1"),
+            "--port", str(cfg.get("MONGO_PORT", "27017") or "27017"),
+            *common_tail,
+        ]
+    _assert_local_docker_endpoints(cfg)
+    return [
+        "docker", "exec", "-i",
+        MONGO_CONTAINER,
+        "mongorestore",
+        "--host", "127.0.0.1",
+        "--port", "27017",
+        *common_tail,
+    ]
+
+
+def prune_old_backups(
+    backup_root: Path,
+    *,
+    keep_last: int,
+    prefix: str = "",
+) -> list[str]:
+    """
+    仅清理 backup_root 下带 backup_manifest.json 且匹配前缀的旧备份子目录，保留最新 keep_last 份。
+    拒绝符号链接与无清单目录，防止误删非备份文件。
+    """
+    if keep_last <= 0:
+        return []
+    root = Path(backup_root)
+    if not root.is_dir() or root.is_symlink():
+        return []
+    candidates: list[Path] = []
+    for child in root.iterdir():
+        if child.is_symlink() or not child.is_dir():
+            continue
+        if prefix and not child.name.startswith(prefix):
+            continue
+        if not (child / "backup_manifest.json").is_file():
+            continue
+        candidates.append(child)
+    candidates.sort(key=lambda p: p.name, reverse=True)
+    removed: list[str] = []
+    for stale in candidates[keep_last:]:
+        shutil.rmtree(stale)
+        removed.append(stale.name)
+    return removed
 
 
 def run_restore_drill(
@@ -469,10 +675,20 @@ def run_restore_drill(
     target_mongo: str = "myblog_drill_tmp",
     target_bucket: str = "myblog-drill-tmp",
     cleanup_after: bool = True,
+    backend: str = "auto",
+    pg_admin_user: str | None = None,
+    pg_admin_password: str | None = None,
 ) -> dict[str, Any]:
     """将 backup_dir 还原到完全隔离的临时库/桶并执行三端交叉核验。"""
     cfg = load_env_config(env_file)
-    _assert_local_docker_endpoints(cfg)
+    resolved_backend = resolve_backend(backend)
+    if resolved_backend == "docker":
+        _assert_local_docker_endpoints(cfg)
+    pg_admin_cfg = _with_pg_admin_overrides(
+        cfg,
+        pg_admin_user=pg_admin_user,
+        pg_admin_password=pg_admin_password,
+    )
     backup_dir = Path(backup_dir)
     manifest, s3_manifest = _verify_backup_artifacts(backup_dir)
     src_pg = manifest["source"]["postgres_db"]
@@ -500,16 +716,17 @@ def run_restore_drill(
 
     # 预清理并建出干净隔离演练库/桶
     _cleanup_drill_targets(
-        cfg,
+        pg_admin_cfg,
         source_pg=src_pg,
         source_mongo=src_mongo,
         source_bucket=src_bucket,
         target_pg=target_pg,
         target_mongo=target_mongo,
         target_bucket=target_bucket,
+        backend=resolved_backend,
     )
     try:
-        with _pg_connect(cfg, "postgres") as conn:
+        with _pg_connect(pg_admin_cfg, "postgres") as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     sql.SQL("CREATE DATABASE {} WITH ENCODING 'UTF8'").format(sql.Identifier(target_pg))
@@ -517,20 +734,13 @@ def run_restore_drill(
 
         # 1. PostgreSQL pg_restore
         pg_dump_path = backup_dir / "postgres.dump"
-        pg_restore_cmd = [
-            "docker", "exec", "-i",
-            "-e", f"PGPASSWORD={cfg.get('POSTGRES_PASSWORD', '')}",
-            POSTGRES_CONTAINER,
-            "pg_restore",
-            "-h", "127.0.0.1",
-            "-p", "5432",
-            "-U", cfg.get("POSTGRES_USER", "postgres"),
-            "--no-owner",
-            "--no-privileges",
-            f"--dbname={target_pg}",
-        ]
+        pg_restore_cmd, pg_restore_env = build_pg_restore_command(
+            pg_admin_cfg,
+            target_pg=target_pg,
+            backend=resolved_backend,
+        )
         with pg_dump_path.open("rb") as fp:
-            pr = subprocess.run(pg_restore_cmd, stdin=fp, stderr=subprocess.PIPE, check=False)
+            pr = subprocess.run(pg_restore_cmd, env=pg_restore_env, stdin=fp, stderr=subprocess.PIPE, check=False)
         if pr.returncode != 0:
             raise RuntimeError(f"pg_restore failed: {pr.stderr.decode('utf-8', 'replace')}")
 
@@ -540,6 +750,7 @@ def run_restore_drill(
             cfg,
             source_mongo=src_mongo,
             target_mongo=target_mongo,
+            backend=resolved_backend,
         )
         with mongo_dump_path.open("rb") as fp:
             mr = subprocess.run(mongo_restore_cmd, stdin=fp, stderr=subprocess.PIPE, check=False)
@@ -552,11 +763,14 @@ def run_restore_drill(
         for item in s3_manifest.get("objects", []):
             obj_path = _resolve_under_base(backup_dir / "s3_objects", item["rel_path"])
             raw = obj_path.read_bytes()
-            s3.put_object(Bucket=target_bucket, Key=item["key"], Body=raw)
+            put_kwargs: dict[str, Any] = {"Bucket": target_bucket, "Key": item["key"], "Body": raw}
+            if item.get("content_type"):
+                put_kwargs["ContentType"] = item["content_type"]
+            s3.put_object(**put_kwargs)
 
         # 4. 跨存储交叉核验：对比源库与恢复演练库、核验 Mongo 指针哈希、核验 S3 物理对象
         src_pg_sum = _snapshot_pg_summary(cfg, src_pg)
-        dst_pg_sum = _snapshot_pg_summary(cfg, target_pg)
+        dst_pg_sum = _snapshot_pg_summary(pg_admin_cfg, target_pg)
 
         count_keys = ("total_pages", "blog_total", "blog_live", "images", "documents", "comments", "pv_sum")
         pg_mismatches = {
@@ -620,6 +834,7 @@ def run_restore_drill(
         )
         return {
             "passed": passed,
+            "backend": resolved_backend,
             "source": {"postgres": src_pg, "mongo": src_mongo, "s3_bucket": src_bucket},
             "restored": {"postgres": target_pg, "mongo": target_mongo, "s3_bucket": target_bucket},
             "pg_counts": {k: dst_pg_sum[k] for k in count_keys},
@@ -646,13 +861,14 @@ def run_restore_drill(
     finally:
         if cleanup_after:
             _cleanup_drill_targets(
-                cfg,
+                pg_admin_cfg,
                 source_pg=src_pg,
                 source_mongo=src_mongo,
                 source_bucket=src_bucket,
                 target_pg=target_pg,
                 target_mongo=target_mongo,
                 target_bucket=target_bucket,
+                backend=resolved_backend,
             )
 
 
@@ -660,25 +876,63 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="myblog 三端联合备份与隔离恢复演练工具")
     parser.add_argument("--env-file", default=".env.staging", help="源环境配置（默认 .env.staging）")
     parser.add_argument(
+        "--backend",
+        choices=("auto", "native", "docker"),
+        default="auto",
+        help="执行模式：auto 自动探测本机原生命令或旧 Docker 容器（默认 auto）",
+    )
+    parser.add_argument(
         "--backup-dir",
-        default=str(ROOT_DIR / "output" / "backups" / datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")),
-        help="备份输出/读取目录（位于未追踪 output/）",
+        default=None,
+        help="显式指定单次备份输出/读取目录",
+    )
+    parser.add_argument(
+        "--backup-root",
+        default=None,
+        help="定时备份根目录（配合自动时间戳子目录与 --keep-last 轮转清理）",
+    )
+    parser.add_argument(
+        "--backup-prefix",
+        default="backup_",
+        help="配合 --backup-root 使用的子目录前缀（默认 backup_）",
+    )
+    parser.add_argument(
+        "--keep-last",
+        type=int,
+        default=0,
+        help="备份成功后在 --backup-root 下仅保留最新 N 份带清单的备份（默认 0 不清理）",
     )
     parser.add_argument("--backup", action="store_true", help="执行只读三端备份")
     parser.add_argument("--drill-restore", action="store_true", help="执行隔离恢复与交叉对账演练")
     parser.add_argument("--target-pg-db", default="myblog_drill_tmp")
     parser.add_argument("--target-mongo-db", default="myblog_drill_tmp")
     parser.add_argument("--target-s3-bucket", default="myblog-drill-tmp")
+    parser.add_argument("--pg-admin-user", default=None, help="恢复演练建/删库用 PG 管理员账号（默认沿用 env 或 BACKUP_PG_ADMIN_USER）")
+    parser.add_argument("--pg-admin-password", default=None, help="恢复演练建/删库用 PG 管理员密码")
     parser.add_argument("--keep-drill-targets", action="store_true", help="演练后保留临时隔离库/桶")
     args = parser.parse_args()
 
     if not (args.backup or args.drill_restore):
         parser.error("请至少指定 --backup 或 --drill-restore 之一。")
 
-    bdir = Path(args.backup_dir)
+    if args.backup_dir:
+        bdir = Path(args.backup_dir)
+    elif args.backup_root:
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        bdir = Path(args.backup_root) / f"{args.backup_prefix}{ts}"
+    else:
+        bdir = ROOT_DIR / "output" / "backups" / datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+
     out: dict[str, Any] = {}
     if args.backup:
-        out["backup"] = run_backup(env_file=args.env_file, backup_dir=bdir)
+        out["backup"] = run_backup(env_file=args.env_file, backup_dir=bdir, backend=args.backend)
+        out["backup_dir"] = str(bdir)
+        if args.keep_last > 0 and args.backup_root:
+            out["pruned_backups"] = prune_old_backups(
+                Path(args.backup_root),
+                keep_last=args.keep_last,
+                prefix=args.backup_prefix,
+            )
     if args.drill_restore:
         out["restore_drill"] = run_restore_drill(
             env_file=args.env_file,
@@ -687,6 +941,9 @@ def main() -> int:
             target_mongo=args.target_mongo_db,
             target_bucket=args.target_s3_bucket,
             cleanup_after=not args.keep_drill_targets,
+            backend=args.backend,
+            pg_admin_user=args.pg_admin_user,
+            pg_admin_password=args.pg_admin_password,
         )
     print(json.dumps(out, ensure_ascii=False, indent=2))
     if "restore_drill" in out and not out["restore_drill"]["passed"]:

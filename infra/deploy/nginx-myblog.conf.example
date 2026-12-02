@@ -32,18 +32,23 @@ server {
 
     # Django 鉴权后通过 X-Accel-Redirect: /internal-rustfs/<key> 内部转发给 RustFS
     # 注意：internal 指令确保外部访客不能直接请求 /internal-rustfs/ 绕过权限检查
-    # 重要：RustFS 桶默认全私有（无匿名读权限），X-Accel-Redirect 本身不附带 S3 SigV4 签名；
-    # 开启 USE_X_ACCEL_REDIRECT=1 前，上游 127.0.0.1:9001（或对应内网 S3 签名代理）必须完成 SigV4 签名与 Range 透传并在第 5 步实测。
-    location ~ ^/internal-rustfs/(.+)$ {
+    # 注意：使用前缀 location ^~ /internal-rustfs/ 配合末尾带斜杠的 proxy_pass，
+    # 可让 Nginx 正确保留 UTF-8 中文对象键的百分号编码；若桶为公有读（如内网生产桶）可直接指向 RustFS，
+    # 若桶为私有则上游需替换为带 SigV4 签名的内网 S3 代理。
+    location ^~ /internal-rustfs/ {
         internal;
-        proxy_pass http://127.0.0.1:9000/myblog-prod/$1;  # 第 5 步需替换为带 SigV4 签名的内网 S3 代理上游
+        proxy_pass http://127.0.0.1:9000/myblog-prod/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host 127.0.0.1:9000;
         proxy_set_header Range $http_range;
         proxy_set_header If-Range $http_if_range;
         proxy_buffering off;
         proxy_request_buffering off;
+        add_header X-Content-Type-Options "nosniff" always;
         proxy_hide_header x-amz-request-id;
         proxy_hide_header x-amz-id-2;
+        proxy_hide_header x-request-id;
     }
 
     location / {

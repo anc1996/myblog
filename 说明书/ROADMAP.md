@@ -31,8 +31,8 @@
   - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放、进度条拖动、视频 CC 字幕切换与音频同步字幕/歌词面板；
   - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
   - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”。
-- [ ] **3. 原生备份脚本适配（`scripts/backup_restore_drill.py`）**
-  - 现有 `scripts/backup_restore_drill.py` 仍调用旧 Docker 容器名执行 `pg_dump` / `mongodump`，待补充 20.5 本机原生直连模式并按需接入生产定时备份。
+- [x] **3. 原生备份脚本适配与生产每周定时备份（2026-12-02 已完成）**
+  - `scripts/backup_restore_drill.py` 已支持 `--backend auto|native|docker`、`--backup-root` + `--keep-last` 轮转与恢复演练管理员覆写；已完成首次 `myblog_prod` 原生备份 + 隔离恢复演练（`passed=true`）并启用 `myblog-backup.timer`（每周日 `03:15`，新备份成功后自动清理旧备份，仅保留最近 1 份）。
 
 ---
 
@@ -44,6 +44,5 @@
   - 第三方登录（GitHub / 微信等）；
   - 访客自定义多套色板；
   - 站内音视频按需轻转码（如装好 `ffmpeg` 后开启 `.wma/.ape` 转码与 `.flv/.mkv` 无损换壳）与 HLS 切片播放（四格式外挂字幕/歌词/会议记录、4GB 分片续传与后台音视频中心已完成）。
-- [ ] **本地临时产物清理（确认不再需要时由你授权清理）**：
-  - `process_artifacts/` 与根目录/顶层验收 PNG 截图已于 2026-12-01 清理；`output/` 下剩余 4 个演示 HTML、`backups/` 与 `etl_wagtailblog3/` 按需保留或清理；
-  - 暂存测试全部结束后，按需决定是否销毁 `myblog_staging` 暂存库与暂存桶。
+- [x] **本地临时产物与 `myblog_staging` 清理（2026-12-02 已完成）**：
+  - 已在完成生产首份三库冷备及恢复演练后，彻底清理 `process_artifacts/`、`output/`、`.env.staging` 以及 `myblog_staging`（PostgreSQL / MongoDB / RustFS 桶 / Redis DB 2）。
