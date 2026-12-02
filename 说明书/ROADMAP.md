@@ -1,6 +1,6 @@
 # myblog 当前未完成事项与上线推进路线图（唯一待办总表）
 
-> **更新日期**：2026-11-30（对照最新代码提交 `94e9c4f` 全量核对）
+> **更新日期**：2026-12-02（已落地 `192.168.20.5:6060` 局域网原生生产环境，凭据不入库）
 > **规则**：全项目所有“还没做、待验证、准备上线再做”的事项**只维护在这 1 份文件**。每完成一项立即划掉并同步到对应 `architecture/` 或 `operations/` 活文档。
 
 ---
@@ -8,15 +8,15 @@
 ## 一、 正式上线切站前必做（P0，当前仅剩上线期实操）
 
 *(说明：早期规划的 P0-1 公开权限收口、P0-2 ETL 安全护栏、P0-3 三库联合备份恢复演练、P0-4 原生生产配置，以及旧站《二十大报告》1 处无效本地截图清理均已完成并推送至 `origin/main`。)*
+*(2026-12-02 更新：`192.168.20.5:6060` 纯局域网生产环境已完成以 `myblog_staging` 为源的三库全量克隆、最小权限四角色建库、`CONTENT_AI_ENCRYPTION_KEYS` 密钥轮换、`setup_author_roles`、`init_ai_prompt_presets`、`collectstatic`、Nginx + uWSGI + `myblog.service` 上线及 Range 206/416 流式实测；以下 P0 仅在未来切公网 HTTPS 时适用。)*
 
-- [ ] **1. 正式服务器 Nginx + HTTPS + 受控媒体代理实测（原第 5 步）**
-  - 按 `infra/deploy/nginx-myblog.conf.example` 配置线上 HTTPS 与内部 `location /internal-rustfs/`（带私有 S3 SigV4 代理）；
-  - 开启 `USE_X_ACCEL_REDIRECT=True` 后实测：受限图片/文档/音视频未登录 403、已授权大视频拖动进度条返回 HTTP `206`（越界返回 `416`）；
-  - 切流前在目标生产 PostgreSQL 上重跑一次并发回归测试。
-- [ ] **2. 正式生产环境密钥与初始化配置**
-  - 生成生产专用 `DJANGO_SECRET_KEY` 与 **`CONTENT_AI_ENCRYPTION_KEYS`**（`python manage.py generate_ai_encryption_key`），并与数据库备份分开保存；
-  - 执行 `migrate`、`setup_author_roles`、`init_ai_prompt_presets --with-bindings` 与 `collectstatic`；
-  - 若需正式切入旧站 `wagtailblog3` 最新生产数据，先授权从 `192.168.20.2` 重新导出 v2 快照，再按 `operations/02_旧站数据迁入_ETL实操手册.md` 执行 `--dry-run` → `--apply` → `--reconcile`。
+- [x] **1. 局域网原生生产环境部署、密钥初始化与三库全量克隆（`192.168.20.5:6060`，2026-12-02 已完成）**
+  - 独立 Conda 环境 `/root/anaconda3/envs/myblog-production`、`myblog_prod` 最小权限四角色 + MongoDB `myblog_prod` + RustFS `myblog-prod`（公有只读）+ Redis DB 5；
+  - 已完成 `CONTENT_AI_ENCRYPTION_KEYS` 生产密钥轮换、`setup_author_roles`、`init_ai_prompt_presets --with-bindings`、`collectstatic`、`reconcile_cross_storage --audit`（1,269 页 0 异常）与 `myblog.service` + Nginx `:6060` 流式 Range `206/416` 实测；
+  - 已清空旧 Markdown 导入 Token/配对码（按需在生产后台重新生成）并删除 `staging_admin`。
+- [ ] **2. 公网 HTTPS 化（如未来对外网开放时执行）**
+  - 配置域名与 TLS 证书，将 `/etc/myblog/.env.production` 中 `DJANGO_SECURE_SSL_REDIRECT` / `SESSION_COOKIE_SECURE` / `CSRF_COOKIE_SECURE` / `SECURE_HSTS_SECONDS` 切回 HTTPS 强校验；
+  - 按需评估是否收紧 RustFS 私有桶并配置内网 S3 SigV4 代理 + `USE_X_ACCEL_REDIRECT=True`。
 
 ---
 
@@ -25,12 +25,14 @@
 *(说明：以下功能均已开发验收并推送至 `origin/main`：测试隔离与全量回归、前端视觉收尾与 404/500 中文化、AI 创作助手第 1–3 期与全站 AI 标签词库去噪、音视频 4GB 零 OOM 流式 Range 206 + 四格式字幕/歌词 + 8 MiB 分片断点续传 + 配额护栏 + 后台「音视频中心」三栏工作台、社交媒体 14 平台自动图标识别与数据分析漏斗抽屉修复、Windows 桌面 Markdown 导入 `.exe` 动态字段/AI 模板/批量导入升级、AdGuard/油猴浏览器扩展脚本 `v1.0.5` 与专门维护手册。)*
 
 - [ ] **1. 数据分析定时结算与真实流量验收（原第 9 步）**
-  - 在生产服务器配置 `cron` / `systemd timer` 每日定时运行 `python -B manage.py settle_analytics --settings=myblog.settings.production`；
-  - 在真实多日访问流量与批量告警/排行快照数据下观察后台 `/admin/analytics/alerts/`、`/admin/analytics/rankings/` 及 `discovery/query.py` 检索排序耗时。
+  - [x] 已配置并启用 `myblog-analytics-settle.timer` / `myblog-analytics-settle.service`（每日 `02:15` 自动运行 `settle_analytics`，已手工触发实测通过）；
+  - [ ] 待在真实多日访问流量与批量告警/排行快照数据下观察后台 `/admin/analytics/alerts/`、`/admin/analytics/rankings/` 及 `discovery/query.py` 检索排序耗时。
 - [ ] **2. 跨设备真机与手工交互补测（原第 7 步）**
   - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放、进度条拖动、视频 CC 字幕切换与音频同步字幕/歌词面板；
   - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
   - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”。
+- [ ] **3. 原生备份脚本适配（`scripts/backup_restore_drill.py`）**
+  - 现有 `scripts/backup_restore_drill.py` 仍调用旧 Docker 容器名执行 `pg_dump` / `mongodump`，待补充 20.5 本机原生直连模式并按需接入生产定时备份。
 
 ---
 
@@ -43,5 +45,5 @@
   - 访客自定义多套色板；
   - 站内音视频按需轻转码（如装好 `ffmpeg` 后开启 `.wma/.ape` 转码与 `.flv/.mkv` 无损换壳）与 HLS 切片播放（四格式外挂字幕/歌词/会议记录、4GB 分片续传与后台音视频中心已完成）。
 - [ ] **本地临时产物清理（确认不再需要时由你授权清理）**：
-  - `output/` 下的历史演示 HTML 与快照产物、`process_artifacts/` 过程目录；
+  - `process_artifacts/` 与根目录/顶层验收 PNG 截图已于 2026-12-01 清理；`output/` 下剩余 4 个演示 HTML、`backups/` 与 `etl_wagtailblog3/` 按需保留或清理；
   - 暂存测试全部结束后，按需决定是否销毁 `myblog_staging` 暂存库与暂存桶。

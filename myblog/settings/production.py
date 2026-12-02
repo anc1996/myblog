@@ -40,6 +40,11 @@ _wagtail_admin_base_url = _prod_env("WAGTAILADMIN_BASE_URL").rstrip("/")
 if _wagtail_admin_base_url:
     WAGTAILADMIN_BASE_URL = _wagtail_admin_base_url
 
+# AI 渠道密钥加密主密钥：支持从进程环境变量或 MYBLOG_ENV_FILE 统一加载（未配置时仍由 crypto.py Fail-Closed 拦截）
+_content_ai_encryption_keys = _prod_env("CONTENT_AI_ENCRYPTION_KEYS")
+if _content_ai_encryption_keys:
+    CONTENT_AI_ENCRYPTION_KEYS = _content_ai_encryption_keys
+
 # 生产静态目录独立落入 gitignored 的 staticfiles/，避免污染源码 static/ 目录
 STATIC_ROOT = Path(_prod_env("DJANGO_STATIC_ROOT") or str(BASE_DIR / "staticfiles"))
 MEDIA_ROOT = Path(_prod_env("DJANGO_MEDIA_ROOT") or str(BASE_DIR / "media"))

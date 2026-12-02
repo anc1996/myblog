@@ -27,6 +27,7 @@ def _run_py(code: str, extra_env: dict[str, str]) -> subprocess.CompletedProcess
         "DJANGO_SETTINGS_MODULE",
         "DJANGO_SECRET_KEY",
         "SECRET_KEY",
+        "CONTENT_AI_ENCRYPTION_KEYS",
         "ALLOWED_HOSTS",
         "CSRF_TRUSTED_ORIGINS",
         "WAGTAILADMIN_BASE_URL",
@@ -151,6 +152,38 @@ class ProductionSettingsTests(unittest.TestCase):
         self.assertEqual(res_xaccel.returncode, 0, msg=res_xaccel.stderr)
         payload_xaccel = json.loads(res_xaccel.stdout.strip().splitlines()[-1])
         self.assertTrue(payload_xaccel["x_accel"])
+
+    def test_content_ai_encryption_keys_loaded_from_env_file(self):
+        from cryptography.fernet import Fernet
+
+        fernet_key = Fernet.generate_key().decode("ascii")
+        code = (
+            "import json; "
+            "from myblog.bootstrap import configure_app_imports; configure_app_imports(); "
+            "from django.conf import settings; _ = settings.DEBUG; "
+            "from content_ai.crypto import resolve_encryption_keys; "
+            "print(json.dumps({'keys': resolve_encryption_keys()}))"
+        )
+        import json
+
+        with tempfile.NamedTemporaryFile("w", suffix=".env", encoding="utf-8", delete=False) as tf:
+            tf.write(f"DJANGO_SECRET_KEY={VALID_PROD_SECRET}\n")
+            tf.write("ALLOWED_HOSTS=192.168.20.5,127.0.0.1\n")
+            tf.write(f"CONTENT_AI_ENCRYPTION_KEYS={fernet_key}\n")
+            env_path = tf.name
+        try:
+            res = _run_py(
+                code,
+                {
+                    "DJANGO_SETTINGS_MODULE": "myblog.settings.production",
+                    "MYBLOG_ENV_FILE": env_path,
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            payload = json.loads(res.stdout.strip().splitlines()[-1])
+            self.assertEqual(payload["keys"], [fernet_key])
+        finally:
+            Path(env_path).unlink(missing_ok=True)
 
     def test_manage_check_deploy_and_isolated_collectstatic(self):
         with tempfile.TemporaryDirectory() as tmpdir:
