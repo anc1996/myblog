@@ -38,7 +38,7 @@ class ProjectPageImportAdapter:
             label="作品集项目 (ProjectPage)",
             model_label=self.model_label,
             schema_version=self.schema_version,
-            allowed_parent_models=("portfolio.PortfolioIndexPage",),
+            allowed_parent_models=("portfolio.PortfolioIndexPage", "portfolio.ProjectPage"),
             fields=(
                 ImportFieldDef("title", "项目名称", "string", required=True),
                 ImportFieldDef("authored_on", "展示成文日期", "date", required=False),

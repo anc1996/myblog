@@ -27,7 +27,11 @@ from wagtail.models import Page, Site
 from wagtail.permissions import page_permission_policy
 
 from content_lifecycle.models import RecycleEntry
-from content_lifecycle.permissions import user_is_restricted_author_for_page
+from content_lifecycle.permissions import (
+    can_restricted_author_add_under_parent,
+    is_page_or_ancestor_recycled,
+    user_is_restricted_author_for_page,
+)
 
 from .crypto import AIEncryptionConfigError
 from .engine.errors import LLMProviderError
@@ -542,15 +546,7 @@ def resolve_prompt_template(
 
 
 def _page_or_ancestors_recycled(page: Page) -> bool:
-    if getattr(page, "is_recycled", False):
-        return True
-    ancestor_ids = list(page.get_ancestors(inclusive=True).values_list("id", flat=True))
-    if not ancestor_ids:
-        return False
-    return RecycleEntry.objects.filter(
-        page_id__in=ancestor_ids,
-        status__in=["recycled", "restoring"],
-    ).exists()
+    return is_page_or_ancestor_recycled(page)
 
 
 def authorize_page_ai_action(
@@ -635,8 +631,8 @@ def authorize_page_ai_action(
         if user_is_restricted_author_for_page(user, parent_page, policy=page_permission_policy):
             if not getattr(target_model, "author_creatable", False):
                 raise PermissionDenied("受限作者无权新建此页面类型。")
-            if not getattr(parent_page, "author_allow_child_creation", False):
-                raise PermissionDenied("受限作者无权在该父页面下直接创建子页面，请选择栏目页。")
+            if not can_restricted_author_add_under_parent(user, parent_page):
+                raise PermissionDenied("受限作者无权在该父页面下直接创建子页面，请选择栏目页或本人名下的未回收页面。")
 
         return PageAIAuthContext(adapter=adapter, page=None, parent_page=parent_page)
 

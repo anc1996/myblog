@@ -106,23 +106,28 @@ class ListingFrameworkTests(TestCase):
 
         policy = ListingPolicy(type_keys=("blog_page",), page_size=10, max_page_size=30)
 
-        # 1. 默认无参：无搜索词时默认 authored_desc
+        # 1. 默认无参：默认平层 (include_descendants=False)，无搜索词时默认 authored_desc
         req1 = self.factory.get("/")
         f1 = parse_listing_filters(req1, policy)
         self.assertEqual(f1.q, "")
         self.assertFalse(f1.title_only)
-        self.assertTrue(f1.include_descendants)
+        self.assertFalse(f1.include_descendants)
         self.assertEqual(f1.sort, "authored_desc")
         self.assertEqual(f1.page_size, 10)
 
-        # 2. 传入关键词且无指定排序：智能默认为 relevance
-        req2 = self.factory.get("/?q=分布式架构&title_only=1&include_descendants=0&page_size=100")
+        # 2. 传入关键词且显式开启含下级：智能默认为 relevance，page_size 截断至上限
+        req2 = self.factory.get("/?q=分布式架构&title_only=1&include_descendants=1&page_size=100")
         f2 = parse_listing_filters(req2, policy)
         self.assertEqual(f2.q, "分布式架构")
         self.assertTrue(f2.title_only)
-        self.assertFalse(f2.include_descendants)
+        self.assertTrue(f2.include_descendants)
         self.assertEqual(f2.sort, "relevance")
         self.assertEqual(f2.page_size, 30, "page_size 必须被安全截断至 max_page_size")
+
+        # 3. 显式传入 include_descendants=0 时返回 False
+        req3 = self.factory.get("/?include_descendants=0")
+        f3 = parse_listing_filters(req3, policy)
+        self.assertFalse(f3.include_descendants)
 
     def test_02_ssr_and_ajax_isomorphic_rendering(self):
         """测试双模同构：首屏 SSR HTML 直出 vs AJAX JSON 局部更新载荷 (D3-A)"""
@@ -168,20 +173,27 @@ class ListingFrameworkTests(TestCase):
         # 在二级子栏目下挂文章 2
         self._create_blog_page(child_idx, title="深层文章: PostgreSQL索引深度剖析", intro="B-Tree与GIN优化。")
 
-        # 1. 默认 include_descendants=1：递归查出一级与二级文章共 2 篇，并在上方显示子栏目导航 (D4-A)
+        # 1. 默认 include_descendants=False（平层）：仅查出直接挂在 parent_idx 下的 1 篇文章，并在上方显示子栏目导航 (D4-A)
         req1 = self.factory.get(parent_idx.url_path)
         resp1 = parent_idx.serve(req1)
         vm1 = resp1.context_data["view_model"]
-        self.assertEqual(vm1.total_count, 2, "默认递归应查出本栏目与后代所有文章")
+        self.assertEqual(vm1.total_count, 1, "默认平层应仅查出直接下挂的 1 篇文章")
+        self.assertEqual(vm1.items[0].title, "直接文章: API网关设计")
         self.assertEqual(len(vm1.navigation_items), 1, "D4-A: 应成功返回 1 个直接子栏目导航")
         self.assertEqual(vm1.navigation_items[0]["title"], "存储专题")
 
-        # 2. 传参 include_descendants=0：仅查出直接挂在 parent_idx 下的 1 篇文章
-        req2 = self.factory.get(f"{parent_idx.url_path}?include_descendants=0")
+        # 2. 显式传参 include_descendants=1：递归查出一级与二级文章共 2 篇
+        req2 = self.factory.get(f"{parent_idx.url_path}?include_descendants=1")
         resp2 = parent_idx.serve(req2)
         vm2 = resp2.context_data["view_model"]
-        self.assertEqual(vm2.total_count, 1, "关闭后代递归仅能查出直接下挂的 1 篇文章")
-        self.assertEqual(vm2.items[0].title, "直接文章: API网关设计")
+        self.assertEqual(vm2.total_count, 2, "开启包含下级应递归查出本栏目与后代所有文章")
+
+        # 3. 显式传参 include_descendants=0：恢复仅查出直接挂在 parent_idx 下的 1 篇文章
+        req3 = self.factory.get(f"{parent_idx.url_path}?include_descendants=0")
+        resp3 = parent_idx.serve(req3)
+        vm3 = resp3.context_data["view_model"]
+        self.assertEqual(vm3.total_count, 1, "显式关闭包含下级仅能查出直接下挂的 1 篇文章")
+        self.assertEqual(vm3.items[0].title, "直接文章: API网关设计")
 
     def test_04_title_only_toggle_vs_full_text(self):
         """测试仅搜标题开关 (title_only=1) 与全文字段混合检索"""

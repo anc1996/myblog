@@ -13,7 +13,7 @@ S8 受控回收站与一键精准还原 (Recycle & Restore) 单元测试。
 
 from uuid import uuid4
 from django.conf import settings
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import Http404
 from django.test import TestCase
 from wagtail.coreutils import get_supported_content_language_variant
@@ -177,6 +177,106 @@ class S8RecycleRestoreTests(TestCase):
         page1.delete(allow_physical_purge=True)
         page2.delete(allow_physical_purge=True)
         col2.delete(allow_physical_purge=True)
+
+    def test_recycling_parent_does_not_snapshot_already_recycled_child_again(self):
+        from blog.models import BlogIndexPage, BlogPage
+        from content_lifecycle.models import RecycleEntry
+        from content_lifecycle.recycle import RecycleService
+        from home.models import HomePage
+
+        parent = HomePage.objects.first().add_child(
+            instance=BlogIndexPage(title="Parent", slug=f"parent-{uuid4().hex[:6]}")
+        )
+        child = parent.add_child(instance=BlogPage(title="Child", slug=f"child-{uuid4().hex[:6]}"))
+        child_batch = RecycleService.recycle_page_or_subtree(child, system_authorized=True)
+        parent_batch = RecycleService.recycle_page_or_subtree(parent, system_authorized=True)
+
+        self.assertEqual(list(parent_batch.entries.values_list("page_id", flat=True)), [parent.pk])
+        self.assertEqual(
+            list(RecycleEntry.objects.filter(page_id=child.pk, status="recycled").values_list("batch_id", flat=True)),
+            [child_batch.pk],
+        )
+
+    def test_recycle_checks_locked_descendants_before_unpublishing(self):
+        from django.contrib.auth import get_user_model
+        from blog.models import BlogIndexPage, BlogPage
+        from content_lifecycle.models import RecycleBatch
+        from content_lifecycle.recycle import RecycleService
+        from home.models import HomePage
+
+        user_model = get_user_model()
+        admin = user_model.objects.create_superuser(username="recycle-admin")
+        lock_owner = user_model.objects.create_superuser(username="recycle-lock-owner")
+        parent = HomePage.objects.first().add_child(
+            instance=BlogIndexPage(title="Parent", slug=f"parent-{uuid4().hex[:6]}")
+        )
+        child = parent.add_child(instance=BlogPage(title="Child", slug=f"child-{uuid4().hex[:6]}"))
+        parent.save_revision().publish()
+        child.save_revision().publish()
+        Page.objects.filter(pk=child.pk).update(locked=True, locked_by=lock_owner)
+
+        with self.assertRaises(PermissionDenied):
+            RecycleService.recycle_page_or_subtree(parent, actor=admin)
+
+        self.assertFalse(parent.is_recycled)
+        self.assertFalse(RecycleBatch.objects.filter(root_page_id=parent.pk).exists())
+        self.assertEqual(Page.objects.filter(pk__in=[parent.pk, child.pk], live=True).count(), 2)
+
+    def test_alias_unpublish_and_recycle_rollback_stay_in_same_transaction(self):
+        from blog.models import BlogPage
+        from content_lifecycle.models import RecycleBatch
+        from content_lifecycle.recycle import RecycleService
+        from external_content.models import OutboxEvent
+        from home.models import HomePage
+        from wagtail.signals import page_unpublished
+
+        home = HomePage.objects.first()
+        page = home.add_child(instance=BlogPage(title="Source", slug=f"source-{uuid4().hex[:6]}"))
+        page.save_revision().publish()
+        alias = page.create_alias(parent=home, update_slug=f"alias-{uuid4().hex[:6]}")
+        self.assertTrue(alias.live)
+
+        def abort_after_alias_unpublish(sender, instance, **kwargs):
+            if instance.pk == page.pk:
+                raise RuntimeError("abort recycle")
+
+        page_unpublished.connect(abort_after_alias_unpublish, weak=False)
+        try:
+            with self.assertRaisesMessage(RuntimeError, "abort recycle"):
+                RecycleService.recycle_page_or_subtree(page, system_authorized=True)
+        finally:
+            page_unpublished.disconnect(abort_after_alias_unpublish)
+
+        self.assertFalse(page.is_recycled)
+        self.assertEqual(Page.objects.filter(pk__in=[page.pk, alias.pk], live=True).count(), 2)
+        self.assertFalse(RecycleBatch.objects.filter(root_page_id=page.pk).exists())
+        self.assertFalse(OutboxEvent.objects.filter(event_type="page.recycled", page_id=page.pk).exists())
+
+        batch = RecycleService.recycle_page_or_subtree(page, system_authorized=True)
+        alias.refresh_from_db()
+        self.assertFalse(alias.live)
+        self.assertEqual(alias.alias_of_id, page.pk)
+        self.assertEqual(list(batch.entries.values_list("page_id", flat=True)), [page.pk])
+
+    def test_recycle_rejects_subtree_with_alias_before_writing_snapshots(self):
+        from blog.models import BlogIndexPage, BlogPage
+        from content_lifecycle.models import RecycleBatch
+        from content_lifecycle.recycle import RecycleService
+        from home.models import HomePage
+
+        home = HomePage.objects.first()
+        parent = home.add_child(instance=BlogIndexPage(title="Alias parent", slug=f"alias-parent-{uuid4().hex[:6]}"))
+        source = home.add_child(instance=BlogPage(title="Source", slug=f"source-{uuid4().hex[:6]}"))
+        source.save_revision().publish()
+        alias = source.create_alias(parent=parent, update_slug=f"alias-{uuid4().hex[:6]}")
+
+        with self.assertRaises(PermissionDenied):
+            RecycleService.recycle_page_or_subtree(parent, system_authorized=True)
+
+        self.assertFalse(parent.is_recycled)
+        self.assertFalse(RecycleBatch.objects.filter(root_page_id=parent.pk).exists())
+        alias.refresh_from_db()
+        self.assertTrue(alias.live)
 
     def test_wagtail_admin_explorer_and_serve_hooks(self):
         """测试 Wagtail Admin 过滤钩子与前台 404 拦截钩子"""

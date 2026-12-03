@@ -168,6 +168,13 @@ class BlogPage(CustomBasePage):
     """核心博客文章页面"""
     supports_comments = True
     author_creatable = True
+    author_allow_own_child_creation = True
+    child_listing_policy = ListingPolicy(
+        type_keys=("blog_page",),
+        descendants_default=False,
+        descendants_toggle=True,
+        facet_keys=("tags",),
+    )
 
     authored_on = models.DateField(
         default=timezone.now,
@@ -188,7 +195,13 @@ class BlogPage(CustomBasePage):
     body = StreamField(BlogBodyBlocks(), use_json_field=True, blank=True, verbose_name="正文积木")
 
     # 页面树层级约束：可在首页、栏目页或作为子文章系列在其他文章下创建
-    parent_page_types = ["home.HomePage", "blog.BlogIndexPage", "blog.BlogPage"]
+    parent_page_types = [
+        "home.HomePage",
+        "blog.BlogIndexPage",
+        "blog.BlogPage",
+        "guides.GuidePage",
+        "portfolio.ProjectPage",
+    ]
     subpage_types = ["blog.BlogPage"]
 
     content_panels = Page.content_panels + [

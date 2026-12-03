@@ -10,7 +10,7 @@ from django.urls import reverse
 from wagtail import hooks
 from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from wagtail.admin.widgets.button import Button
-from wagtail.permissions import policy_registry
+from wagtail.permissions import policy_registry, register_permission_policy
 from wagtail.snippets.models import register_snippet
 
 from media_library.admin_views import (
@@ -27,7 +27,15 @@ from media_library.admin_views import (
 )
 from media_library.delivery import serve_media_asset
 from media_library.models import Audio, Video
+from media_library.permissions import AuthorIsolatedSnippetPermissionPolicy
 from media_library.snippets import AudioSnippetViewSet, VideoSnippetViewSet
+
+# 在注册 SnippetViewSet 前幂等注册自定义权限策略，避免 Wagtail 8.x 在 snippets.apps.ready()
+# 提前触发 wagtail_hooks 时为 Audio/Video 生成默认 fallback policy。
+if policy_registry.get_by_type(Audio, fallback=False) is None:
+    register_permission_policy(Audio, AuthorIsolatedSnippetPermissionPolicy(Audio))
+if policy_registry.get_by_type(Video, fallback=False) is None:
+    register_permission_policy(Video, AuthorIsolatedSnippetPermissionPolicy(Video))
 
 register_snippet(AudioSnippetViewSet)
 register_snippet(VideoSnippetViewSet)

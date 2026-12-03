@@ -22,7 +22,8 @@ import logging
 import re
 from typing import Any
 from django.db import connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models.functions import Length, Substr
 from django.contrib.postgres.search import SearchQuery
 from django.http import Http404
 from django.utils import timezone
@@ -51,6 +52,7 @@ from discovery.facets import (
     NAVIGATION_TYPE_KEYS,
     compute_facets,
     compute_archive_groups,
+    get_type_display_label,
 )
 from discovery.pagination import (
     COUNT_PROBE_LIMIT,
@@ -179,6 +181,189 @@ def _expand_type_keys(type_keys: list[str] | None) -> list[str]:
     return expanded
 
 
+def _resolve_allowed_child_type_keys_for_model(model_cls: Any) -> tuple[str, ...]:
+    """从业务页面模型动态读取 child_listing_policy.type_keys，共享层零页面类名硬编码。"""
+    if model_cls is None:
+        return ()
+    policy = getattr(model_cls, "child_listing_policy", None)
+    if policy is None:
+        return ()
+    raw_keys = getattr(policy, "type_keys", ()) or ()
+    return tuple(_expand_type_keys(list(raw_keys)))
+
+
+def count_public_direct_children(
+    parent_specs: list[tuple[int, str, int, tuple[str, ...]]],
+    *,
+    site: Any = None,
+    bound_limit: int = 999,
+) -> dict[int, tuple[int, str]]:
+    """
+    单次 SQL 有界聚合批量计算各父页的公开直接子项数量（零 N+1、零 MongoDB、纯只读）。
+    口径与无筛选 `?view=children` 严格一致：
+    - 仅统计 PublishedSearchDocument(index_generation=1, is_live=True, is_recycled=False)；
+    - 经过 apply_public_eligibility_filter 与站点根路径/排除嵌套子站点核验；
+    - 不额外加 authored_on <= today 截断，避免未来成文日期已发布子文章漏算。
+    """
+    if not parent_specs:
+        return {}
+
+    effective_bound = max(1, int(bound_limit))
+    valid_specs: list[tuple[int, str, int, set[str]]] = []
+    parent_by_path: dict[str, tuple[int, set[str]]] = {}
+    all_allowed_types: set[str] = set()
+
+    for page_id, root_path, depth, allowed_keys in parent_specs:
+        if not page_id or not root_path or depth is None or not allowed_keys:
+            continue
+        expanded = set(_expand_type_keys(list(allowed_keys)))
+        if not expanded:
+            continue
+        pid = int(page_id)
+        rpath = str(root_path)
+        rdepth = int(depth)
+        valid_specs.append((pid, rpath, rdepth, expanded))
+        parent_by_path[rpath] = (pid, expanded)
+        all_allowed_types.update(expanded)
+
+    if not valid_specs or not all_allowed_types:
+        return {}
+
+    qs = PublishedSearchDocument.objects.filter(
+        index_generation=1,
+        is_live=True,
+        is_recycled=False,
+        type_key__in=all_allowed_types,
+    )
+    if site is not None:
+        from discovery.detail_navigation import _get_nested_site_root_paths
+
+        site_root_path = getattr(getattr(site, "root_page", None), "path", None)
+        if not site_root_path:
+            return {}
+        qs = qs.filter(site_id=site.id, root_path__startswith=site_root_path)
+        for nested_path in _get_nested_site_root_paths(site):
+            qs = qs.exclude(root_path__startswith=nested_path)
+
+    qs = apply_public_eligibility_filter(qs, site=site)
+
+    # 单父页场景：直接用 LIMIT (bound_limit + 1) 做数据库行级有界计数，防止极端大节点扫全子树
+    if len(valid_specs) == 1:
+        pid, rpath, rdepth, allowed_set = valid_specs[0]
+        probe_cnt = (
+            qs.filter(
+                root_path__startswith=rpath,
+                depth=rdepth + 1,
+                type_key__in=allowed_set,
+            )
+            .order_by()
+            .values_list("id", flat=True)[: effective_bound + 1]
+            .count()
+        )
+        if probe_cnt <= 0:
+            return {}
+        if probe_cnt > effective_bound:
+            return {pid: (effective_bound, f"{effective_bound}+")}
+        return {pid: (probe_cnt, str(probe_cnt))}
+
+    # 批量父页场景（单页 15~50 条）：单次 SQL 按 (parent_path, type_key) 分组聚合
+    tree_q = Q()
+    for _pid, rpath, rdepth, allowed_set in valid_specs:
+        tree_q |= Q(root_path__startswith=rpath, depth=rdepth + 1, type_key__in=allowed_set)
+
+    rows = (
+        qs.filter(tree_q)
+        .annotate(parent_path=Substr("root_path", 1, Length("root_path") - 4))
+        .values("parent_path", "type_key")
+        .annotate(child_count=Count("id"))
+    )
+
+    raw_totals: dict[int, int] = {}
+    for row in rows:
+        p_path = row.get("parent_path")
+        tk = row.get("type_key")
+        cnt = int(row.get("child_count") or 0)
+        spec_info = parent_by_path.get(p_path)
+        if not spec_info:
+            continue
+        pid, allowed_set = spec_info
+        if tk in allowed_set:
+            raw_totals[pid] = raw_totals.get(pid, 0) + cnt
+
+    result: dict[int, tuple[int, str]] = {}
+    for pid, cnt in raw_totals.items():
+        if cnt <= 0:
+            continue
+        if cnt > effective_bound:
+            result[pid] = (effective_bound, f"{effective_bound}+")
+        else:
+            result[pid] = (cnt, str(cnt))
+    return result
+
+
+def count_public_direct_children_for_docs(
+    docs: list[PublishedSearchDocument],
+    site: Any = None,
+    *,
+    bound_limit: int = 999,
+) -> dict[int, tuple[int, str]]:
+    """针对当前页 PublishedSearchDocument 列表批量统计直接子级公开数量。"""
+    if not docs:
+        return {}
+
+    from discovery.registry import get_model_for_type_key
+
+    type_allowed_cache: dict[str, tuple[str, ...]] = {}
+    parent_specs: list[tuple[int, str, int, tuple[str, ...]]] = []
+    for doc in docs:
+        tk = getattr(doc, "type_key", "") or ""
+        if tk not in type_allowed_cache:
+            model_cls = get_model_for_type_key(tk)
+            type_allowed_cache[tk] = _resolve_allowed_child_type_keys_for_model(model_cls)
+        allowed_types = type_allowed_cache[tk]
+        if not allowed_types:
+            continue
+        parent_specs.append((int(doc.page_id), str(doc.root_path), int(doc.depth), allowed_types))
+
+    if not parent_specs:
+        return {}
+    return count_public_direct_children(parent_specs, site=site, bound_limit=bound_limit)
+
+
+def count_public_direct_children_for_page(
+    page: Any,
+    site: Any = None,
+    *,
+    bound_limit: int = 999,
+) -> tuple[int, str]:
+    """针对单个详情页实例统计直接子级公开数量，口径与卡片 `>` 和 `?view=children` 严格一致。"""
+    if page is None:
+        return 0, ""
+    page_id = getattr(page, "pk", None) or getattr(page, "id", None)
+    page_path = getattr(page, "path", None) or ""
+    page_depth = getattr(page, "depth", None)
+    if not page_id or not page_path or page_depth is None:
+        return 0, ""
+
+    policy = (
+        page.get_child_listing_policy()
+        if hasattr(page, "get_child_listing_policy")
+        else getattr(page, "child_listing_policy", None)
+    )
+    if policy is None:
+        return 0, ""
+    allowed_types = tuple(_expand_type_keys(list(getattr(policy, "type_keys", ()) or ())))
+    if not allowed_types:
+        return 0, ""
+
+    counts = count_public_direct_children(
+        [(int(page_id), str(page_path), int(page_depth), allowed_types)],
+        site=site,
+        bound_limit=bound_limit,
+    )
+    return counts.get(int(page_id), (0, ""))
+
+
 def _encode_cursor(epoch: int, offset: int) -> str:
     """将翻页位置与当前 Epoch 打包为 Base64 游标"""
     data = {"epoch": epoch, "offset": offset}
@@ -299,6 +484,39 @@ class ContentQuery:
         if effective_type_keys is None:
             effective_type_keys = _expand_type_keys(spec.type_keys)
 
+        # 严格列表模式空类型白名单失败关闭（Fail-Closed）：
+        # 无论是否带关键词（覆盖无搜索词与有搜索词双分支），绝不跳过类型过滤放开全站类型
+        if spec.include_listing_scope and not effective_type_keys:
+            empty_pagination = build_pagination_payload(
+                mode="shallow_page",
+                current_page=1,
+                page_size=page_size,
+                total_count=0,
+                count_kind="exact",
+                has_next=False,
+                has_previous=False,
+                next_cursor=None,
+                previous_cursor=None,
+            )
+            empty_count_meta = build_count_meta(value=0, kind="exact")
+            return QueryResult(
+                items=[],
+                total_count=0,
+                facets={},
+                archive_groups=[],
+                next_cursor=None,
+                previous_cursor=None,
+                navigation_items=[],
+                navigation_total_count=0,
+                match_policy="filter_only" if not (spec.q or "").strip() else "tier_ranked",
+                expansion_used=False,
+                secondary_used=False,
+                corpus_epoch=current_epoch,
+                cursor_reset=False,
+                pagination=empty_pagination,
+                count_meta=empty_count_meta,
+            )
+
         # 游标解析：双轨支持 v2 Keyset 游标与旧 Base64 Offset 游标
         is_keyset = spec.cursor is not None and spec.cursor.startswith("v2:")
         keyset_payload: dict[str, Any] | None = None
@@ -350,25 +568,56 @@ class ContentQuery:
         navigation_items: list[dict[str, Any]] = []
         navigation_total_count = 0
         root_doc = None
+        resolved_root_path: str | None = None
+        resolved_root_depth: int | None = None
+        has_explicit_tree_scope = bool(spec.root_tree_path) and spec.root_tree_depth is not None
 
-        if spec.root_page_id:
+        if has_explicit_tree_scope:
+            # 纯只读树范围（如文章 ?view=children）：严禁调用 project_page_to_discovery 写库
+            resolved_root_path = str(spec.root_tree_path)
+            resolved_root_depth = int(spec.root_tree_depth)
+        elif spec.root_page_id:
             root_doc = PublishedSearchDocument.objects.filter(page_id=spec.root_page_id, is_live=True, is_recycled=False).first()
-            if not root_doc and spec.include_listing_scope:
+            if root_doc:
+                resolved_root_path = root_doc.root_path
+                resolved_root_depth = root_doc.depth
+            elif spec.include_listing_scope:
                 # 尝试为尚未初始投影的合法 live 页面生成副本
                 from wagtail.models import Page
-                db_page = Page.objects.filter(id=spec.root_page_id).first()
-                if not db_page or not db_page.live or getattr(db_page, "is_recycled", False):
-                    raise Http404(f"Root listing page {spec.root_page_id} not found or not published.")
-                from discovery.projection import project_page_to_discovery
-                root_doc = project_page_to_discovery(db_page)
+                from content_lifecycle.models import RecycleEntry
 
-            if root_doc:
-                if spec.tree_scope == "children":
-                    tree_q = Q(root_path__startswith=root_doc.root_path, depth=root_doc.depth + 1)
+                db_page = Page.objects.filter(id=spec.root_page_id).first()
+                is_db_recycled = bool(
+                    getattr(db_page, "is_recycled", False)
+                    or RecycleEntry.objects.filter(
+                        page_id=spec.root_page_id,
+                        status__in=["recycled", "restoring"],
+                    ).exists()
+                )
+                if not db_page or not db_page.live or is_db_recycled:
+                    raise Http404(f"Root listing page {spec.root_page_id} not found or not published.")
+                if spec.allow_root_auto_project:
+                    from discovery.projection import project_page_to_discovery
+                    root_doc = project_page_to_discovery(db_page)
+                    if root_doc:
+                        resolved_root_path = root_doc.root_path
+                        resolved_root_depth = root_doc.depth
                 else:
-                    tree_q = Q(root_path__startswith=root_doc.root_path, depth__gt=root_doc.depth)
+                    # 只读模式禁用自动投影写库，直接回退读取 Page 表的 (path, depth)
+                    resolved_root_path = db_page.path
+                    resolved_root_depth = int(db_page.depth)
+
+        if has_explicit_tree_scope or spec.root_page_id:
+            if resolved_root_path and resolved_root_depth is not None:
+                if spec.tree_scope == "children":
+                    tree_q = Q(root_path__startswith=resolved_root_path, depth=resolved_root_depth + 1)
+                else:
+                    tree_q = Q(root_path__startswith=resolved_root_path, depth__gt=resolved_root_depth)
                 if spec.include_root:
-                    tree_q |= Q(page_id=root_doc.page_id)
+                    if spec.root_page_id:
+                        tree_q |= Q(page_id=spec.root_page_id)
+                    else:
+                        tree_q |= Q(root_path=resolved_root_path, depth=resolved_root_depth)
                 candidates = candidates.filter(tree_q)
 
                 # D4-A: 获取直接子栏目导航项
@@ -377,12 +626,13 @@ class ContentQuery:
                     from discovery.detail_navigation import _get_nested_site_root_paths
                     from discovery.registry import get_directory_index_type_keys
 
-                    nav_type_keys = (
-                        list(spec.navigation_type_keys)
-                        if spec.navigation_type_keys
-                        else get_directory_index_type_keys()
-                    )
-                    db_root_page = WagtailPage.objects.filter(id=spec.root_page_id).first()
+                    if spec.navigation_type_keys:
+                        nav_type_keys = list(spec.navigation_type_keys)
+                    elif has_explicit_tree_scope:
+                        nav_type_keys = []
+                    else:
+                        nav_type_keys = get_directory_index_type_keys()
+                    db_root_page = WagtailPage.objects.filter(id=spec.root_page_id).first() if spec.root_page_id else None
                     resolved_site = None
                     if spec.site_id is not None:
                         resolved_site = (
@@ -410,8 +660,8 @@ class ContentQuery:
                         child_indexes_qs = PublishedSearchDocument.objects.none()
                     else:
                         child_indexes_qs = PublishedSearchDocument.objects.filter(
-                            root_path__startswith=root_doc.root_path,
-                            depth=root_doc.depth + 1,
+                            root_path__startswith=resolved_root_path,
+                            depth=resolved_root_depth + 1,
                             type_key__in=nav_type_keys,
                             is_live=True,
                             is_recycled=False,
@@ -523,6 +773,8 @@ class ContentQuery:
             filtered_candidates = candidates
             if effective_type_keys:
                 filtered_candidates = filtered_candidates.filter(type_key__in=effective_type_keys)
+            elif spec.include_listing_scope:
+                filtered_candidates = filtered_candidates.none()
 
             match_mode = "FILTER"
             if spec.count_mode == "bounded":
@@ -536,6 +788,7 @@ class ContentQuery:
                         and not norm_author_slugs
                         and not norm_author_role
                         and not spec.root_page_id
+                        and not spec.root_tree_path
                         and not spec.page_id
                         and not spec.year
                         and not spec.month
@@ -684,6 +937,10 @@ class ContentQuery:
                 items_to_render,
                 site_id=spec.site_id,
             )
+            child_counts_map = count_public_direct_children_for_docs(
+                items_to_render,
+                site=resolved_query_site,
+            )
             items = [
                 SearchResultItem(
                     page_id=doc.page_id,
@@ -703,6 +960,9 @@ class ContentQuery:
                     cover_url=_resolve_cover_url(doc.extra_data),
                     authors=authors_map.get(doc.id, []),
                     view_count=pv_map.get(doc.page_id) if (pv_map is not None and doc.page_id in pv_map) else None,
+                    direct_child_count=child_counts_map.get(doc.page_id, (0, ""))[0],
+                    direct_child_count_label=child_counts_map.get(doc.page_id, (0, ""))[1],
+                    type_label=get_type_display_label(doc.type_key),
                 )
                 for doc in items_to_render
             ]
@@ -861,6 +1121,8 @@ class ContentQuery:
                 did for did in matched_doc_ids
                 if doc_dict.get(did) and doc_dict[did].type_key in effective_type_keys
             ]
+        elif spec.include_listing_scope:
+            matched_doc_ids = []
 
         # 严格等级优先排序：match_tier ASC -> authored_on DESC -> page_id DESC
         sort_direction = -1 if spec.sort != "authored_asc" else 1
@@ -956,6 +1218,10 @@ class ContentQuery:
             paged_docs,
             site_id=spec.site_id,
         )
+        child_counts_map = count_public_direct_children_for_docs(
+            paged_docs,
+            site=resolved_query_site,
+        )
         items: list[SearchResultItem] = []
         for doc in paged_docs:
             item_mode = doc_item_mode_map.get(doc.id, match_mode)
@@ -986,6 +1252,9 @@ class ContentQuery:
                     cover_url=_resolve_cover_url(doc.extra_data),
                     authors=authors_map.get(doc.id, []),
                     view_count=pv_map.get(doc.page_id) if (pv_map is not None and doc.page_id in pv_map) else None,
+                    direct_child_count=child_counts_map.get(doc.page_id, (0, ""))[0],
+                    direct_child_count_label=child_counts_map.get(doc.page_id, (0, ""))[1],
+                    type_label=get_type_display_label(doc.type_key),
                 )
             )
 

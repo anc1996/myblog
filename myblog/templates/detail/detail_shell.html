@@ -127,6 +127,19 @@
 
         {% block detail_after_body %}{% endblock %}
 
+        {% if detail.direct_child_count > 0 and detail.children_listing_url %}
+        <aside class="detail-children-banner" aria-label="下级内容入口">
+            <div class="detail-children-banner-info">
+                {% include "includes/_ui_icon.html" with name="folder-tree" %}
+                <span>本文包含 <strong class="detail-children-banner-count">{{ detail.direct_child_count_label|default:detail.direct_child_count }}</strong> 项直接下级内容</span>
+            </div>
+            <a href="{{ detail.children_listing_url }}" class="ui-btn ui-btn-sm ui-btn-outline detail-children-banner-btn">
+                <span>查看下级列表</span>
+                {% include "includes/_ui_icon.html" with name="chevron-right" %}
+            </a>
+        </aside>
+        {% endif %}
+
         {% include "detail/_detail_prev_next.html" %}
     </article>
 

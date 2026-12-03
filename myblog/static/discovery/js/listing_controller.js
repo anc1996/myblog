@@ -16,8 +16,89 @@
       return;
     }
 
+    const descendantsDefault = form.getAttribute('data-descendants-default') === '1';
     let debounceTimer = null;
     let activeAbortController = null;
+    let isSyncingFromUrl = false;
+
+    function parseBoolParam(rawVal, defaultVal) {
+      if (rawVal === null || rawVal === '') {
+        return defaultVal;
+      }
+      const normalized = rawVal.trim().toLowerCase();
+      return !(normalized === '0' || normalized === 'false' || normalized === 'no' || normalized === 'off');
+    }
+
+    function syncFormFromUrl(targetUrl) {
+      const parsedUrl = new URL(targetUrl, window.location.origin);
+      const params = parsedUrl.searchParams;
+      isSyncingFromUrl = true;
+      try {
+        if (queryInput) {
+          queryInput.value = params.get('q') || '';
+        }
+        if (cursorInput) {
+          cursorInput.value = params.get('cursor') || '';
+        }
+
+        const titleOnlyCheck = form.querySelector('#title-only-check') || form.querySelector('input[name="title_only"]');
+        if (titleOnlyCheck) {
+          titleOnlyCheck.checked = parseBoolParam(params.get('title_only'), false);
+        }
+
+        const descendantsCheck = form.querySelector('#include-descendants-check') || form.querySelector('input[name="include_descendants"]');
+        if (descendantsCheck) {
+          descendantsCheck.checked = parseBoolParam(params.get('include_descendants'), descendantsDefault);
+        }
+
+        const sortSelect = form.querySelector('#listing-sort-select') || form.querySelector('select[name="sort"]');
+        if (sortSelect) {
+          const defaultSortOption = sortSelect.options.length > 0 ? sortSelect.options[0].value : 'authored_desc';
+          const rawSort = params.get('sort') || defaultSortOption;
+          const hasOption = Array.from(sortSelect.options).some(function (opt) {
+            return opt.value === rawSort;
+          });
+          const nextSort = hasOption ? rawSort : defaultSortOption;
+          sortSelect.value = nextSort;
+          if (sortSelect.tomselect) {
+            sortSelect.tomselect.setValue(nextSort, true);
+          }
+        }
+
+        ['date_from', 'date_to'].forEach(function (fieldName) {
+          const input = form.querySelector(`input[name="${fieldName}"]`);
+          if (!input) return;
+          const nextDate = params.get(fieldName) || '';
+          input.value = nextDate;
+          if (input._flatpickr) {
+            if (nextDate) {
+              input._flatpickr.setDate(nextDate, false);
+            } else {
+              input._flatpickr.clear(false);
+            }
+          }
+        });
+
+        const handledNames = new Set(['q', 'cursor', 'view', 'title_only', 'include_descendants', 'sort', 'date_from', 'date_to']);
+        form.querySelectorAll('input[name], select[name]').forEach(function (el) {
+          const name = el.getAttribute('name');
+          if (!name || handledNames.has(name) || el.type === 'hidden') return;
+          if (el.type === 'checkbox') {
+            el.checked = parseBoolParam(params.get(name), false);
+          } else if (el.tagName === 'SELECT') {
+            const val = params.get(name) || '';
+            el.value = val;
+            if (el.tomselect) {
+              el.tomselect.setValue(val, true);
+            }
+          } else {
+            el.value = params.get(name) || '';
+          }
+        });
+      } finally {
+        isSyncingFromUrl = false;
+      }
+    }
 
     function fetchListing(url, pushState = true) {
       if (activeAbortController) {
@@ -46,6 +127,16 @@
           resultsContainer.style.opacity = '1';
           resultsContainer.style.pointerEvents = 'auto';
           resultsContainer.innerHTML = data.html;
+
+          const totalStatEl = document.querySelector('[data-listing-total-stat]');
+          if (totalStatEl) {
+            if (typeof data.count_label === 'string' && data.count_label) {
+              totalStatEl.textContent = data.count_label;
+            } else if (typeof data.total_count === 'number') {
+              totalStatEl.textContent = `共 ${data.total_count} 项内容`;
+            }
+          }
+
           if (window.MyblogUI && typeof window.MyblogUI.mount === 'function') {
             window.MyblogUI.mount(resultsContainer);
           }
@@ -65,6 +156,17 @@
 
     function buildUrlFromForm(newCursor = null, extraOverrides = null) {
       const formData = new FormData(form);
+      // 显式双向编码 include_descendants：与默认值一致时省略参数，不一致时显式传 1 或 0
+      const descendantsCheck = form.querySelector('#include-descendants-check') || form.querySelector('input[name="include_descendants"]');
+      if (descendantsCheck) {
+        const isChecked = descendantsCheck.checked;
+        if (isChecked === descendantsDefault) {
+          formData.delete('include_descendants');
+        } else {
+          formData.set('include_descendants', isChecked ? '1' : '0');
+        }
+      }
+
       const curPs = new URLSearchParams(window.location.search).get('page_size');
       if (curPs && !formData.has('page_size')) {
         formData.set('page_size', curPs);
@@ -118,6 +220,7 @@
     // 3. 复选框与下拉筛选变动立即触发刷新
     form.querySelectorAll('input[type="checkbox"], select, input[type="date"], input[data-ui-date]').forEach(function (el) {
       el.addEventListener('change', function () {
+        if (isSyncingFromUrl) return;
         if (cursorInput) cursorInput.value = '';
         const url = buildUrlFromForm(null);
         fetchListing(url, true);
@@ -126,6 +229,23 @@
 
     // 4. 事件委托处理分页上一页 / 下一页 / 页码 / 最早一批
     document.addEventListener('click', function (e) {
+      const expandBtn = e.target.closest('.listing-expand-descendants-btn');
+      if (expandBtn && resultsContainer.contains(expandBtn)) {
+        e.preventDefault();
+        const descendantsCheck = form.querySelector('#include-descendants-check') || form.querySelector('input[name="include_descendants"]');
+        if (descendantsCheck) {
+          descendantsCheck.checked = true;
+        }
+        if (cursorInput) cursorInput.value = '';
+        const overrides = { page: null, seek_date: null, seek_direction: null };
+        if (!descendantsCheck && !descendantsDefault) {
+          overrides.include_descendants = '1';
+        }
+        const url = buildUrlFromForm(null, overrides);
+        fetchListing(url, true);
+        return;
+      }
+
       const nextBtn = e.target.closest('.listing-page-next-btn');
       const prevBtn = e.target.closest('.listing-page-prev-btn');
       const pageNumBtn = e.target.closest('.listing-page-num-btn');
@@ -192,6 +312,7 @@
 
     // 5. 监听浏览器前进/后退 (popstate)
     window.addEventListener('popstate', function () {
+      syncFormFromUrl(window.location.href);
       fetchListing(window.location.href, false);
     });
   });

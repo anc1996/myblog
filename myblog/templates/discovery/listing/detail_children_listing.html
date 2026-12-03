@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% load static wagtailcore_tags %}
+
+{% block title %}{% if page.seo_title %}{{ page.seo_title }}{% else %}{{ page.title }}{% endif %} - 下级内容列表{% endblock %}
+
+{% block content %}
+<div class="listing-shell detail-children-shell">
+    {# 面包屑导航（首页 / ancestors / 当前页标题） #}
+    <nav class="detail-breadcrumbs" aria-label="面包屑导航">
+        <a href="/">首页</a>
+        {% for ancestor in breadcrumbs %}
+            <span class="breadcrumb-separator">/</span>
+            <a href="{{ ancestor.url }}">{{ ancestor.title }}</a>
+        {% endfor %}
+        <span class="breadcrumb-separator">/</span>
+        <span class="current-crumb" aria-current="page">{{ page.title }}</span>
+    </nav>
+
+    {% include "discovery/listing/_listing_header.html" %}
+
+    <section class="blog-listing-section">
+        {% include "discovery/listing/_listing_filters.html" %}
+        {% include "discovery/listing/_listing_results.html" %}
+    </section>
+</div>
+<script src="{% static 'discovery/js/listing_controller.js' %}?v=20261203a"></script>
+{% endblock %}

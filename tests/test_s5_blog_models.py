@@ -91,8 +91,11 @@ class S5BlogModelsTests(TestCase):
         self.assertIn("document_uuid", field_names)
         self.assertIn("is_recycled", field_names)
 
-        # 验证树层级约束：BlogPage 可在首页、栏目或作为子文章系列创建
-        self.assertEqual(BlogPage.parent_page_types, ["home.HomePage", "blog.BlogIndexPage", "blog.BlogPage"])
+        # 验证树层级约束：BlogPage 可在首页、栏目、博客子文章以及跨族挂载到 GuidePage / ProjectPage 下
+        self.assertEqual(
+            BlogPage.parent_page_types,
+            ["home.HomePage", "blog.BlogIndexPage", "blog.BlogPage", "guides.GuidePage", "portfolio.ProjectPage"],
+        )
         self.assertEqual(BlogPage.subpage_types, ["blog.BlogPage"])
 
         # 验证多对多作者贡献模型 (BlogPagePerson)

@@ -620,6 +620,58 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     recommendations = nav_data["recommendations"] if announcement is None else []
     has_right_sidebar = bool(author_card or tag_links or announcement or recommendations)
 
+    # 直接公开下级内容计数与 ?view=children 入口（仅公开、非预览、非别名、无访问限制树展示）
+    direct_child_count = 0
+    direct_child_count_label = ""
+    children_listing_url = ""
+    if (
+        not is_preview
+        and getattr(page, "live", False)
+        and not getattr(page, "is_recycled", False)
+        and getattr(page, "alias_of_id", None) is None
+        and breadcrumb_site is not None
+        and hasattr(page, "get_child_listing_policy")
+    ):
+        try:
+            child_policy = page.get_child_listing_policy(request)
+            if child_policy is not None:
+                from wagtail.models import PageViewRestriction
+                from discovery.detail_navigation import _get_nested_site_root_paths
+                from discovery.query import count_public_direct_children_for_page
+
+                page_path = getattr(page, "path", "") or ""
+                in_nested_site = bool(
+                    page_path
+                    and any(page_path.startswith(np) for np in _get_nested_site_root_paths(breadcrumb_site))
+                )
+                ancestor_and_self_ids = (
+                    [page.id, *page.get_ancestors().values_list("id", flat=True)]
+                    if getattr(page, "id", None)
+                    else []
+                )
+                has_restriction = bool(
+                    ancestor_and_self_ids
+                    and PageViewRestriction.objects.filter(page_id__in=ancestor_and_self_ids).exists()
+                )
+                if not in_nested_site and not has_restriction:
+                    direct_child_count, direct_child_count_label = count_public_direct_children_for_page(
+                        page,
+                        site=breadcrumb_site,
+                    )
+                    if direct_child_count > 0:
+                        page_url = (
+                            page.get_url(request)
+                            if hasattr(page, "get_url")
+                            else getattr(page, "url", "")
+                        ) or ""
+                        if page_url:
+                            sep = "&" if "?" in page_url else "?"
+                            children_listing_url = f"{page_url}{sep}view=children"
+        except Exception:
+            direct_child_count = 0
+            direct_child_count_label = ""
+            children_listing_url = ""
+
     return {
         "rendered_body_html": mark_safe("".join(rendered_blocks)),
         "toc_items": toc_items,
@@ -636,4 +688,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "recommendations": recommendations,
         "author_card": author_card,
         "has_right_sidebar": has_right_sidebar,
+        "direct_child_count": direct_child_count,
+        "direct_child_count_label": direct_child_count_label,
+        "children_listing_url": children_listing_url,
     }

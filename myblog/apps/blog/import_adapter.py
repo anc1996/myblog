@@ -26,7 +26,13 @@ class BlogPageImportAdapter:
             label="博客文章 (BlogPage)",
             model_label=self.model_label,
             schema_version=self.schema_version,
-            allowed_parent_models=("home.HomePage", "blog.BlogIndexPage", "blog.BlogPage"),
+            allowed_parent_models=(
+                "home.HomePage",
+                "blog.BlogIndexPage",
+                "blog.BlogPage",
+                "guides.GuidePage",
+                "portfolio.ProjectPage",
+            ),
             fields=(
                 ImportFieldDef("title", "文章标题", "string", required=True, help_text="留空自动取首个 # 标题或 AI 生成"),
                 ImportFieldDef("authored_on", "成文日期", "date", required=False, help_text="YYYY-MM-DD，留空默认为当天"),

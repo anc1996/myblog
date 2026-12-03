@@ -16,8 +16,9 @@ from typing import Any
 class ListingPolicy:
     """页面接入全站层级列表与多维检索的能力声明策略"""
     type_keys: tuple[str, ...]                   # 允许列出的业务内容类型白名单，如 ("blog_page",)
-    descendants_default: bool = True             # 默认是否递归全部后代（包含子栏目）
-    descendants_toggle: bool = True              # 前台是否允许用户切换“包含子栏目”开关
+    descendant_type_keys: tuple[str, ...] = ()   # 勾选“包含下级全部内容”时的扩展类型白名单（留空沿用 type_keys）
+    descendants_default: bool = False            # 默认是否递归全部后代（平层默认 False）
+    descendants_toggle: bool = True              # 前台是否允许用户切换“包含下级全部内容”开关
     filter_keys: tuple[str, ...] = ()            # 专属筛选器注册键，如 ("guides.topic", "guides.difficulty")
     facet_keys: tuple[str, ...] = ("tags",)      # 允许展示的统计分桶键
     navigation_type_keys: tuple[str, ...] = ()   # 允许作为直接子栏目导航展示的类型白名单
@@ -30,7 +31,7 @@ class ListingFilters:
     """从 HTTP GET 请求解析出的规范化筛选与排序条件"""
     q: str = ""
     title_only: bool = False
-    include_descendants: bool = True
+    include_descendants: bool = False
     date_from: date | None = None
     date_to: date | None = None
     sort: str = "authored_desc"                  # "authored_desc" | "authored_asc" | "relevance"
@@ -64,3 +65,10 @@ class ListingViewModel:
     corpus_epoch: int = 1
     pagination: dict[str, Any] = field(default_factory=dict)
     count_meta: dict[str, Any] = field(default_factory=dict)
+    show_type_badge: bool = False
+    descendants_default: bool = False
+    descendants_toggle: bool = True
+    view_mode: str = ""
+    expand_descendants_url: str = ""
+    reset_url: str = ""
+    count_label: str = ""

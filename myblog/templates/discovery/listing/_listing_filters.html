@@ -1,6 +1,9 @@
-<form id="listing-filter-form" method="get" action="{{ page.url }}" class="listing-filter-bar">
+<form id="listing-filter-form" method="get" action="{{ page.url }}" class="listing-filter-bar" data-descendants-default="{% if view_model.descendants_default %}1{% else %}0{% endif %}">
   <!-- 隐藏游标参数 -->
   <input type="hidden" name="cursor" id="listing-cursor-input" value="">
+  {% if view_model.view_mode == "children" %}
+  <input type="hidden" name="view" value="children">
+  {% endif %}
 
   <div class="listing-filter-top">
     <div class="listing-search-group">
@@ -17,7 +20,7 @@
     </div>
 
     <div class="listing-filter-actions">
-      <a href="{{ page.url }}" class="ui-btn ui-btn-sm ui-btn-outline" id="listing-reset-btn">重置筛选</a>
+      <a href="{{ view_model.reset_url|default:page.url }}" class="ui-btn ui-btn-sm ui-btn-outline" id="listing-reset-btn">重置筛选</a>
     </div>
   </div>
 
@@ -27,10 +30,12 @@
         <input class="listing-check-input" type="checkbox" name="title_only" id="title-only-check" value="1" {% if view_model.active_filters.title_only %}checked{% endif %}>
         <span>仅搜标题</span>
       </label>
+      {% if view_model.descendants_toggle is not False %}
       <label class="ui-check-label" for="include-descendants-check">
         <input class="listing-check-input" type="checkbox" name="include_descendants" id="include-descendants-check" value="1" {% if view_model.active_filters.include_descendants %}checked{% endif %}>
-        <span>包含子分类内容</span>
+        <span>包含下级全部内容</span>
       </label>
+      {% endif %}
     </div>
 
     <div class="listing-date-range">

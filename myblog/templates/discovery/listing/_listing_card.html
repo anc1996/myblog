@@ -7,9 +7,14 @@
     {% endif %}
     <div class="listing-card-content">
       <div class="listing-card-head">
-        <h3 class="listing-card-title">
-          <a href="{{ item.url }}">{{ item.title }}</a>
-        </h3>
+        <div class="listing-card-title-group">
+          {% if view_model.show_type_badge and item.type_label %}
+            <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
+          {% endif %}
+          <h3 class="listing-card-title">
+            <a href="{{ item.url }}">{{ item.title }}</a>
+          </h3>
+        </div>
         <time class="listing-card-date" datetime="{{ item.authored_on|date:'Y-m-d' }}">成文于 {{ item.authored_on|date:"Y-m-d" }}</time>
       </div>
 
@@ -57,7 +62,20 @@
             <a href="/tags/{{ t.slug }}/" class="home-tag-chip">#{{ t.name }}</a>
           {% endfor %}
         </div>
-        <a href="{{ item.url }}" class="listing-card-more">阅读全文 &rarr;</a>
+        <div class="listing-card-actions">
+          {% if item.direct_child_count > 0 %}
+            <a href="{{ item.url }}?view=children"
+               class="listing-card-children-btn"
+               title="查看「{{ item.title }}」的下级内容列表"
+               aria-label="查看「{{ item.title }}」的下级内容（{{ item.direct_child_count_label|default:item.direct_child_count }} 项）">
+              {% include "includes/_ui_icon.html" with name="folder-tree" %}
+              <span class="listing-children-label">下级内容</span>
+              <span class="listing-children-count">{{ item.direct_child_count_label|default:item.direct_child_count }}</span>
+              {% include "includes/_ui_icon.html" with name="chevron-right" %}
+            </a>
+          {% endif %}
+          <a href="{{ item.url }}" class="listing-card-more">阅读全文 &rarr;</a>
+        </div>
       </div>
     </div>
   </div>

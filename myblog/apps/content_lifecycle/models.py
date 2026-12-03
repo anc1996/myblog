@@ -236,8 +236,16 @@ class CustomBasePage(Page):
     # 4. 声明式作者创作与子节点允许策略（零单页面硬编码）
     # - author_creatable: 是否允许受限作者（仅 add+publish，无 change）创建/编辑/发布/删除本人页面
     # - author_allow_child_creation: 是否允许受限作者在该页面下创建 author_creatable=True 的子页面
+    # - author_allow_own_child_creation: 是否允许受限作者在“自己名下”的该页面下创建子页面
+    # - child_listing_policy: 详情页下钻子列表 (?view=children) 的显式展示策略（ListingPolicy | None）
     author_creatable = False
     author_allow_child_creation = False
+    author_allow_own_child_creation = False
+    child_listing_policy = None
+
+    def get_child_listing_policy(self, request=None):
+        """获取详情页下钻子列表 (?view=children) 策略声明（默认读取类属性 child_listing_policy）。"""
+        return getattr(self, "child_listing_policy", None)
 
     @classmethod
     def get_edit_handler(cls):
@@ -717,7 +725,161 @@ class CustomBasePage(Page):
         if self.is_recycled:
             from django.http import Http404
             raise Http404(f"页面 '{self.title}' 当前处于回收站中")
+
+        # 详情页纯只读下钻子列表视图 (?view=children)
+        if (request.GET.get("view") or "").strip().lower() == "children":
+            from discovery.listing.mixins import HierarchicalListingMixin
+
+            if not isinstance(self, HierarchicalListingMixin):
+                child_policy = self.get_child_listing_policy(request)
+                if child_policy is not None:
+                    return self._serve_children_listing_view(
+                        request,
+                        child_policy=child_policy,
+                        is_preview=is_preview,
+                    )
+
         return super().serve(request, *args, **kwargs)
+
+    def _serve_children_listing_view(self, request, *, child_policy, is_preview: bool):
+        """
+        纯只读文章下钻子列表视图 (?view=children)：
+        1. 严格父页先验（非别名、自身及祖先未回收、站点归属双核验、非预览受限访问树直接 404 防假空列表）；
+        2. 传入 readonly_tree_scope=(self.path, self.depth) 彻底绕开写库投影分支，同时保留 root_page_id 绑定游标指纹；
+        3. 不调用子类 get_context()，零 MongoDB 正文水合；双模交付 AJAX JSON 与共享列表模板，并附带 Vary 头。
+        """
+        from django.http import Http404, JsonResponse
+        from django.template.loader import render_to_string
+        from django.template.response import TemplateResponse
+        from django.utils.cache import patch_vary_headers
+        from django.utils.html import linebreaks
+        from django.utils.safestring import mark_safe
+        from wagtail.models import PageViewRestriction
+        from discovery.detail_navigation import _get_nested_site_root_paths, resolve_site_readonly
+        from discovery.listing.service import IndexListingService
+
+        # 1. 非别名守卫
+        if getattr(self, "alias_of_id", None) is not None:
+            raise Http404("别名页面不支持子内容列表视图")
+
+        # 2. 自身及全部祖先回收守卫（is_recycled 与 RecycleEntry 双核验）
+        if self._is_self_or_ancestor_recycled():
+            raise Http404(f"页面 '{self.title}' 或其祖先处于回收站中")
+        ancestors = list(self.get_ancestors())
+        if (not is_preview) and any(not anc.live for anc in ancestors if not anc.is_root()):
+            raise Http404(f"页面 '{self.title}' 存在未发布祖先页面")
+        ancestor_and_self_ids = [self.id, *(a.id for a in ancestors)] if self.id else []
+        if ancestor_and_self_ids and RecycleEntry.objects.filter(
+            page_id__in=ancestor_and_self_ids,
+            status__in=["recycled", "restoring"],
+        ).exists():
+            raise Http404(f"页面 '{self.title}' 或其祖先处于回收站中")
+
+        # 3. 站点归属双核验（含嵌套子站点排除）
+        site = resolve_site_readonly(request, self)
+        if site is None:
+            raise Http404("当前页面不属于请求站点")
+        page_path = getattr(self, "path", "") or ""
+        if not page_path or any(page_path.startswith(np) for np in _get_nested_site_root_paths(site)):
+            raise Http404("当前页面不属于请求站点")
+
+        # 4. 受限访问树严格拒止（carbon P1-4，防“假空列表”）
+        if not is_preview and ancestor_and_self_ids:
+            if PageViewRestriction.objects.filter(page_id__in=ancestor_and_self_ids).exists():
+                raise Http404("受限访问页面不支持公开子内容列表视图")
+
+        request._is_children_listing_view = True
+        request._wagtail_site = site
+
+        view_model = IndexListingService.build(
+            self,
+            request,
+            policy_override=child_policy,
+            view_mode="children",
+            readonly_tree_scope=(page_path, int(self.depth)),
+            site_override=site,
+        )
+        request._listing_view_model = view_model
+
+        vary_headers = ["Accept", "X-Listing-Response", "X-Requested-With"]
+        is_ajax = bool(
+            request.headers.get("X-Listing-Response") == "fragment-v1"
+            or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+            or request.GET.get("format") == "partial"
+        )
+        if is_ajax:
+            html_fragment = render_to_string(
+                "discovery/listing/_listing_results.html",
+                {"view_model": view_model, "page": self, "request": request},
+                request=request,
+            )
+            response = JsonResponse(
+                {
+                    "html": html_fragment,
+                    "canonical_url": view_model.canonical_url,
+                    "total_count": view_model.total_count,
+                    "count_label": view_model.count_label,
+                    "cursor_reset": view_model.cursor_reset,
+                    "facets": view_model.facets,
+                    "next_cursor": view_model.next_cursor,
+                    "previous_cursor": view_model.previous_cursor,
+                    "error_message": view_model.error_message,
+                },
+                status=view_model.http_status,
+            )
+            patch_vary_headers(response, vary_headers)
+            return response
+
+        # 仅读取轻量文本摘要，绝不水合 MongoDB 正文
+        raw_intro = (getattr(self, "summary", "") or getattr(self, "search_description", "") or "").strip()
+        intro_html = mark_safe(linebreaks(raw_intro, autoescape=True)) if raw_intro else ""
+        header_presentation = {
+            "layout": "compact_doc",
+            "cover_url": "",
+            "cover_alt": getattr(self, "title", "") or "",
+            "focal_class": "is-focal-upper",
+            "intro_html": intro_html,
+            "is_long_intro": len(raw_intro) > 180,
+            "has_visible_cover": False,
+        }
+
+        root_page = getattr(site, "root_page", None)
+        root_page_id = getattr(site, "root_page_id", None)
+        min_depth = int(getattr(root_page, "depth", 2) or 2) if root_page is not None else 2
+        breadcrumbs = [
+            {
+                "id": anc.id,
+                "title": getattr(anc, "title", ""),
+                "url": anc.get_url(request) if hasattr(anc, "get_url") else getattr(anc, "url_path", ""),
+            }
+            for anc in ancestors
+            if not anc.is_root()
+            and not getattr(anc, "is_recycled", False)
+            and int(getattr(anc, "depth", 0) or 0) > min_depth
+            and (root_page_id is None or anc.id != root_page_id)
+        ]
+
+        article_detail_url = view_model.canonical_url
+        context = {
+            "page": self,
+            "self": self,
+            "request": request,
+            "view_model": view_model,
+            "breadcrumbs": breadcrumbs,
+            "header_presentation": header_presentation,
+            "is_children_listing_view": True,
+            "article_detail_url": article_detail_url,
+            "header_action_label": "阅读本文正文",
+            "header_action_url": article_detail_url,
+        }
+        response = TemplateResponse(
+            request,
+            "discovery/listing/detail_children_listing.html",
+            context,
+            status=view_model.http_status,
+        )
+        patch_vary_headers(response, vary_headers)
+        return response
 
     def _is_self_or_ancestor_recycled(self) -> bool:
         if getattr(self, "is_recycled", False):

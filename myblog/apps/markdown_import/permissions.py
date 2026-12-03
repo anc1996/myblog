@@ -10,9 +10,13 @@ from django.core.exceptions import PermissionDenied
 from wagtail.models import Collection, Page, Site
 from wagtail.permissions import page_permission_policy, policy_registry
 
-from content_lifecycle.models import RecycleEntry
 from content_lifecycle.permissions import (
+    _exclude_recycled_subtrees_q,
+    _get_recycled_path_prefixes,
+    can_restricted_author_add_under_parent,
     get_author_allow_child_content_type_ids,
+    get_author_allow_own_child_content_type_ids,
+    is_page_or_ancestor_recycled,
     user_is_restricted_author_for_page,
 )
 
@@ -23,14 +27,7 @@ def resolve_model_from_label(model_label: str):
 
 
 def _page_or_ancestors_recycled(page: Page) -> bool:
-    ancestor_ids = list(page.get_ancestors(inclusive=True).values_list("id", flat=True))
-    if not ancestor_ids:
-        return False
-    if RecycleEntry.objects.filter(page_id__in=ancestor_ids, status__in=["recycled", "restoring"]).exists():
-        return True
-    return page.get_ancestors(inclusive=True).filter(
-        id__in=RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values("page_id")
-    ).exists()
+    return is_page_or_ancestor_recycled(page)
 
 
 def validate_import_target_parent(actor, parent_id: int, target_model, site: Site) -> Page:
@@ -47,7 +44,7 @@ def validate_import_target_parent(actor, parent_id: int, target_model, site: Sit
     parent_page = parent_raw.specific
     if getattr(parent_page, "alias_of_id", None):
         raise PermissionDenied("不允许向别名页面下导入文章。")
-    if getattr(parent_page, "is_recycled", False) or _page_or_ancestors_recycled(parent_page):
+    if is_page_or_ancestor_recycled(parent_page):
         raise PermissionDenied("目标父栏目或其祖先已移入回收站，禁止导入。")
 
     if site is not None:
@@ -65,8 +62,8 @@ def validate_import_target_parent(actor, parent_id: int, target_model, site: Sit
     if user_is_restricted_author_for_page(actor, parent_page, policy=page_permission_policy):
         if not getattr(target_model, "author_creatable", False):
             raise PermissionDenied("受限作者无权导入创建此页面类型。")
-        if not getattr(parent_page, "author_allow_child_creation", False):
-            raise PermissionDenied("受限作者无权在该父页面下直接创建子文章，请选择栏目页。")
+        if not can_restricted_author_add_under_parent(actor, parent_page):
+            raise PermissionDenied("受限作者无权在该父页面下直接创建子文章，请选择栏目页或本人名下的未回收文章。")
 
     return parent_page
 
@@ -79,15 +76,19 @@ def _is_container_page(page: Page) -> bool:
 
 def _allowed_child_types_for_parent(actor, parent_page: Page, all_adapters: list) -> list[dict[str, str]]:
     """遵循 Wagtail subpage_types 与受限作者规则，计算该父节点下允许导入哪些已注册页面类型。"""
+    if is_page_or_ancestor_recycled(parent_page):
+        return []
     creatable = set(parent_page.specific_class.creatable_subpage_models())
     is_restricted = user_is_restricted_author_for_page(actor, parent_page, policy=page_permission_policy)
-    allow_child = bool(getattr(parent_page, "author_allow_child_creation", False))
+    can_add_restricted = (
+        can_restricted_author_add_under_parent(actor, parent_page) if is_restricted else True
+    )
     allowed: list[dict[str, str]] = []
     for adp in all_adapters:
         model_cls = resolve_model_from_label(adp.model_label)
         if not model_cls.can_create_at(parent_page) or model_cls not in creatable:
             continue
-        if is_restricted and (not allow_child or not getattr(model_cls, "author_creatable", False)):
+        if is_restricted and (not can_add_restricted or not getattr(model_cls, "author_creatable", False)):
             continue
         schema = adp.describe(actor=actor)
         allowed.append({"type_key": adp.type_key, "label": schema.label})
@@ -111,21 +112,20 @@ def list_allowed_parents(
     - 支持按标题、完整中文路径或 ID 关键词过滤；
     - containers_only=True 默认仅返回栏目容器页，传 False 时一并返回可挂子文章的文章页。
     """
-    recycled_ids = set(
-        RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
-    )
+    recycled_prefixes = _get_recycled_path_prefixes()
     qs = Page.objects.filter(path__startswith=site.root_page.path, alias_of__isnull=True).order_by("path")
-    if recycled_ids:
-        qs = qs.exclude(id__in=recycled_ids)
+    if recycled_prefixes:
+        qs = qs.filter(_exclude_recycled_subtrees_q(recycled_prefixes))
 
     allow_child_ct_ids = set(get_author_allow_child_content_type_ids())
+    allow_own_child_ct_ids = set(get_author_allow_own_child_content_type_ids())
     target_creatable = bool(getattr(target_model, "author_creatable", False))
     q_norm = (query or "").strip().casefold()
     adapters_list = list(all_adapters or [])
     allowed: list[dict] = []
 
     for page in qs.specific().iterator(chunk_size=100):
-        if getattr(page, "is_recycled", False):
+        if is_page_or_ancestor_recycled(page):
             continue
         is_container = _is_container_page(page)
         if containers_only and not is_container:
@@ -137,10 +137,15 @@ def list_allowed_parents(
         if not page.permissions_for_user(actor).can_add_subpage():
             continue
         if user_is_restricted_author_for_page(actor, page, policy=page_permission_policy):
-            if not target_creatable or page.content_type_id not in allow_child_ct_ids:
+            if not target_creatable:
                 continue
-        if _page_or_ancestors_recycled(page):
-            continue
+            if (
+                page.content_type_id not in allow_child_ct_ids
+                and not (page.content_type_id in allow_own_child_ct_ids and page.owner_id == actor.pk)
+            ):
+                continue
+            if not can_restricted_author_add_under_parent(actor, page):
+                continue
 
         ancestor_titles = list(
             page.get_ancestors(inclusive=True)

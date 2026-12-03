@@ -88,6 +88,9 @@
     {% if view_model.pagination.page_links or view_model.pagination.max_jump_page %}
     <div class="listing-pagination-tools">
       <form method="get" action="{{ view_model.canonical_url|default:'' }}" class="listing-tool-form listing-jump-page-form">
+        {% if view_model.view_mode == "children" %}
+          <input type="hidden" name="view" value="children">
+        {% endif %}
         <label class="listing-pagination-label" for="listing-jump-page-input">跳至</label>
         <input
           type="number"
@@ -103,6 +106,9 @@
       </form>
 
       <form method="get" action="{{ view_model.canonical_url|default:'' }}" class="listing-tool-form listing-seek-date-form">
+        {% if view_model.view_mode == "children" %}
+          <input type="hidden" name="view" value="children">
+        {% endif %}
         <label class="listing-pagination-label" for="listing-seek-date-input">定位日期</label>
         <input
           type="date"

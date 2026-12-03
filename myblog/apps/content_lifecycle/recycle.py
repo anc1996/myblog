@@ -19,10 +19,12 @@ from uuid import UUID
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
+from wagtail.actions.unpublish_page import UnpublishPageAction
 from wagtail.models import Page, Revision
 
 from content_lifecycle.models import RecycleBatch, RecycleEntry
 from content_lifecycle.guard import content_mutation_guard
+from content_lifecycle.permissions import is_page_or_ancestor_recycled, user_is_restricted_author_for_page
 from external_content.models import OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -55,33 +57,53 @@ class RecycleService:
         - batch (RecycleBatch): 记录本次回收动作的批次主记录；
         - entry (RecycleEntry): 对应每个页面的元数据快照（包含原父节点、原 slug、原兄弟排序等）。
         """
+        requested_page = page
         with content_mutation_guard(timeout_seconds=3):
-            db_page = Page.objects.select_for_update().get(id=page.id).specific
-            if getattr(db_page, "is_recycled", False):
-                raise PermissionDenied(f"页面 '{db_page.title}' 已经在回收站中，无需重复回收。")
+            page = Page.objects.select_for_update().get(id=page.id).specific
+            if is_page_or_ancestor_recycled(page):
+                raise PermissionDenied(f"页面 '{page.title}' 或其祖先已经在回收站中，无需重复回收。")
 
             if not system_authorized:
                 if not actor or not getattr(actor, "is_authenticated", False) or not getattr(actor, "is_active", False):
                     raise PermissionDenied("必须由已登录且有效的操作人执行页面回收操作。")
-                if not getattr(actor, "is_superuser", False):
-                    perms = db_page.permissions_for_user(actor)
-                    if not perms.can_delete(ignore_bulk=True):
-                        raise PermissionDenied("当前用户无权回收此页面或子树。")
 
-            if hasattr(page, "is_recycled"):
-                page.is_recycled = True
-            page = db_page
+            # 先锁全局协调行，再按树顺序锁 Page 行；鉴权与快照用锁内读取的节点状态。
+            descendants = page.get_descendants().order_by("path")
+            locked_descendants = list(descendants.select_for_update())
+            recycled_ids = set(RecycleEntry.objects.filter(
+                page_id__in=descendants.order_by().values("pk"),
+                status__in=("recycled", "restoring"),
+            ).values_list("page_id", flat=True))
+            all_nodes = [page]
+            recycled_prefix = None
+            for row in locked_descendants:
+                if recycled_prefix and row.path.startswith(recycled_prefix):
+                    continue
+                node = row.specific
+                if row.pk in recycled_ids or getattr(node, "is_recycled", False):
+                    recycled_prefix = row.path
+                else:
+                    all_nodes.append(node)
 
-            # 获取目标节点及其所有活动后代子节点
-            descendants = list(page.get_descendants().select_related())
-            all_nodes = [page] + [d.specific for d in descendants if not getattr(d, "is_recycled", False)]
-
-            if not system_authorized and actor is not None and not getattr(actor, "is_superuser", False):
-                from content_lifecycle.permissions import user_is_restricted_author_for_page
-                if user_is_restricted_author_for_page(actor, db_page):
+            if not system_authorized and not actor.is_superuser:
+                if not page.permissions_for_user(actor).can_delete(ignore_bulk=True):
+                    raise PermissionDenied("当前用户无权回收此页面或子树。")
+                if user_is_restricted_author_for_page(actor, page):
                     for node in all_nodes:
                         if not getattr(node, "author_creatable", False) or node.owner_id != actor.pk:
                             raise PermissionDenied("受限作者仅可回收本人名下且允许创作的页面。")
+
+            # 别名没有自己的 Revision，现有恢复合同不能为其生成草稿快照。
+            # 这不影响 Wagtail 在源页面下架时联动下架批次外的别名。
+            if any(node.alias_of_id for node in all_nodes):
+                raise PermissionDenied("暂不支持直接回收别名或含有别名的子树。")
+
+            # 在写入 RecycleEntry 或标记父节点 is_recycled=True 之前，对所有待下架节点完成前置鉴权，
+            # 避免循环内已落库的回收记录或祖先回收状态误拦截后续节点自身的 unpublish。
+            if not system_authorized and actor is not None:
+                for node in all_nodes:
+                    if node.live and not node.permissions_for_user(actor).can_unpublish():
+                        raise PermissionDenied(f"当前用户无权下架待回收页面 '{node.title}'。")
 
             # 创建回收操作批次
             batch = RecycleBatch.objects.create(
@@ -128,9 +150,9 @@ class RecycleService:
                     status="recycled",
                 )
 
-                # 下架正式版本
+                # 下架正式版本（整棵子树已在落库回收记录前完成前置鉴权）
                 if node.live:
-                    node.unpublish(user=actor)
+                    UnpublishPageAction(node, user=actor).execute(skip_permission_checks=True)
 
                 # 显式清空排期发布与取消审批流 (防止 publish_scheduled 误发)
                 Revision.objects.for_instance(node).update(approved_go_live_at=None)
@@ -171,7 +193,10 @@ class RecycleService:
             except Exception:
                 pass
 
-            return batch
+        # 保持调用方实例与成功结果一致；异常时不要提前改变调用方的内存状态。
+        if hasattr(requested_page, "is_recycled"):
+            requested_page.is_recycled = True
+        return batch
 
     @classmethod
     def plan_restore(cls, batch_id: UUID | str) -> dict[str, Any]:

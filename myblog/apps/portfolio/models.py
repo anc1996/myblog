@@ -228,11 +228,12 @@ class ExternalStreamPageMixin:
 
 class PortfolioIndexPage(HierarchicalListingMixin, CustomBasePage):
     """作品集与开源项目大厅聚合页"""
-    parent_page_types = ["home.HomePage"]
-    subpage_types = ["portfolio.ProjectPage"]
+    parent_page_types = ["home.HomePage", "portfolio.PortfolioIndexPage"]
+    subpage_types = ["portfolio.PortfolioIndexPage", "portfolio.ProjectPage"]
     allow_comments = False
     listing_policy = ListingPolicy(
         type_keys=("project",),
+        descendant_type_keys=("project", "blog_page"),
         facet_keys=("tags",),
         navigation_type_keys=("portfolio_index",),
     )
@@ -272,10 +273,17 @@ class ProjectPageTag(TaggedItemBase):
 
 class ProjectPage(ExternalStreamPageMixin, CustomBasePage):
     """作品集项目详情页 (严格脱水 + 原树回收 + 通用评论)"""
-    parent_page_types = ["portfolio.PortfolioIndexPage"]
-    subpage_types = []
+    parent_page_types = ["portfolio.PortfolioIndexPage", "portfolio.ProjectPage"]
+    subpage_types = ["portfolio.ProjectPage", "blog.BlogPage"]
     supports_comments = True
     author_creatable = True
+    author_allow_own_child_creation = True
+    child_listing_policy = ListingPolicy(
+        type_keys=("project", "blog_page"),
+        descendants_default=False,
+        descendants_toggle=True,
+        facet_keys=("tags",),
+    )
     allow_comments = True
 
     project_status = models.CharField(

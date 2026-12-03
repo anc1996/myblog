@@ -137,6 +137,7 @@ class GuideIndexPage(HierarchicalListingMixin, CustomBasePage):
     allow_comments = False
     listing_policy = ListingPolicy(
         type_keys=("guide",),
+        descendant_type_keys=("guide", "blog_page"),
         filter_keys=("guides.topic", "guides.difficulty"),
         facet_keys=("topics", "difficulties", "tags"),
         navigation_type_keys=("guide_index",),
@@ -173,6 +174,13 @@ class GuidePage(CustomBasePage):
     """
     supports_comments = True
     author_creatable = True
+    author_allow_own_child_creation = True
+    child_listing_policy = ListingPolicy(
+        type_keys=("guide", "blog_page"),
+        descendants_default=False,
+        descendants_toggle=True,
+        facet_keys=("tags",),
+    )
     base_form_class = GuidePageAdminForm
 
     topic = models.ForeignKey(
@@ -225,8 +233,8 @@ class GuidePage(CustomBasePage):
 
     tags = ClusterTaggableManager(through=GuidePageTag, blank=True, verbose_name="技术标签")
 
-    parent_page_types = ["guides.GuideIndexPage"]
-    subpage_types = []
+    parent_page_types = ["guides.GuideIndexPage", "guides.GuidePage"]
+    subpage_types = ["guides.GuidePage", "blog.BlogPage"]
 
     content_panels = Page.content_panels + [
         MultiFieldPanel(

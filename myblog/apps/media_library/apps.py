@@ -23,7 +23,7 @@ class MediaLibraryConfig(AppConfig):
         register_media_signals()
 
         # 3. 注册受控作者媒体隔离权限策略（覆盖 wagtail.images / wagtail.documents 默认策略）
-        from wagtail.permissions import register_permission_policy
+        from wagtail.permissions import policy_registry, register_permission_policy
         from .models import Audio, CustomDocument, CustomImage, Video
         from .permissions import (
             AuthorIsolatedMediaPermissionPolicy,
@@ -46,5 +46,7 @@ class MediaLibraryConfig(AppConfig):
                 owner_field_name="uploaded_by_user",
             ),
         )
-        register_permission_policy(Audio, AuthorIsolatedSnippetPermissionPolicy(Audio))
-        register_permission_policy(Video, AuthorIsolatedSnippetPermissionPolicy(Video))
+        if policy_registry.get_by_type(Audio, fallback=False) is None:
+            register_permission_policy(Audio, AuthorIsolatedSnippetPermissionPolicy(Audio))
+        if policy_registry.get_by_type(Video, fallback=False) is None:
+            register_permission_policy(Video, AuthorIsolatedSnippetPermissionPolicy(Video))

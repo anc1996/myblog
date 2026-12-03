@@ -2,7 +2,7 @@
 基于 CustomBasePage 与 Wagtail 通用生命周期的对象级归属隔离策略 (Phase 4 / P0-1, P0-3)。
 
 核心原则（零单页面硬编码）：
-1. 动态识别所有声明了 author_creatable=True 与 author_allow_child_creation=True 的页面子类；
+1. 动态识别所有声明了 author_creatable=True、author_allow_child_creation=True 与 author_allow_own_child_creation=True 的页面子类；
 2. 按树节点授权判定模式：具备 subtree 'change' 权限（主编/管理员）保留 Wagtail 原生全量管理能力；
    仅具备 'add' / 'publish' 而无 'change' 的受限作者自动进入对象归属隔离模式；
 3. 收口 Explorer、全站后台搜索、报表、审计日志、发布、下架、删除、复制、排序与访问限制；
@@ -44,6 +44,15 @@ def get_author_allow_child_page_models() -> tuple[type[Page], ...]:
     return tuple(models_list)
 
 
+def get_author_allow_own_child_page_models() -> tuple[type[Page], ...]:
+    """动态收集全站声明了 author_allow_own_child_creation=True 的具体 Page 子类。"""
+    models_list = []
+    for model in apps.get_models():
+        if issubclass(model, Page) and not model._meta.abstract and getattr(model, "author_allow_own_child_creation", False):
+            models_list.append(model)
+    return tuple(models_list)
+
+
 def get_author_creatable_content_type_ids() -> list[int]:
     creatable_models = get_author_creatable_page_models()
     if not creatable_models:
@@ -60,12 +69,87 @@ def get_author_allow_child_content_type_ids() -> list[int]:
     return [ct.id for ct in ct_map.values()]
 
 
+def get_author_allow_own_child_content_type_ids() -> list[int]:
+    allow_own_models = get_author_allow_own_child_page_models()
+    if not allow_own_models:
+        return []
+    ct_map = ContentType.objects.get_for_models(*allow_own_models)
+    return [ct.id for ct in ct_map.values()]
+
+
 def _get_recycled_page_ids() -> set[int]:
     from content_lifecycle.models import RecycleEntry
 
     return set(
         RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
     )
+
+
+def _get_recycled_flag_page_models() -> tuple[type[Page], ...]:
+    """动态收集全站定义了 is_recycled 数据库字段的具体 Page 子类（零单页面硬编码）。"""
+    models_list = []
+    for model in apps.get_models():
+        if issubclass(model, Page) and not model._meta.abstract:
+            try:
+                model._meta.get_field("is_recycled")
+            except Exception:
+                continue
+            models_list.append(model)
+    return tuple(models_list)
+
+
+def _get_recycled_path_prefixes() -> tuple[str, ...]:
+    """
+    获取所有已回收节点的 treebeard path 去重最短前缀集合：
+    同时覆盖 RecycleEntry(status in recycled/restoring) 与具体页面模型自身的 is_recycled=True 标志。
+    """
+    raw_path_set: set[str] = set()
+    recycled_ids = _get_recycled_page_ids()
+    if recycled_ids:
+        raw_path_set.update(p for p in Page.objects.filter(id__in=recycled_ids).values_list("path", flat=True) if p)
+    for model in _get_recycled_flag_page_models():
+        raw_path_set.update(p for p in model.objects.filter(is_recycled=True).values_list("path", flat=True) if p)
+    if not raw_path_set:
+        return ()
+    raw_paths = sorted(raw_path_set, key=len)
+    shortest: list[str] = []
+    for path in raw_paths:
+        if not any(path.startswith(prefix) for prefix in shortest):
+            shortest.append(path)
+    return tuple(shortest)
+
+
+def _exclude_recycled_subtrees_q(recycled_paths: tuple[str, ...] | None = None) -> Q:
+    """构造排除所有已回收节点及其全部后代子树的 Q 条件（基于 path__startswith）。"""
+    if recycled_paths is None:
+        recycled_paths = _get_recycled_path_prefixes()
+    if not recycled_paths:
+        return Q()
+    recycled_q = Q()
+    for prefix in recycled_paths:
+        recycled_q |= Q(path__startswith=prefix)
+    return ~recycled_q
+
+
+def is_page_or_ancestor_recycled(page) -> bool:
+    """判断页面自身或其任一祖先是否已移入回收站（同时核验 RecycleEntry 路径前缀与模型 is_recycled 标志）。"""
+    if page is None:
+        return False
+    if getattr(page, "is_recycled", False):
+        return True
+    if getattr(page, "pk", None):
+        specific_obj = getattr(page, "specific_deferred", page)
+        if specific_obj is not page and getattr(specific_obj, "is_recycled", False):
+            return True
+    page_path = getattr(page, "path", "") or ""
+    recycled_prefixes = _get_recycled_path_prefixes()
+    if page_path and recycled_prefixes and page_path.startswith(recycled_prefixes):
+        return True
+    if not page_path and getattr(page, "pk", None) and hasattr(page, "get_ancestors"):
+        for ancestor in page.get_ancestors().filter(depth__gt=1).specific():
+            if getattr(ancestor, "is_recycled", False):
+                return True
+    return False
 
 
 def user_effective_page_actions(user, page, policy=None) -> set[str]:
@@ -93,6 +177,27 @@ def user_is_restricted_author_for_page(user, page, policy=None) -> bool:
         return False
     actions = user_effective_page_actions(user, page, policy=policy)
     return "change" not in actions
+
+
+def can_restricted_author_add_under_parent(user, parent_page) -> bool:
+    """
+    统一收口判定受限作者在目标父页下是否满足建子页的归属与回收约束：
+    1. 父页或其任一祖先已回收 -> False；
+    2. 父页类声明 author_allow_child_creation=True（公共栏目大厅）-> True；
+    3. 父页类声明 author_allow_own_child_creation=True 且 parent_page.owner_id == user.pk -> True；
+    4. 其余返回 False。
+    注意：调用方仍须同时校验用户在 parent_page 上具备 add 权限。
+    """
+    if not user or not getattr(user, "is_active", False) or not getattr(user, "is_authenticated", False):
+        return False
+    if parent_page is None or is_page_or_ancestor_recycled(parent_page):
+        return False
+    specific_cls = getattr(parent_page, "specific_class", None) or type(parent_page)
+    if getattr(specific_cls, "author_allow_child_creation", False):
+        return True
+    if getattr(specific_cls, "author_allow_own_child_creation", False):
+        return bool(user.pk is not None and getattr(parent_page, "owner_id", None) == user.pk)
+    return False
 
 
 def can_restore_recycled_page(user, root_page, batch) -> bool:
@@ -126,6 +231,23 @@ class OwnershipPagePermissionPolicy(PagePermissionPolicy):
     - 对仅拥有 'add'/'publish'（无 'change'）的受限作者强制实施归属与声明式类型隔离。
     """
 
+    @staticmethod
+    def _deduplicate_roots(pages):
+        """按路径最短前缀去重页面集合，兼容 Wagtail 8.0 与 8.1+。"""
+        roots = []
+        for page in sorted(pages, key=lambda item: item.path):
+            if not (roots and page.path.startswith(roots[-1].path)):
+                roots.append(page)
+        return roots
+
+    def _descendants_q(self, pages):
+        """构造覆盖给定根页面及其后代的 Q 条件，兼容 Wagtail 8.0 与 8.1+。"""
+        manager = self.model._default_manager
+        q = Q()
+        for page in pages:
+            q |= manager.descendant_of_q(page, inclusive=True)
+        return q
+
     def user_has_any_permission_for_instance(self, user, actions, instance):
         base_permission = self._base_user_has_permission(user)
         if base_permission is not None:
@@ -142,25 +264,23 @@ class OwnershipPagePermissionPolicy(PagePermissionPolicy):
 
         # 受限作者模式
         specific_cls = getattr(instance, "specific_class", None) or type(instance)
-        specific_obj = getattr(instance, "specific_deferred", instance)
-        is_recycled = bool(getattr(specific_obj, "is_recycled", False))
-        if not is_recycled and instance.pk:
-            is_recycled = instance.pk in _get_recycled_page_ids()
+        is_in_recycled_tree = is_page_or_ancestor_recycled(instance)
 
         is_creatable = bool(getattr(specific_cls, "author_creatable", False))
         is_allow_child = bool(getattr(specific_cls, "author_allow_child_creation", False))
-        is_own = instance.owner_id == user.pk
+        is_allow_own_child = bool(getattr(specific_cls, "author_allow_own_child_creation", False))
+        is_own = bool(user.pk is not None and instance.owner_id == user.pk)
 
         add_codename = self._get_permission_codename("add")
         publish_codename = self._get_permission_codename("publish")
 
         effective_actions = set()
         if add_codename in permissions:
-            if is_allow_child and not is_recycled:
+            if not is_in_recycled_tree and (is_allow_child or (is_allow_own_child and is_own)):
                 effective_actions.add("add")
-            if is_creatable and is_own:
+            if is_creatable and is_own and not is_in_recycled_tree:
                 effective_actions.update({"change", "delete"})
-        if publish_codename in permissions and is_creatable and is_own and not is_recycled:
+        if publish_codename in permissions and is_creatable and is_own and not is_in_recycled_tree:
             effective_actions.add("publish")
 
         return bool(set(actions) & effective_actions)
@@ -225,41 +345,38 @@ class OwnershipPagePermissionPolicy(PagePermissionPolicy):
         if restricted_add_roots or restricted_pub_roots:
             creatable_ct_ids = get_author_creatable_content_type_ids()
             allow_child_ct_ids = get_author_allow_child_content_type_ids()
-            recycled_ids = _get_recycled_page_ids()
+            allow_own_child_ct_ids = get_author_allow_own_child_content_type_ids()
+            recycled_prefixes = _get_recycled_path_prefixes()
+            not_recycled_q = _exclude_recycled_subtrees_q(recycled_prefixes)
 
             # 避免与 editor_roots 子树混淆：仅针对 editor_roots 之外的部分做隔离过滤
             not_editor_q = ~self._descendants_q(editor_roots) if editor_roots else Q()
 
-            if "add" in actions and restricted_add_roots and allow_child_ct_ids:
-                hall_q = (
-                    self._descendants_q(restricted_add_roots)
-                    & not_editor_q
-                    & Q(content_type_id__in=allow_child_ct_ids)
-                )
-                if recycled_ids:
-                    hall_q &= ~Q(id__in=recycled_ids)
-                q |= hall_q
+            if "add" in actions and restricted_add_roots:
+                add_scope_q = self._descendants_q(restricted_add_roots) & not_editor_q & not_recycled_q
+                if allow_child_ct_ids:
+                    q |= add_scope_q & Q(content_type_id__in=allow_child_ct_ids)
+                if allow_own_child_ct_ids:
+                    q |= add_scope_q & Q(owner=user, content_type_id__in=allow_own_child_ct_ids)
 
             if (actions & {"change", "delete"}) and restricted_add_roots and creatable_ct_ids:
                 own_edit_q = (
                     self._descendants_q(restricted_add_roots)
                     & not_editor_q
+                    & not_recycled_q
                     & Q(owner=user)
                     & Q(content_type_id__in=creatable_ct_ids)
                 )
-                if recycled_ids:
-                    own_edit_q &= ~Q(id__in=recycled_ids)
                 q |= own_edit_q
 
             if "publish" in actions and restricted_pub_roots and creatable_ct_ids:
                 pub_q = (
                     self._descendants_q(restricted_pub_roots)
                     & not_editor_q
+                    & not_recycled_q
                     & Q(owner=user)
                     & Q(content_type_id__in=creatable_ct_ids)
                 )
-                if recycled_ids:
-                    pub_q &= ~Q(id__in=recycled_ids)
                 q |= pub_q
 
         if not q:
@@ -277,33 +394,45 @@ class OwnershipPagePermissionPolicy(PagePermissionPolicy):
 
         # 基础可浏览页面集合：
         # - 全量编辑子树内保留所有权限页；
-        # - 受限子树内仅返回作者本人名下的 author_creatable 页面 + 允许建子页的大厅页
+        # - 受限子树内仅返回作者本人名下的 author_creatable 页面 + 允许建子页的大厅页/本人文章页
         explorable_pages = self.instances_user_has_any_permission_for(
             user, {"add", "change", "publish", "lock", "unlock", "bulk_delete"}
         )
 
-        # 补充受限子树内作者自己拥有但可能只授 publish/add 的 creatable 页面
+        # 补充受限子树内作者自己拥有且未回收（含祖先未回收）的 creatable 页面，并收集其路径防断链
         creatable_ct_ids = get_author_creatable_content_type_ids()
-        change_codename = self._get_permission_codename("change")
-        editor_roots = self._deduplicate_roots(
-            [p.page for p in user_perms if p.permission.codename == change_codename]
-        )
+        recycled_prefixes = _get_recycled_path_prefixes()
+        not_recycled_q = _exclude_recycled_subtrees_q(recycled_prefixes)
         all_perm_pages = [perm.page for perm in user_perms]
+        own_paths: list[str] = []
         if creatable_ct_ids and all_perm_pages:
-            own_q = self._descendants_q(self._deduplicate_roots(all_perm_pages)) & Q(
-                owner=user, content_type_id__in=creatable_ct_ids
+            own_q = (
+                self._descendants_q(self._deduplicate_roots(all_perm_pages))
+                & not_recycled_q
+                & Q(owner=user, content_type_id__in=creatable_ct_ids)
             )
-            explorable_pages |= self.model._default_manager.filter(own_q)
+            own_qs = self.model._default_manager.filter(own_q)
+            explorable_pages |= own_qs
+            own_paths = list(own_qs.values_list("path", flat=True))
 
-        # 导航必须的祖先链（如 HomePage），使作者可逐级进入子栏目大厅
+        # 导航必须的祖先链（含权限根祖先及本人名下子页面的祖先链，防止父文章改换归属后 Explorer 断链）
         steplen = self.model.base_page_model.steplen
         ancestor_paths = {
             page.path[:pos]
             for page in all_perm_pages
             for pos in range(steplen, len(page.path), steplen)
         }
+        for own_path in own_paths:
+            for pos in range(steplen, len(own_path), steplen):
+                ancestor_paths.add(own_path[:pos])
+        if recycled_prefixes and ancestor_paths:
+            ancestor_paths = {
+                p for p in ancestor_paths if not p.startswith(recycled_prefixes)
+            }
         if ancestor_paths:
-            explorable_pages |= self.model._default_manager.filter(path__in=ancestor_paths)
+            explorable_pages |= self.model._default_manager.filter(
+                path__in=ancestor_paths
+            ).filter(not_recycled_q)
 
         fca_page = self.model.base_page_model.objects.first_common_ancestor_of(all_perm_pages)
         explorable_pages = explorable_pages.filter(path__startswith=fca_page.path)
@@ -320,9 +449,12 @@ class OwnershipPagePermissionTester(PagePermissionTester):
         return bool(self.user.is_superuser or ("change" in getattr(self, "permissions", set())))
 
     def _is_recycled(self) -> bool:
-        specific_obj = getattr(self.page, "specific_deferred", self.page)
-        if getattr(specific_obj, "is_recycled", False):
+        if getattr(self.page, "is_recycled", False):
             return True
+        if self.page.pk:
+            specific_obj = getattr(self.page, "specific_deferred", self.page)
+            if specific_obj is not self.page and getattr(specific_obj, "is_recycled", False):
+                return True
         if self.page.pk:
             from content_lifecycle.models import RecycleEntry
 
@@ -332,16 +464,17 @@ class OwnershipPagePermissionTester(PagePermissionTester):
         return False
 
     def _has_recycled_ancestor(self) -> bool:
-        ancestor_ids = list(self.page.get_ancestors().values_list("id", flat=True))
-        if not ancestor_ids:
+        page_path = getattr(self.page, "path", "") or ""
+        if page_path:
+            recycled_prefixes = _get_recycled_path_prefixes()
+            if any(page_path.startswith(prefix) and page_path != prefix for prefix in recycled_prefixes):
+                return True
             return False
-        from content_lifecycle.models import RecycleEntry
-
-        if RecycleEntry.objects.filter(
-            page_id__in=ancestor_ids, status__in=["recycled", "restoring"]
-        ).exists():
-            return True
-        return any(getattr(a.specific_deferred, "is_recycled", False) for a in self.page.get_ancestors())
+        if self.page.pk:
+            for ancestor in self.page.get_ancestors().filter(depth__gt=1).specific():
+                if getattr(ancestor, "is_recycled", False):
+                    return True
+        return False
 
     def _is_own_creatable(self) -> bool:
         specific_cls = self.page.specific_class or type(self.page)
@@ -353,14 +486,16 @@ class OwnershipPagePermissionTester(PagePermissionTester):
     def can_add_subpage(self):
         if not self.user.is_active:
             return False
-        if self._is_recycled():
+        if self._is_recycled() or self._has_recycled_ancestor():
             return False
         if self._is_full_editor():
             return super().can_add_subpage()
         if "add" not in self.permissions:
             return False
+        if not can_restricted_author_add_under_parent(self.user, self.page):
+            return False
         specific_class = self.page.specific_class
-        if specific_class is None or not getattr(specific_class, "author_allow_child_creation", False):
+        if specific_class is None:
             return False
         return any(
             getattr(sub_model, "author_creatable", False) and sub_model.can_create_at(self.page)
@@ -397,6 +532,8 @@ class OwnershipPagePermissionTester(PagePermissionTester):
     def can_unpublish(self):
         if not self.user.is_active or (not self.page.live) or self.page_is_root or self.page_locked():
             return False
+        if self._is_recycled() or self._has_recycled_ancestor():
+            return False
         if self._is_full_editor():
             return super().can_unpublish()
         return ("publish" in self.permissions) and self._is_own_creatable()
@@ -406,6 +543,8 @@ class OwnershipPagePermissionTester(PagePermissionTester):
 
     def can_publish_subpage(self):
         if not self.user.is_active:
+            return False
+        if self._is_recycled() or self._has_recycled_ancestor():
             return False
         if self._is_full_editor():
             return super().can_publish_subpage()
@@ -450,6 +589,11 @@ class OwnershipPagePermissionTester(PagePermissionTester):
     def can_move_to(self, destination):
         if not self._is_full_editor():
             return False
+        if destination is None or is_page_or_ancestor_recycled(destination):
+            return False
+        # P1-3: 混合权限账号在目标父页侧若仅为受限作者，禁止通过 move 绕过目标归属与受限建页规则
+        if user_is_restricted_author_for_page(self.user, destination):
+            return False
         return super().can_move_to(destination)
 
     def can_lock(self):
@@ -468,10 +612,16 @@ class OwnershipPagePermissionTester(PagePermissionTester):
         return self.can_edit()
 
     def can_copy_to(self, destination, recursive=False):
-        if self._is_full_editor():
-            return super().can_copy_to(destination, recursive=recursive)
-        if not self.can_copy() or not self.user.is_active:
+        if destination is None or not self.user.is_active:
             return False
+        if not self.can_copy():
+            return False
+        # 跨子树混合权限双侧封堵：只要源页或目标父页任一侧处于受限作者模式，均按受限作者规则拦截
+        dest_is_restricted = user_is_restricted_author_for_page(self.user, destination)
+        if self._is_full_editor() and not dest_is_restricted:
+            if is_page_or_ancestor_recycled(destination):
+                return False
+            return super().can_copy_to(destination, recursive=recursive)
         if recursive:
             return False
         specific_cls = self.page.specific_class
@@ -479,8 +629,11 @@ class OwnershipPagePermissionTester(PagePermissionTester):
             return False
         if not specific_cls.can_create_at(destination):
             return False
+        dest_specific_cls = destination.specific_class
+        if dest_specific_cls is None or specific_cls not in dest_specific_cls.creatable_subpage_models():
+            return False
         dest_perms = destination.permissions_for_user(self.user)
-        return dest_perms.can_add_subpage() and (specific_cls in destination.specific_class.creatable_subpage_models())
+        return dest_perms.can_add_subpage()
 
 
 class RecycleBatchPermissionPolicy(BasePermissionPolicy):

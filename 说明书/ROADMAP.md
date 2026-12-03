@@ -1,6 +1,6 @@
 # myblog 当前未完成事项与上线推进路线图（唯一待办总表）
 
-> **更新日期**：2026-12-02（已落地 `192.168.20.5:6060` 局域网原生生产环境，凭据不入库）
+> **更新日期**：2026-12-03（已落地 `192.168.20.5:6060` 宝塔 Nginx + uWSGI + RustFS 加速生产环境，并完成冗余暂存/旧测试库清理）
 > **规则**：全项目所有“还没做、待验证、准备上线再做”的事项**只维护在这 1 份文件**。每完成一项立即划掉并同步到对应 `architecture/` 或 `operations/` 活文档。
 
 ---
@@ -22,7 +22,11 @@
 
 ## 二、 运营与体验收尾（P1，上线前后陆续补齐）
 
-*(说明：以下功能均已开发验收并推送至 `origin/main`：测试隔离与全量回归、前端视觉收尾与 404/500 中文化、AI 创作助手第 1–3 期与全站 AI 标签词库去噪、音视频 4GB 零 OOM 流式 Range 206 + 四格式字幕/歌词 + 8 MiB 分片断点续传 + 配额护栏 + 后台「音视频中心」三栏工作台、社交媒体 14 平台自动图标识别与数据分析漏斗抽屉修复、Windows 桌面 Markdown 导入 `.exe` 动态字段/AI 模板/批量导入升级、AdGuard/油猴浏览器扩展脚本 `v1.0.5` 与专门维护手册。)*
+*(说明：以下功能均已开发验收：测试隔离与全量回归、前端视觉收尾与 404/500 中文化、AI 创作助手第 1–3 期与全站 AI 标签词库去噪、音视频 4GB 零 OOM 流式 Range 206 + 四格式字幕/歌词 + 8 MiB 分片断点续传 + 配额护栏 + 后台「音视频中心」三栏工作台、社交媒体 14 平台自动图标识别与数据分析漏斗抽屉修复、Windows 桌面 Markdown 导入 `.exe` 动态字段/AI 模板/批量导入升级、AdGuard/油猴浏览器扩展脚本 `v1.0.5` 与专门维护手册、以及层级列表平层默认 / `?view=children` 文章下钻子列表 / 跨族嵌套与 C 级受限作者权限收口。)*
+
+- [x] **0. 层级列表平层默认、文章下钻子列表（`?view=children`）与跨族嵌套扩展（2026-12-03 已实施并验收）**
+  - 零新表、零迁移；全站 `*IndexPage` 默认平层、平层搜索一键含下级切换与 `popstate` 恢复、卡片 `direct_child_count` `>` 下钻与纯只读 `?view=children` 统一视图、正文双入口、`GuidePage`/`PortfolioIndexPage`/`ProjectPage` 与 `BlogPage` 跨族嵌套及多类型标签、以及 C 级受限作者全链路权限与回收站锁顺序加固均已落地；
+  - 已通过 WSL2（Django 5.2.8 + Wagtail 8.0）82 项定向及关联回归测试、Playwright 桌面与 `390x844` 手机浅/深双主题渲染验收；现行实现已并入 [architecture/02_内容发现_检索与互动治理实现.md](architecture/02_内容发现_检索与互动治理实现.md) 与 [architecture/04_会员体系_权限隔离与安全边界.md](architecture/04_会员体系_权限隔离与安全边界.md)，原设计方案已归档至 [archive/层级列表平层默认与文章下钻子列表设计方案.md](archive/层级列表平层默认与文章下钻子列表设计方案.md)。
 
 - [ ] **1. 数据分析定时结算与真实流量验收（原第 9 步）**
   - [x] 已配置并启用 `myblog-analytics-settle.timer` / `myblog-analytics-settle.service`（每日 `02:15` 自动运行 `settle_analytics`，已手工触发实测通过）；
@@ -44,5 +48,6 @@
   - 第三方登录（GitHub / 微信等）；
   - 访客自定义多套色板；
   - 站内音视频按需轻转码（如装好 `ffmpeg` 后开启 `.wma/.ape` 转码与 `.flv/.mkv` 无损换壳）与 HLS 切片播放（四格式外挂字幕/歌词/会议记录、4GB 分片续传与后台音视频中心已完成）。
-- [x] **本地临时产物与 `myblog_staging` 清理（2026-12-02 已完成）**：
-  - 已在完成生产首份三库冷备及恢复演练后，彻底清理 `process_artifacts/`、`output/`、`.env.staging` 以及 `myblog_staging`（PostgreSQL / MongoDB / RustFS 桶 / Redis DB 2）。
+- [x] **本地临时产物与冗余数据库清理（2026-12-02 ～ 2026-12-03 已完成）**：
+  - 已在完成生产首份三库冷备及恢复演练后，彻底清理 `process_artifacts/`、`output/`、`.env.staging`、`myblog_staging`（PG / Mongo / RustFS / Redis DB 2）、过时的 `myblog_test`（PG / Mongo / RustFS `myblog-test` / Redis DB 11）以及 MySQL 中所有 `myblog_*` 库；
+  - 当前全机仅保留生产 `myblog_prod`（`myblog-prod` / Redis DB 5）与唯一非生产库 `myblog_dev`（`myblog-dev` / Redis DB 9，外加 `manage.py test` 自动单测空库 `test_myblog`）。

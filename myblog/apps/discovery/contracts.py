@@ -121,6 +121,9 @@ class QuerySpec:
     type_keys: list[str] = field(default_factory=list)
     site_id: int | None = None
     root_page_id: int | None = None
+    root_tree_path: str | None = None
+    root_tree_depth: int | None = None
+    allow_root_auto_project: bool = True
     tree_scope: str = "descendants"  # 'descendants' | 'children'
     include_root: bool = False
     page_id: int | None = None
@@ -169,6 +172,9 @@ class SearchResultItem:
     cover_url: str = ""
     authors: list[dict[str, Any]] = field(default_factory=list)
     view_count: int | None = None
+    direct_child_count: int = 0
+    direct_child_count_label: str = ""
+    type_label: str = ""
 
 
 @dataclass(frozen=True)

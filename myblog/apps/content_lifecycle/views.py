@@ -10,7 +10,7 @@
 6. OwnershipPageViewSet: 替换 Wagtail 默认 PageViewSet，全站 Page 类型自动生效。
 """
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.shortcuts import get_object_or_404, redirect
 from django.utils.translation import gettext as _
 from django.views.generic import TemplateView
@@ -26,7 +26,12 @@ from wagtail.admin.viewsets.pages import PageViewSet
 from wagtail.models import Page
 
 from content_lifecycle.permissions import (
+    _exclude_recycled_subtrees_q,
+    _get_recycled_path_prefixes,
+    can_restricted_author_add_under_parent,
     get_author_allow_child_content_type_ids,
+    get_author_allow_own_child_content_type_ids,
+    is_page_or_ancestor_recycled,
     user_is_restricted_author_for_page,
 )
 
@@ -88,20 +93,47 @@ class OwnershipAddSubpageView(AddSubpageView):
 class OwnershipCreateView(CreateView):
     """服务端创建固定绑定 owner = request.user，防止伪造提交。"""
 
+    def _verify_parent_inside_guard(self):
+        fresh_parent = Page.objects.filter(pk=self.parent_page.pk).first()
+        if fresh_parent is None:
+            raise PermissionDenied("目标父页面不存在。")
+        fresh_parent = fresh_parent.specific
+        if is_page_or_ancestor_recycled(fresh_parent) or not fresh_parent.permissions_for_user(
+            self.request.user
+        ).can_add_subpage():
+            raise PermissionDenied("目标父页面或其祖先已移入回收站或当前无建页权限。")
+        if user_is_restricted_author_for_page(self.request.user, fresh_parent):
+            if not can_restricted_author_add_under_parent(self.request.user, fresh_parent) or not getattr(
+                self.page_class, "author_creatable", False
+            ):
+                raise PermissionDenied("受限作者无权在目标父页面下创建此类型内容。")
+
     def save_action(self):
-        self.page = self.form.save(commit=False)
-        self.page.owner = self.request.user
-        return super().save_action()
+        from content_lifecycle.guard import content_mutation_guard
+
+        with content_mutation_guard(timeout_seconds=5):
+            self._verify_parent_inside_guard()
+            self.page = self.form.save(commit=False)
+            self.page.owner = self.request.user
+            return super().save_action()
 
     def publish_action(self):
-        self.page = self.form.save(commit=False)
-        self.page.owner = self.request.user
-        return super().publish_action()
+        from content_lifecycle.guard import content_mutation_guard
+
+        with content_mutation_guard(timeout_seconds=5):
+            self._verify_parent_inside_guard()
+            self.page = self.form.save(commit=False)
+            self.page.owner = self.request.user
+            return super().publish_action()
 
     def submit_action(self):
-        self.page = self.form.save(commit=False)
-        self.page.owner = self.request.user
-        return super().submit_action()
+        from content_lifecycle.guard import content_mutation_guard
+
+        with content_mutation_guard(timeout_seconds=5):
+            self._verify_parent_inside_guard()
+            self.page = self.form.save(commit=False)
+            self.page.owner = self.request.user
+            return super().submit_action()
 
 
 class OwnershipPreviewOnCreateView(PreviewOnCreateView):
@@ -117,10 +149,11 @@ class OwnershipPreviewOnCreateView(PreviewOnCreateView):
             or not model_class.can_create_at(parent_page)
         ):
             raise PermissionDenied
+        if not parent_page.permissions_for_user(self.request.user).can_add_subpage():
+            raise PermissionDenied
         if user_is_restricted_author_for_page(self.request.user, parent_page):
             if (
-                getattr(parent_page, "is_recycled", False)
-                or not getattr(parent_page, "author_allow_child_creation", False)
+                not can_restricted_author_add_under_parent(self.request.user, parent_page)
                 or not getattr(model_class, "author_creatable", False)
             ):
                 raise PermissionDenied("受限作者无权预览创建此页面类型。")
@@ -151,43 +184,84 @@ class OwnershipChooseParentView(GenericChooseParentView):
 
     def get_valid_parent_pages(self, user):
         parents = super().get_valid_parent_pages(user)
+        recycled_prefixes = _get_recycled_path_prefixes()
+        if recycled_prefixes:
+            parents = parents.filter(_exclude_recycled_subtrees_q(recycled_prefixes))
         if user.is_superuser:
             return parents
-        from content_lifecycle.models import RecycleEntry
-
-        recycled_ids = set(
-            RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
-        )
-        if recycled_ids:
-            parents = parents.exclude(id__in=recycled_ids)
 
         allow_child_ct_ids = set(get_author_allow_child_content_type_ids())
+        allow_own_child_ct_ids = set(get_author_allow_own_child_content_type_ids())
         target_is_creatable = bool(getattr(self.model, "author_creatable", False))
         allowed_ids = []
         for parent in parents:
+            if is_page_or_ancestor_recycled(parent):
+                continue
             if not user_is_restricted_author_for_page(user, parent, policy=self.permission_policy):
                 allowed_ids.append(parent.id)
-            elif target_is_creatable and parent.content_type_id in allow_child_ct_ids:
+            elif target_is_creatable and (
+                parent.content_type_id in allow_child_ct_ids
+                or (parent.content_type_id in allow_own_child_ct_ids and parent.owner_id == user.pk)
+            ):
                 allowed_ids.append(parent.id)
         return parents.filter(id__in=allowed_ids)
 
 
 class OwnershipCopyView(CopyView):
-    """收口页面复制：对受限作者屏蔽并阻断 Alias 别名与直接复制上线。"""
+    """收口页面复制：对源页或目标父页任一侧处于受限作者模式的请求屏蔽并阻断 Alias 别名、复制子页与直接复制上线。"""
+
+    restricted_options = ("alias", "publish_copies", "copy_subpages")
 
     def get_form(self, form_class=None):
         form = super().get_form(form_class)
         if user_is_restricted_author_for_page(self.request.user, self.page):
-            form.fields.pop("alias", None)
-            form.fields.pop("publish_copies", None)
-            if "copy_subpages" in form.fields:
-                form.fields.pop("copy_subpages", None)
+            for option in self.restricted_options:
+                form.fields.pop(option, None)
         return form
 
+    def _check_copy_permissions(self, parent, *, cleaned_data=None):
+        user = self.request.user
+        if parent is None or is_page_or_ancestor_recycled(parent):
+            raise PermissionDenied("目标父页面不存在或已移入回收站。")
+
+        cleaned_data = cleaned_data or {}
+        if user_is_restricted_author_for_page(user, self.page) or user_is_restricted_author_for_page(user, parent):
+            if any(option in self.request.POST or cleaned_data.get(option) for option in self.restricted_options):
+                raise PermissionDenied("受限作者或跨向受限子树的复制禁止创建别名、复制子页或直接复制发布。")
+        if not self.page.permissions_for_user(user).can_copy_to(
+            parent, recursive=bool(cleaned_data.get("copy_subpages"))
+        ):
+            raise PermissionDenied("无权将页面复制到目标父节点。")
+        if (cleaned_data.get("alias") or cleaned_data.get("publish_copies")) and not (
+            parent.permissions_for_user(user).can_publish_subpage()
+        ):
+            raise PermissionDenied("无权在目标父节点下发布副本或创建别名。")
+
+    def post(self, request, page_id, *args, **kwargs):
+        form = self.get_form()
+        # 先解析目标、检查原始选项；CopyForm.clean() 可能返回表单错误或根本不含该选项。
+        try:
+            parent_field = form["new_parent_page"]
+            self.parent_page = parent_field.field.clean(parent_field.data)
+        except ValidationError as exc:
+            raise PermissionDenied("目标父页面无效。") from exc
+        self._check_copy_permissions(self.parent_page)
+        if form.is_valid():
+            return self.form_valid(form)
+        return self.form_invalid(form)
+
     def form_valid(self, form):
-        if not form.cleaned_data.get("alias"):
-            self.page = _ensure_page_hydrated(self.page.specific)
-        return super().form_valid(form)
+        from content_lifecycle.guard import content_mutation_guard
+
+        with content_mutation_guard(timeout_seconds=5):
+            self.page = get_object_or_404(Page, pk=self.page.pk)
+            new_parent = Page.objects.filter(pk=form.cleaned_data["new_parent_page"].pk).first()
+            self._check_copy_permissions(new_parent, cleaned_data=form.cleaned_data)
+            # 原生 CopyView 对 Alias 跳过 action 鉴权，必须使用上面已复核的同一目标。
+            form.cleaned_data["new_parent_page"] = new_parent
+            if not form.cleaned_data.get("alias"):
+                self.page = _ensure_page_hydrated(self.page.specific)
+            return super().form_valid(form)
 
 
 class OwnershipEditView(EditView):

@@ -13,7 +13,7 @@
       {% if view_model or header_badge_value %}
       <div class="listing-header-meta">
         {% if view_model %}
-        <span class="listing-header-stat">共 {{ view_model.total_count }} 项内容</span>
+        <span class="listing-header-stat" data-listing-total-stat>{% if view_model.count_label %}{{ view_model.count_label }}{% else %}共 {{ view_model.total_count }} 项内容{% endif %}</span>
         {% if view_model.navigation_total_count %}
         <span class="listing-header-stat-sep" aria-hidden="true">·</span>
         <span class="listing-header-stat">{{ view_model.navigation_total_count }} 个子栏目</span>
@@ -23,6 +23,15 @@
         {% if view_model %}<span class="listing-header-stat-sep" aria-hidden="true">·</span>{% endif %}
         <span class="listing-header-stat">{{ header_badge_label }}{{ header_badge_value }}</span>
         {% endif %}
+      </div>
+      {% endif %}
+
+      {% if header_action_url and header_action_label %}
+      <div class="listing-header-actions">
+        <a href="{{ header_action_url }}" class="ui-btn ui-btn-sm ui-btn-primary listing-header-action-btn">
+          {% include "includes/_ui_icon.html" with name="book" %}
+          <span>{{ header_action_label }}</span>
+        </a>
       </div>
       {% endif %}
 

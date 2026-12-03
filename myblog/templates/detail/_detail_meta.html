@@ -1,5 +1,12 @@
 {% load analytics_tags %}
 {% analytics_public_stats page %}
+{% if detail.direct_child_count > 0 and detail.children_listing_url %}
+<a href="{{ detail.children_listing_url }}" class="detail-children-meta-btn" title="查看「{{ page.title }}」的下级内容列表">
+    {% include "includes/_ui_icon.html" with name="folder-tree" %}
+    <span>下级内容 ({{ detail.direct_child_count_label|default:detail.direct_child_count }})</span>
+    {% include "includes/_ui_icon.html" with name="chevron-right" %}
+</a>
+{% endif %}
 {% if detail.authors %}
 <div class="detail-authors blog-authors">
     {% for author in detail.authors %}

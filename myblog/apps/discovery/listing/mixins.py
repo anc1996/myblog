@@ -15,6 +15,7 @@ from typing import Any
 from django.db import models
 from django.http import Http404, JsonResponse
 from django.template.loader import render_to_string
+from django.utils.cache import patch_vary_headers
 from django.utils.html import linebreaks, strip_tags
 from django.utils.safestring import mark_safe
 from wagtail.models import Site
@@ -210,11 +211,12 @@ class HierarchicalListingMixin(models.Model):
                 {"view_model": view_model, "page": self, "request": request},
                 request=request,
             )
-            return JsonResponse(
+            response = JsonResponse(
                 {
                     "html": html_fragment,
                     "canonical_url": view_model.canonical_url,
                     "total_count": view_model.total_count,
+                    "count_label": view_model.count_label,
                     "cursor_reset": view_model.cursor_reset,
                     "facets": view_model.facets,
                     "next_cursor": view_model.next_cursor,
@@ -223,6 +225,8 @@ class HierarchicalListingMixin(models.Model):
                 },
                 status=view_model.http_status,
             )
+            patch_vary_headers(response, self.get_vary_headers(request))
+            return response
 
         # 普通 SSR 请求走标准模板响应
         response = super().serve(request, *args, **kwargs)

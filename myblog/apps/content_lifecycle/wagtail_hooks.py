@@ -23,6 +23,9 @@ from wagtail.models import Page
 from wagtail.signals import init_new_page
 from content_lifecycle.models import CustomBasePage, RecycleBatch, RecycleEntry
 from content_lifecycle.permissions import (
+    _exclude_recycled_subtrees_q,
+    _get_recycled_path_prefixes,
+    can_restricted_author_add_under_parent,
     can_restore_recycled_page,
     user_is_restricted_author_for_page,
 )
@@ -313,16 +316,63 @@ def register_ownership_page_viewset():
     return ownership_page_viewset
 
 
+@hooks.register("before_serve_page", order=-10)
+def guard_children_listing_before_serve(page, request, serve_args, serve_kwargs):
+    """
+    在 Wagtail 默认访问限制检查 (PageViewRestriction, order=0) 之前拦截 ?view=children：
+    确保受限页、未发布祖先、已回收子树或别名页直接返回 404，绝不进入密码表单重定向或正文 get_context() MongoDB 水合。
+    """
+    if request is None or (request.GET.get("view") or "").strip().lower() != "children":
+        return None
+    specific = getattr(page, "specific", page)
+    from discovery.listing.mixins import HierarchicalListingMixin
+
+    if isinstance(specific, HierarchicalListingMixin):
+        return None
+    if not hasattr(specific, "get_child_listing_policy"):
+        return None
+    if specific.get_child_listing_policy(request) is None:
+        return None
+
+    is_preview = bool(getattr(request, "is_preview", False) or getattr(request, "in_preview_panel", False))
+    from django.http import Http404
+    from wagtail.models import PageViewRestriction
+    from content_lifecycle.models import RecycleEntry
+
+    if getattr(specific, "alias_of_id", None) is not None:
+        raise Http404("别名页面不支持子内容列表视图")
+    if (not getattr(specific, "live", False)) and (not is_preview):
+        raise Http404("未发布页面不支持子内容列表视图")
+    if getattr(specific, "is_recycled", False):
+        raise Http404("已回收页面不支持子内容列表视图")
+
+    ancestors = list(specific.get_ancestors())
+    if (not is_preview) and any(not anc.live for anc in ancestors if not anc.is_root()):
+        raise Http404("存在未发布祖先页面，不支持子内容列表视图")
+
+    ancestor_and_self_ids = [specific.id, *(a.id for a in ancestors)] if specific.id else []
+    if ancestor_and_self_ids:
+        if RecycleEntry.objects.filter(
+            page_id__in=ancestor_and_self_ids,
+            status__in=["recycled", "restoring"],
+        ).exists():
+            raise Http404("页面或其祖先处于回收站中，不支持子内容列表视图")
+        if (not is_preview) and PageViewRestriction.objects.filter(page_id__in=ancestor_and_self_ids).exists():
+            raise Http404("受限访问页面不支持公开子内容列表视图")
+    return None
+
+
 @hooks.register("before_create_page")
 def guard_restricted_author_page_create(request, parent_page, page_class):
-    """通用建页门禁：受限作者只能在 author_allow_child_creation 父页下创建 author_creatable 模型。"""
+    """通用建页门禁：统一校验父页建子页权限（含祖先回收阻断）与受限作者归属/类型规则。"""
+    if not parent_page.permissions_for_user(request.user).can_add_subpage():
+        raise PermissionDenied("当前账号无权在该父页面下创建子页面。")
     if user_is_restricted_author_for_page(request.user, parent_page):
         if (
-            getattr(parent_page, "is_recycled", False)
-            or not getattr(parent_page, "author_allow_child_creation", False)
+            not can_restricted_author_add_under_parent(request.user, parent_page)
             or not getattr(page_class, "author_creatable", False)
         ):
-            raise PermissionDenied("受限作者仅可在授权栏目大厅下创建允许的内容页面。")
+            raise PermissionDenied("受限作者仅可在授权栏目或本人名下允许建子页的页面下创建允许的内容页面。")
 
 
 @hooks.register("before_publish_page")
@@ -375,8 +425,13 @@ def guard_restricted_author_copy(request, page):
 
 @hooks.register("after_copy_page")
 def enforce_copied_page_ownership(request, page, new_page):
-    """受限作者复制产物强约束：归属本人、全新未发布草稿。"""
-    if user_is_restricted_author_for_page(request.user, page):
+    """受限作者及跨向受限子树的复制产物强约束：归属本人、全新未发布草稿。"""
+    new_parent = new_page.get_parent()
+    src_restricted = user_is_restricted_author_for_page(request.user, page)
+    dest_restricted = bool(
+        new_parent is not None and user_is_restricted_author_for_page(request.user, new_parent)
+    )
+    if src_restricted or dest_restricted:
         updates = {}
         if new_page.owner_id != request.user.pk:
             updates["owner_id"] = request.user.pk
@@ -448,8 +503,10 @@ def hide_recycled_pages_in_explorer(parent_page, queryset, request):
     当编辑者浏览 Wagtail 页面树形目录时，通过本钩子动态排除已被回收的页面。
     这样既保留了数据库中的原树物理节点，又确保管理后台视觉上清爽干净。
     """
-    recycled_pks = RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
-    return queryset.exclude(id__in=recycled_pks)
+    recycled_prefixes = _get_recycled_path_prefixes()
+    if recycled_prefixes:
+        return queryset.filter(_exclude_recycled_subtrees_q(recycled_prefixes))
+    return queryset
 
 
 @hooks.register("construct_page_chooser_queryset")
@@ -461,8 +518,10 @@ def hide_recycled_pages_in_chooser(queryset, request):
     当作者在 StreamField 积木中（例如精选关联文章积木 FeaturedPostsBlock）挑选关联页面时，
     通过本钩子过滤掉回收站页面，杜绝外链引用到失效废弃内容。
     """
-    recycled_pks = RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
-    return queryset.exclude(id__in=recycled_pks)
+    recycled_prefixes = _get_recycled_path_prefixes()
+    if recycled_prefixes:
+        return queryset.filter(_exclude_recycled_subtrees_q(recycled_prefixes))
+    return queryset
 
 
 def can_user_view_recycled_notice(user, page) -> bool:

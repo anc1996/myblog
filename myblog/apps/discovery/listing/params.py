@@ -30,13 +30,19 @@ def parse_listing_filters(request: Any, policy: ListingPolicy) -> ListingFilters
     title_only_val = get_params.get("title_only")
     title_only = title_only_val.lower() in TRUE_VALUES if title_only_val else False
 
-    # 2. 包含子栏目开关
+    # 2. 包含下级全部内容开关
     if not policy.descendants_toggle:
         include_descendants = policy.descendants_default
     else:
         inc_val = get_params.get("include_descendants")
-        if inc_val is not None:
-            include_descendants = inc_val.lower() in TRUE_VALUES
+        if inc_val is not None and str(inc_val).strip() != "":
+            norm_inc = str(inc_val).strip().lower()
+            if norm_inc in TRUE_VALUES:
+                include_descendants = True
+            elif norm_inc in FALSE_VALUES:
+                include_descendants = False
+            else:
+                include_descendants = policy.descendants_default
         else:
             include_descendants = policy.descendants_default
 

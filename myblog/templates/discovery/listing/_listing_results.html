@@ -18,10 +18,34 @@
 
   {% if view_model.is_empty %}
     <div class="listing-empty-state">
-      <p class="listing-empty-title">未找到符合条件的内容</p>
-      <p class="listing-empty-desc">建议尝试缩短检索词、勾选“包含子栏目”或清除特定日期/筛选条件。</p>
+      {% if view_model.expand_descendants_url %}
+        <p class="listing-empty-title">当前层未找到匹配内容</p>
+        <p class="listing-empty-desc">当前仅在当前层搜索，可切换为包含下级全部内容重新搜索，或调整检索词与筛选条件。</p>
+        <div class="listing-empty-actions">
+          <a href="{{ view_model.expand_descendants_url }}" class="ui-btn ui-btn-sm ui-btn-primary listing-expand-descendants-btn" data-expand-descendants="1">包含下级全部内容重新搜索</a>
+        </div>
+      {% elif view_model.view_mode == "children" and not view_model.active_filters.q and not view_model.active_filters.date_from and not view_model.active_filters.date_to and not view_model.active_filters.title_only %}
+        <p class="listing-empty-title">当前文章暂无公开下级内容</p>
+        <p class="listing-empty-desc">该文章下暂未发布可展示的子页面，你可以返回阅读正文。</p>
+        <div class="listing-empty-actions">
+          <a href="{{ header_action_url|default:article_detail_url|default:page.url|default:view_model.canonical_url }}" class="ui-btn ui-btn-sm ui-btn-primary">阅读本文正文</a>
+        </div>
+      {% else %}
+        <p class="listing-empty-title">未找到符合条件的内容</p>
+        <p class="listing-empty-desc">建议尝试缩短检索词、勾选“包含下级全部内容”或清除特定日期/筛选条件。</p>
+      {% endif %}
     </div>
   {% else %}
+    {% if view_model.expand_descendants_url %}
+      <div class="listing-scope-banner" role="region" aria-label="当前搜索范围提示">
+        <span class="listing-scope-banner-text">
+          {% include "includes/_ui_icon.html" with name="folder-tree" %}
+          <span>当前仅在当前层搜索</span>
+        </span>
+        <a href="{{ view_model.expand_descendants_url }}" class="ui-btn ui-btn-sm ui-btn-outline listing-expand-descendants-btn" data-expand-descendants="1">包含下级全部内容重新搜索</a>
+      </div>
+    {% endif %}
+
     <div class="listing-items">
       {% for item in view_model.items %}
         {% include "discovery/listing/_listing_card.html" with item=item %}

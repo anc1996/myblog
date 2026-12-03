@@ -220,7 +220,9 @@ class AuthorIsolationPhase4Tests(TestCase):
         self.assertFalse(own_perms.can_move())
         self.assertFalse(own_perms.can_lock())
         self.assertFalse(own_perms.can_set_view_restrictions())
-        self.assertFalse(own_perms.can_add_subpage())
+        # 受限作者可在自己名下未回收文章下新建子文章，但严禁在他人名下文章下新建子文章
+        self.assertTrue(own_perms.can_add_subpage())
+        self.assertFalse(blog_b.permissions_for_user(self.author_a).can_add_subpage())
 
         # 2. HTTP 层拦截：搜索、日志、编辑、历史、版本查看、PreviewOnCreate、AddSubpage、ChooseParent
         client = Client()
@@ -268,12 +270,13 @@ class AuthorIsolationPhase4Tests(TestCase):
         self.assertEqual(res_sub.status_code, 302)
         self.assertIn(f"/admin/pages/add/blog/blogpage/{self.blog_index.id}/", res_sub["Location"])
 
-        # 禁止在 BlogIndexPage 下新建 BlogIndexPage，禁止在 HomePage 或 BlogPage 下建子页
+        # 禁止在 BlogIndexPage 下新建 BlogIndexPage，禁止在 HomePage 或他人 BlogPage 下建子页
         for blocked_url in [
             reverse("wagtailadmin_pages:add", args=["blog", "blogindexpage", self.blog_index.id]),
             reverse("wagtailadmin_pages:preview_on_add", args=["blog", "blogindexpage", self.blog_index.id]),
             reverse("wagtailadmin_pages:add", args=["blog", "blogpage", self.home.id]),
-            reverse("wagtailadmin_pages:preview_on_add", args=["blog", "blogpage", blog_a.id]),
+            reverse("wagtailadmin_pages:add", args=["blog", "blogpage", blog_b.id]),
+            reverse("wagtailadmin_pages:preview_on_add", args=["blog", "blogpage", blog_b.id]),
             reverse("wagtailadmin_pages:choose_parent", args=["blog", "blogindexpage"]),
         ]:
             self.assertEqual(client.get(blocked_url, HTTP_X_REQUESTED_WITH="XMLHttpRequest").status_code, 403)

@@ -301,8 +301,17 @@ def get_seo_meta(context) -> dict:
         if isinstance(raw_summary, str):
             og_description = raw_summary.strip()[:180]
 
-    is_detail = bool(page is not None and getattr(page, "supports_comments", False))
+    is_children_view = bool(
+        context.get("is_children_listing_view")
+        or (request is not None and getattr(request, "_is_children_listing_view", False))
+    )
+    is_detail = bool(
+        not is_children_view
+        and page is not None
+        and getattr(page, "supports_comments", False)
+    )
     og_type = "article" if is_detail else "website"
+    robots_content = "noindex, follow" if is_children_view else ""
 
     # 3. 封面图 OG Image
     og_image = ""
@@ -350,4 +359,5 @@ def get_seo_meta(context) -> dict:
         "og_image": og_image,
         "is_preview": is_preview,
         "json_ld_str": json_ld_str,
+        "robots_content": robots_content,
     }

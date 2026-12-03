@@ -29,7 +29,7 @@ class GuidePageImportAdapter:
             label="专题指南 (GuidePage)",
             model_label=self.model_label,
             schema_version=self.schema_version,
-            allowed_parent_models=("guides.GuideIndexPage",),
+            allowed_parent_models=("guides.GuideIndexPage", "guides.GuidePage"),
             fields=(
                 ImportFieldDef("title", "指南标题", "string", required=True),
                 ImportFieldDef("authored_on", "成文日期", "date", required=False),

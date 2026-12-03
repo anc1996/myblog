@@ -2769,6 +2769,15 @@ dialog.site-dir-dialog::backdrop {
   margin-bottom: 6px;
 }
 
+.listing-card-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .listing-card-title {
   margin: 0;
   font-size: var(--text-heading);
@@ -2830,6 +2839,12 @@ dialog.site-dir-dialog::backdrop {
   color: var(--color-on-success-soft);
 }
 
+.listing-meta-chip.listing-type-badge {
+  flex-shrink: 0;
+  border: 1px solid var(--color-border);
+  font-weight: 600;
+}
+
 .listing-card-summary {
   margin: 0 0 12px 0;
   font-size: var(--text-body);
@@ -2843,6 +2858,59 @@ dialog.site-dir-dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 10px 16px;
+}
+
+.listing-card-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-left: auto;
+}
+
+.listing-card-children-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--dur-fast) var(--ease-out-smooth),
+              background-color var(--dur-fast) var(--ease-out-smooth),
+              color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.listing-card-children-btn:hover {
+  border-color: var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-on-primary-soft);
+}
+
+.listing-children-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 9999px;
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.listing-card-children-btn:hover .listing-children-count {
+  color: var(--color-on-primary-soft);
 }
 
 .listing-card-more {
@@ -2861,6 +2929,20 @@ dialog.site-dir-dialog::backdrop {
 @media (max-width: 640px) {
   .listing-card {
     padding: 16px;
+  }
+
+  .listing-card-foot {
+    align-items: flex-start;
+  }
+
+  .listing-card-actions {
+    width: 100%;
+    justify-content: space-between;
+    margin-left: 0;
+  }
+
+  .listing-card-children-btn {
+    min-height: 38px;
   }
 }
 
@@ -3154,6 +3236,58 @@ dialog.quick-search-dialog::backdrop {
 
 .listing-header-stat-sep {
   color: var(--color-border-strong);
+}
+
+.listing-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px 0;
+}
+
+.listing-header-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.listing-scope-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border: 1px solid var(--color-border);
+  border-left: 3px solid var(--color-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.listing-scope-banner-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.listing-expand-descendants-btn {
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .listing-scope-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .listing-expand-descendants-btn {
+    width: 100%;
+  }
 }
 
 .listing-header--editorial_split.has-cover .listing-header-main {
@@ -3451,6 +3585,14 @@ dialog.quick-search-dialog::backdrop {
   color: var(--color-muted);
 }
 
+.listing-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+
 /* 404 错误页 */
 .error-page-shell {
   max-width: min(760px, calc(100vw - 32px));
@@ -3510,7 +3652,8 @@ dialog.quick-search-dialog::backdrop {
 
 @media (prefers-reduced-motion: reduce) {
   .listing-intro-toggle,
-  .ui-alert-close {
+  .ui-alert-close,
+  .listing-card-children-btn {
     transition: none;
   }
 }

@@ -25,6 +25,8 @@
         {% endif %}
         {% if seo_meta.is_preview %}
         <meta name="robots" content="noindex, nofollow" />
+        {% elif seo_meta.robots_content %}
+        <meta name="robots" content="{{ seo_meta.robots_content }}" />
         {% endif %}
         {% block canonical_link %}
         {% if seo_meta.canonical_url %}
