@@ -2,7 +2,7 @@
 LaTeX 数学公式保护与安全渲染转换。
 
 功能特性：
-1. 在 Python-Markdown 扩展（tables, nl2br 等）执行前，提前提取并保护数学公式；
+1. 在 Markdown 正式渲染前，提前提取并保护数学公式；
 2. 严格区分代码块与公式：跳过 fenced code、fenced mermaid 和行内反引号代码 `...`；
 3. 区分货币与行内公式：避免误匹配 $100、$100 - $200 等价格文本；
 4. 分层安全：公式源码经 html.escape 转义存入 data-tex 与 textContent，前台由 KaTeX 渲染；
@@ -11,10 +11,16 @@ LaTeX 数学公式保护与安全渲染转换。
 
 import html
 import re
+from collections.abc import Iterator
 from typing import Any
 
+from .markdown_engine import _MD_WITH_HTML
+
 # 块级公式：$$...$$ 或 \[...\]
-_BLOCK_MATH_DOLLAR_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
+# 不从更长的 $ 串中截取定界符，也不让空匹配吞掉下一个公式的开头。
+_BLOCK_MATH_DOLLAR_RE = re.compile(
+    r"(?<![\\$])\$\$(?!\$|\s*\$\$(?=[^\s$]))(.+?)(?<![\\$])\$\$(?!\$)", re.DOTALL
+)
 _BLOCK_MATH_BRACKET_RE = re.compile(r"(?<!\\)\\\[(.+?)(?<!\\)\\\]", re.DOTALL)
 
 # 行内公式：\(...\)
@@ -25,22 +31,87 @@ _INLINE_MATH_PAREN_RE = re.compile(r"(?<!\\)\\\((.+?)(?<!\\)\\\)", re.DOTALL)
 # 1. 前面不能是反斜杠或另一个 $
 # 2. 开头 $ 后面紧接非空白字符且不能是 $
 # 3. 结尾 $ 前面紧接非空白字符且不能是反斜杠
-# 4. 结尾 $ 后面不能紧接数字（避免 $100 误判）
+# 4. 结尾 $ 后面不能紧接数字（避免 $100 误判）或另一个 $
 # 5. 内部不能包含换行符（行内公式不能跨行）
 _INLINE_MATH_DOLLAR_RE = re.compile(
-    r"(?<![\\\$])\$(?!\$)(?!\s)([^\$\n]+?)(?<!\s)(?<!\\)\$(?![0-9])"
+    r"(?<![\\\$])\$(?!\$)(?!\s)([^\$\n]+?)(?<!\s)(?<!\\)\$(?![$0-9])"
 )
+_CURRENCY_RE = re.compile(r"\d+(?:\.\d+)?(?:\s*[-~至到]\s*\d+(?:\.\d+)?)?")
+_LINE_END_RE = re.compile(r"\r\n?|\n")
+_STANDALONE_DOLLAR_LINE_RE = re.compile(r" {0,3}\$\$[ \t]*\r?")
 
 
-def _is_inline_table_or_text_context(src: str, start: int, end: int) -> bool:
-    """判断公式前后同一行是否存在表格管道符或其他非空字符，避免插 \\n\\n 拆断 Markdown 表格。"""
-    line_start = src.rfind("\n", 0, start) + 1
-    line_end = src.find("\n", end)
-    if line_end == -1:
-        line_end = len(src)
-    before = src[line_start:start].strip()
-    after = src[end:line_end].strip()
-    return bool(before or after)
+def _markdown_code_ranges(text: str, nonce: str) -> Iterator[tuple[int, int, bool]]:
+    """返回原文中的代码区间，第三项标明是否由 Markdown 缩进产生。"""
+    # 用同一个 Markdown 引擎判定块，支持引用/列表内的围栏、不同围栏长度及未闭合围栏。
+    # 只做块解析拿行号，实际输出仍使用原始文本（包括换行符）。
+    lines = [0, *(m.end() for m in _LINE_END_RE.finditer(text)), len(text)]
+    normalized = _LINE_END_RE.sub("\n", text)
+    tokens = []
+    _MD_WITH_HTML.block.parse(normalized, _MD_WITH_HTML, {}, tokens)
+    inline_or_html_code = re.compile(
+        r"<(?P<tag>pre|code)\b[^>]*>.*?</(?P=tag)\s*>"
+        r"|(?<![\\`])(?:\\\\)*(?:\\`)?(?P<ticks>`+)(?!`)"
+        r"(?:(?!\n[ \t]*\r?\n).)*?(?<!`)(?P=ticks)(?!`)"
+        # 这些调用方在数学预处理前就已经提取了代码或 Mermaid。
+        rf"|CB(?:TBLCODE|MERMAID)_{re.escape(nonce)}_\d+_X",
+        re.DOTALL | re.IGNORECASE,
+    )
+    cursor = 0
+    for token in tokens:
+        if token.type not in {"fence", "code_block", "inline"} or token.map is None:
+            continue
+        start, end = (lines[i] for i in token.map)
+        if start < cursor:  # 表格同一行的多个单元格共享行号。
+            continue
+        yield from ((*m.span(), False) for m in inline_or_html_code.finditer(text, cursor, start))
+        if token.type == "inline":
+            # 行内代码不能用其他段落或标题里的反引号闭合。
+            yield from ((*m.span(), False) for m in inline_or_html_code.finditer(text, start, end))
+        else:
+            yield start, end, token.type == "code_block"
+        cursor = end
+    yield from ((*m.span(), False) for m in inline_or_html_code.finditer(text, cursor))
+
+
+def _code_ranges(text: str, nonce: str) -> Iterator[tuple[int, int]]:
+    """只给独占行 $$ 内的 TeX 缩进例外，公式不能跨越其他代码区间。"""
+    indented = []
+    prose_start = 0
+
+    def delimiter_on_own_line(pos: int) -> bool:
+        line_start = text.rfind("\n", 0, pos) + 1
+        line_end = text.find("\n", pos)
+        if line_end == -1:
+            line_end = len(text)
+        return _STANDALONE_DOLLAR_LINE_RE.fullmatch(text, line_start, line_end) is not None
+
+    def indented_outside_math(prose_end: int) -> Iterator[tuple[int, int]]:
+        if not indented:
+            return
+        # 空行之后的缩进可能被 Markdown 判为代码，但成对的独占行 $$ 明确指定了公式体。
+        # 在两个真实代码区间之间，按正式提取公式时的同一规则配对。
+        bodies = (
+            m.span(1)
+            for m in _BLOCK_MATH_DOLLAR_RE.finditer(text, prose_start, prose_end)
+            if delimiter_on_own_line(m.start()) and delimiter_on_own_line(m.end() - 2)
+        )
+        body = next(bodies, None)
+        for start, end in indented:
+            while body and body[1] < end:
+                body = next(bodies, None)
+            if not body or start < body[0]:
+                yield start, end
+
+    for start, end, is_indented in _markdown_code_ranges(text, nonce):
+        if is_indented:
+            indented.append((start, end))
+        else:
+            yield from indented_outside_math(start)
+            yield start, end
+            indented.clear()
+            prose_start = end
+    yield from indented_outside_math(len(text))
 
 
 def protect_math_in_markdown(text: str, nonce: str) -> tuple[str, list[dict[str, Any]]]:
@@ -49,72 +120,50 @@ def protect_math_in_markdown(text: str, nonce: str) -> tuple[str, list[dict[str,
     """
     if not text:
         return "", []
-
-    code_stash: list[str] = []
+    if "$" not in text and "\\(" not in text and "\\[" not in text:
+        return text, []
     math_items: list[dict[str, Any]] = []
+    patterns = (
+        (_BLOCK_MATH_DOLLAR_RE, True),
+        (_BLOCK_MATH_BRACKET_RE, True),
+        (_INLINE_MATH_PAREN_RE, False),
+        (_INLINE_MATH_DOLLAR_RE, False),
+    )
 
-    # 1. 保护代码块与行内代码，防止代码里的 $ 或 \\ 被误当成公式
-    def stash_code(m: re.Match) -> str:
-        idx = len(code_stash)
-        code_stash.append(m.group(0))
-        return f"CBCODE_{nonce}_{idx}_X"
+    def protect_prose(start: int, end: int) -> str:
+        prose = text[start:end]
+        code_before = start > 0 and text[start - 1] not in "\r\n"
+        code_after = end < len(text) and text[end] not in "\r\n"
+        for pattern, is_display in patterns:
+            def stash(match: re.Match) -> str:
+                tex = match.group(1).strip()
+                if not tex or (pattern is _INLINE_MATH_DOLLAR_RE and _CURRENCY_RE.fullmatch(tex)):
+                    return match.group(0)
+                token = f"CBMATH_{nonce}_{len(math_items)}_X"
+                math_items.append({"tex": tex, "is_display": is_display, "token": token})
+                if is_display:
+                    # 同行还有正文、表格管道或被跳过的代码时，不插入空行断开 Markdown。
+                    first = prose.rfind("\n", 0, match.start()) + 1
+                    last = prose.find("\n", match.end())
+                    if not (
+                        prose[first:match.start()].strip()
+                        or prose[match.end():last if last != -1 else len(prose)].strip()
+                        or (first == 0 and code_before)
+                        or (last == -1 and code_after)
+                    ):
+                        return f"\n\n{token}\n\n"
+                return token
 
-    # 优先匹配代码围栏 (含 mermaid 围栏)、HTML <pre>/<code> 与行内反引号
-    protected = re.sub(r"```[\s\S]*?```", stash_code, text)
-    protected = re.sub(r"<pre\b[^>]*>[\s\S]*?</pre>", stash_code, protected, flags=re.IGNORECASE)
-    protected = re.sub(r"<code\b[^>]*>[\s\S]*?</code>", stash_code, protected, flags=re.IGNORECASE)
-    protected = re.sub(r"`[^`\n]+`", stash_code, protected)
+            prose = pattern.sub(stash, prose)
+        return prose
 
-    # 2. 提取块级公式：$$...$$
-    def stash_block_dollar(m: re.Match) -> str:
-        raw_tex = m.group(1).strip()
-        idx = len(math_items)
-        token = f"CBMATH_{nonce}_{idx}_X"
-        math_items.append({"tex": raw_tex, "is_display": True, "token": token})
-        if _is_inline_table_or_text_context(protected, m.start(), m.end()):
-            return token
-        return f"\n\n{token}\n\n"
-
-    protected = _BLOCK_MATH_DOLLAR_RE.sub(stash_block_dollar, protected)
-
-    # 3. 提取块级公式：\[...\]
-    def stash_block_bracket(m: re.Match) -> str:
-        raw_tex = m.group(1).strip()
-        idx = len(math_items)
-        token = f"CBMATH_{nonce}_{idx}_X"
-        math_items.append({"tex": raw_tex, "is_display": True, "token": token})
-        if _is_inline_table_or_text_context(protected, m.start(), m.end()):
-            return token
-        return f"\n\n{token}\n\n"
-
-    protected = _BLOCK_MATH_BRACKET_RE.sub(stash_block_bracket, protected)
-
-    # 4. 提取行内公式：\(...\)
-    def stash_inline_paren(m: re.Match) -> str:
-        raw_tex = m.group(1).strip()
-        idx = len(math_items)
-        math_items.append({"tex": raw_tex, "is_display": False, "token": f"CBMATH_{nonce}_{idx}_X"})
-        return f"CBMATH_{nonce}_{idx}_X"
-
-    protected = _INLINE_MATH_PAREN_RE.sub(stash_inline_paren, protected)
-
-    # 5. 提取行内公式：$...$
-    def stash_inline_dollar(m: re.Match) -> str:
-        content = m.group(1).strip()
-        # 排除包含纯货币描述的误报，例如 "100" 或 "100 - 200"
-        if re.fullmatch(r"^\d+(?:\.\d+)?(?:\s*[-~至到]\s*\d+(?:\.\d+)?)?$", content):
-            return m.group(0)
-        idx = len(math_items)
-        math_items.append({"tex": content, "is_display": False, "token": f"CBMATH_{nonce}_{idx}_X"})
-        return f"CBMATH_{nonce}_{idx}_X"
-
-    protected = _INLINE_MATH_DOLLAR_RE.sub(stash_inline_dollar, protected)
-
-    # 6. 还原被保护的代码块
-    for idx, raw_code in enumerate(code_stash):
-        protected = protected.replace(f"CBCODE_{nonce}_{idx}_X", raw_code)
-
-    return protected, math_items
+    parts = []
+    cursor = 0
+    for start, end in _code_ranges(text, nonce):
+        parts.extend((protect_prose(cursor, start), text[start:end]))
+        cursor = end
+    parts.append(protect_prose(cursor, len(text)))
+    return "".join(parts), math_items
 
 
 def restore_math_in_html(html_str: str, math_items: list[dict[str, Any]]) -> str:
