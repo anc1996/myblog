@@ -6,7 +6,7 @@
 
 {% block extra_css %}
 {% include "content_blocks/includes/_block_assets_css.html" %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261127c">
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261204a">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
 {% block detail_extra_css %}{% endblock %}
 {% endblock %}
@@ -86,7 +86,8 @@
     </dialog>
     {% endif %}
 
-    <article class="detail-main" {% block detail_article_attrs %}{% endblock %}>
+    <div class="detail-main-stage">
+        <article class="detail-main" {% block detail_article_attrs %}{% endblock %}>
         {% block detail_alerts %}{% endblock %}
         {% include "detail/_detail_breadcrumbs.html" %}
 
@@ -141,19 +142,119 @@
         {% endif %}
 
         {% include "detail/_detail_prev_next.html" %}
-    </article>
+        </article>
+
+        {% if detail.has_right_sidebar %}
+        <div class="detail-dock-rail">
+            <div
+                class="detail-edge-dock"
+                data-detail-edge-dock
+                data-dock-visible="false"
+                data-hint-side="right"
+                role="region"
+                aria-label="右侧栏快捷控制"
+            >
+                <button
+                    type="button"
+                    class="edge-dock-btn"
+                    data-dock-right-toggle
+                    aria-expanded="false"
+                    aria-controls="detail-info-popover"
+                    aria-label="隐藏右栏并拓宽正文（快捷键 ]）"
+                >
+                    <span class="icon-close" aria-hidden="true">{% include "includes/_ui_icon.html" with name="panel-right-close" %}</span>
+                    <span class="icon-open" aria-hidden="true">{% include "includes/_ui_icon.html" with name="panel-right-open" %}</span>
+                </button>
+                <button
+                    type="button"
+                    class="edge-dock-btn"
+                    data-dock-back-top
+                    aria-label="回到页面顶部"
+                >
+                    {% include "includes/_ui_icon.html" with name="arrow-up" %}
+                </button>
+
+                <button
+                    type="button"
+                    class="edge-dock-bubble edge-dock-onboarding"
+                    data-dock-onboarding
+                    data-anchor-slot="top"
+                    aria-label="隐藏右侧空白并拓宽正文"
+                >
+                    <span class="edge-dock-dot" aria-hidden="true"></span>
+                    <span>隐藏右侧空白 · 拓宽正文</span>
+                </button>
+
+                <div class="edge-dock-bubble" data-dock-tooltip role="tooltip" data-anchor-slot="top">
+                    <span data-dock-tooltip-text>隐藏右栏 · 拓宽正文</span>
+                    <kbd class="edge-dock-kbd" data-dock-tooltip-kbd>]</kbd>
+                </div>
+
+                <div class="edge-dock-bubble" data-dock-status role="status" data-anchor-slot="top">
+                    <span data-dock-status-text></span>
+                    <button type="button" class="edge-dock-toast-action" data-dock-status-top hidden>
+                        <span>回顶查看</span>
+                    </button>
+                </div>
+            </div>
+        </div>
+        {% endif %}
+    </div>
 
     {% include "detail/_detail_right_sidebar.html" %}
 
     <div class="detail-comments-wrap">
         {% include "comments/partials/_comment_section.html" %}
     </div>
+
+    {% if detail.has_right_sidebar %}
+    <div class="detail-popover-fallback-scrim" data-right-popover-scrim aria-hidden="true"></div>
+    <aside
+        id="detail-info-popover"
+        class="detail-info-popover"
+        popover="auto"
+        role="dialog"
+        aria-label="页面信息"
+    >
+        <div class="detail-info-popover-header">
+            <div class="detail-info-popover-toprow">
+                <h2 class="detail-info-popover-title">
+                    {% include "includes/_ui_icon.html" with name="panel-right-open" %}
+                    <span>页面信息</span>
+                </h2>
+                <button
+                    type="button"
+                    class="detail-info-popover-close"
+                    data-right-popover-close
+                    aria-label="关闭页面信息面板"
+                >
+                    {% include "includes/_ui_icon.html" with name="close" %}
+                </button>
+            </div>
+            <div class="detail-info-popover-actions">
+                <button type="button" class="popover-action-btn is-primary" data-right-popover-restore>
+                    {% include "includes/_ui_icon.html" with name="panel-right-open" %}
+                    <span>恢复常驻三栏</span>
+                </button>
+                <button type="button" class="popover-action-btn" data-right-popover-top>
+                    {% include "includes/_ui_icon.html" with name="arrow-up" %}
+                    <span>回到顶部</span>
+                </button>
+            </div>
+        </div>
+        <div class="detail-info-popover-body" data-right-popover-body></div>
+    </aside>
+    {% endif %}
+
+    {% if detail.has_toc or detail.has_right_sidebar %}
+    <div class="sr-only" data-detail-live-region aria-live="polite" aria-atomic="true"></div>
+    {% endif %}
 </div>
 {% endblock %}
 
 {% block extra_js %}
 {% include "content_blocks/includes/_block_assets_js.html" %}
-<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261127a" defer></script>
+<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261204a" defer></script>
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}

@@ -68,8 +68,14 @@
   align-items: start;
 }
 
-.detail-main {
+.detail-main-stage {
   grid-area: main;
+  position: relative;
+  min-width: 0;
+  width: 100%;
+}
+
+.detail-main {
   min-width: 0;
   width: 100%;
   max-width: 100%;
@@ -78,6 +84,10 @@
   border-radius: var(--radius-lg);
   padding: 28px 32px 44px 32px;
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+}
+
+.detail-main:focus:not(:focus-visible) {
+  outline: none;
 }
 
 /* 桌面左侧 sticky 折叠目录 */
@@ -133,6 +143,7 @@
   cursor: pointer;
   font-size: 0.85rem;
   flex-shrink: 0;
+  touch-action: manipulation;
   transition: border-color var(--dur-fast) var(--ease-out-smooth), color var(--dur-fast) var(--ease-out-smooth), background-color var(--dur-fast) var(--ease-out-smooth);
 }
 
@@ -157,6 +168,7 @@
 
 .detail-toc-scroll {
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 4px;
 }
 
@@ -212,6 +224,7 @@
   max-height: 82vh;
   padding: 0;
   box-shadow: 0 20px 40px rgba(15, 23, 42, 0.25);
+  overscroll-behavior: contain;
 }
 
 .detail-toc-dialog::backdrop {
@@ -469,15 +482,9 @@
     display: inline-flex;
   }
 
-  :root[data-detail-right-collapsed="1"] .detail-shell,
-  .detail-shell.is-right-collapsed {
-    --detail-right-col: 56px;
-  }
-
-  :root[data-detail-right-collapsed="1"] .detail-right-heading,
-  :root[data-detail-right-collapsed="1"] .detail-right-body,
-  .detail-shell.is-right-collapsed .detail-right-heading,
-  .detail-shell.is-right-collapsed .detail-right-body {
+  /* 仅折叠右栏容器内部，避免误伤迁入 #detail-info-popover 的 #detail-right-body */
+  :root[data-detail-right-collapsed="1"] .detail-right-aside .detail-right-body,
+  .detail-shell.is-right-collapsed .detail-right-aside .detail-right-body {
     display: none;
   }
 
@@ -489,29 +496,6 @@
   :root[data-detail-right-collapsed="1"] .detail-right-collapse-btn .icon-expand,
   .detail-shell.is-right-collapsed .detail-right-collapse-btn .icon-expand {
     display: inline-flex;
-  }
-}
-
-@media (min-width: 1280px) {
-  :root[data-detail-right-collapsed="1"] .detail-right-aside,
-  .detail-shell.is-right-collapsed .detail-right-aside {
-    position: sticky;
-    top: var(--detail-sticky-top);
-    background: var(--color-surface);
-    border: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent);
-    border-radius: var(--radius-md);
-    padding: 8px;
-    align-items: center;
-    box-shadow: var(--shadow-sm);
-  }
-
-  :root[data-detail-right-collapsed="1"] .detail-right-aside-header,
-  .detail-shell.is-right-collapsed .detail-right-aside-header {
-    border: none;
-    background: transparent;
-    box-shadow: none;
-    padding: 0;
-    justify-content: center;
   }
 }
 
@@ -567,7 +551,7 @@
     display: inline;
   }
 
-  .detail-shell.js-toc-ready.is-mobile-right-collapsed .detail-right-body {
+  .detail-shell.js-toc-ready.is-mobile-right-collapsed .detail-right-aside .detail-right-body {
     display: none;
   }
 
@@ -1135,6 +1119,7 @@
   color: var(--color-text-secondary);
   cursor: pointer;
   flex-shrink: 0;
+  touch-action: manipulation;
   transition: border-color var(--dur-fast) var(--ease-out-smooth), color var(--dur-fast) var(--ease-out-smooth), background-color var(--dur-fast) var(--ease-out-smooth);
 }
 
@@ -1146,7 +1131,12 @@
 .detail-toc-collapse-btn:focus-visible,
 .detail-right-collapse-btn:focus-visible,
 .detail-toc-drawer-btn:focus-visible,
-.detail-toc-quick-btn:focus-visible {
+.detail-toc-quick-btn:focus-visible,
+.edge-dock-btn:focus-visible,
+.edge-dock-onboarding:focus-visible,
+.edge-dock-toast-action:focus-visible,
+.detail-info-popover-close:focus-visible,
+.popover-action-btn:focus-visible {
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
   box-shadow: 0 0 0 4px var(--color-focus-ring);
@@ -1157,6 +1147,484 @@
   flex-direction: column;
   gap: 16px;
   min-width: 0;
+}
+
+.detail-right-sentinel {
+  width: 100%;
+  height: 1px;
+  pointer-events: none;
+}
+
+/* 无障碍辅助播报类兜底（与全局样式保持一致） */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 用于检测离散 display 过渡能力的隐藏探针，避免 JS 写内联 style */
+.mwg-display-probe {
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
+  visibility: hidden;
+  pointer-events: none;
+  display: block;
+  transition: display 1s allow-discrete !important;
+}
+
+.mwg-display-probe.is-hidden {
+  display: none;
+}
+
+/* ==========================================================================
+   贴边双格竖胶囊轨道（Edge Dock Pill，仅 >= 1280px 且 JS 就绪时展示）
+   紧贴 .detail-main 右外边缘，内部 sticky 居中，零 scroll 坐标轮询
+   ========================================================================== */
+.detail-dock-rail {
+  display: none;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% - 1px);
+  width: 36px;
+  pointer-events: none;
+  z-index: 600;
+}
+
+.detail-edge-dock {
+  position: sticky;
+  top: calc(50vh - 42px);
+  display: flex;
+  flex-direction: column;
+  width: 34px;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border);
+  box-shadow: var(--shadow-md);
+  pointer-events: auto;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-base) var(--ease-out-smooth),
+              transform var(--dur-base) var(--ease-out-smooth),
+              visibility var(--dur-base) var(--ease-out-smooth),
+              border-color var(--dur-fast) var(--ease-out-smooth),
+              background-color var(--dur-fast) var(--ease-out-smooth);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-edge-dock {
+    transform: translateY(-14px);
+  }
+}
+
+.detail-edge-dock[data-dock-visible="true"] {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.detail-edge-dock[data-dock-visible="false"] {
+  pointer-events: none;
+}
+
+/* 仅在布局切换期间启用 view-transition-name，使胶囊丝滑跟随右缘移动 */
+html[data-vt-right="active"] .detail-edge-dock[data-dock-visible="true"] {
+  view-transition-name: detail-edge-dock;
+}
+
+.edge-dock-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 42px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast) var(--ease-out-smooth),
+              color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.edge-dock-btn:first-child {
+  border-radius: 0 calc(var(--radius-md) - 1px) 0 0;
+}
+
+.edge-dock-btn + .edge-dock-btn {
+  height: 38px;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 calc(var(--radius-md) - 1px) 0;
+}
+
+.edge-dock-btn:hover,
+.edge-dock-btn[aria-expanded="true"] {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.edge-dock-btn .icon-close,
+.edge-dock-btn .icon-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.edge-dock-btn .icon-open {
+  display: none;
+}
+
+:root[data-detail-right-collapsed="1"] .edge-dock-btn .icon-close,
+.detail-shell.is-right-collapsed .edge-dock-btn .icon-close {
+  display: none;
+}
+
+:root[data-detail-right-collapsed="1"] .edge-dock-btn .icon-open,
+.detail-shell.is-right-collapsed .edge-dock-btn .icon-open {
+  display: inline-flex;
+}
+
+/* 贴边气泡组：自动随右侧是否有空白切换探出方向 */
+.edge-dock-bubble {
+  position: absolute;
+  top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 280px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 620;
+  transition: opacity var(--dur-fast) var(--ease-out-smooth),
+              transform var(--dur-fast) var(--ease-out-smooth),
+              visibility var(--dur-fast) var(--ease-out-smooth);
+}
+
+.edge-dock-bubble[data-anchor-slot="bottom"] {
+  top: auto;
+  bottom: 4px;
+}
+
+/* WCAG 1.4.13 Hoverable 指针桥接区 */
+.edge-dock-bubble::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  width: 14px;
+}
+
+.detail-edge-dock[data-hint-side="right"] .edge-dock-bubble {
+  left: calc(100% + 10px);
+  right: auto;
+}
+
+.detail-edge-dock[data-hint-side="right"] .edge-dock-bubble::before {
+  left: -14px;
+}
+
+.detail-edge-dock[data-hint-side="left"] .edge-dock-bubble {
+  right: calc(100% + 10px);
+  left: auto;
+}
+
+.detail-edge-dock[data-hint-side="left"] .edge-dock-bubble::before {
+  right: -14px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-edge-dock[data-hint-side="right"] .edge-dock-bubble {
+    transform: translateX(-6px);
+  }
+
+  .detail-edge-dock[data-hint-side="left"] .edge-dock-bubble {
+    transform: translateX(6px);
+  }
+}
+
+.edge-dock-bubble.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+
+.edge-dock-onboarding {
+  border-color: var(--color-primary);
+  cursor: pointer;
+  font-family: inherit;
+  touch-action: manipulation;
+}
+
+.edge-dock-onboarding:hover {
+  background: var(--color-primary-soft);
+  color: var(--color-on-primary-soft);
+}
+
+.edge-dock-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.edge-dock-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 5px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 4px;
+  background: var(--color-surface-subtle);
+  color: var(--color-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: var(--text-sm);
+  line-height: 1.2;
+}
+
+.edge-dock-toast-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-on-primary-soft);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-fast) var(--ease-out-smooth),
+              color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.edge-dock-toast-action:hover {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+/* ==========================================================================
+   交互 A：原生 popover="auto" 原地信息抽屉（顶层动画 + 退出兜底）
+   ========================================================================== */
+.detail-info-popover {
+  position: fixed;
+  inset: calc(var(--detail-header-height) + 12px) 16px 16px auto;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  width: min(392px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--detail-header-height) - 28px);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg);
+  color: var(--color-text);
+  box-shadow: var(--shadow-drawer);
+  overflow: hidden;
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out-smooth);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .detail-info-popover {
+    transform: translateX(24px);
+  }
+}
+
+.detail-info-popover::backdrop {
+  background-color: transparent;
+  transition-property: background-color, display, overlay;
+  transition-duration: var(--dur-base);
+  transition-timing-function: var(--ease-out-smooth);
+  transition-behavior: allow-discrete;
+}
+
+:is(.detail-info-popover:popover-open, .detail-info-popover[data-fallback-open]) {
+  display: flex;
+}
+
+:is(.detail-info-popover:popover-open, .detail-info-popover[data-fallback-open]):where(:not([data-closing])) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.detail-info-popover:popover-open, .detail-info-popover[data-fallback-open]):where(:not([data-closing])) {
+    transform: translateX(0);
+
+    @starting-style {
+      transform: translateX(24px);
+    }
+  }
+}
+
+:is(.detail-info-popover:popover-open, .detail-info-popover[data-fallback-open]):where(:not([data-closing]))::backdrop {
+  background-color: color-mix(in srgb, var(--color-backdrop) 42%, transparent);
+
+  @starting-style {
+    background-color: transparent;
+  }
+}
+
+@supports not selector(:popover-open) {
+  .detail-info-popover:not([data-fallback-open]) {
+    display: none;
+  }
+
+  .detail-info-popover[data-fallback-open] {
+    z-index: 1200;
+  }
+}
+
+.detail-popover-fallback-scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, var(--color-backdrop) 42%, transparent);
+  z-index: 1190;
+  display: none;
+}
+
+.detail-popover-fallback-scrim.is-open {
+  display: block;
+}
+
+.detail-info-popover-header {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--color-surface);
+  border-bottom: 1px solid var(--color-border);
+  flex-shrink: 0;
+}
+
+.detail-info-popover-toprow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.detail-info-popover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.detail-info-popover-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color var(--dur-fast) var(--ease-out-smooth),
+              color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.detail-info-popover-close:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.detail-info-popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.popover-action-btn {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: border-color var(--dur-fast) var(--ease-out-smooth),
+              background-color var(--dur-fast) var(--ease-out-smooth),
+              color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.popover-action-btn:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.popover-action-btn.is-primary {
+  background: var(--color-primary-soft);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary-soft);
+}
+
+.popover-action-btn.is-primary:hover {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.detail-info-popover-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 14px 16px 20px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 显式保障迁入 popover 内的 #detail-right-body 始终纵向展开，不受收起态隐藏影响 */
+.detail-info-popover .detail-right-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 @media (min-width: 1440px) {
@@ -1425,11 +1893,16 @@
     overflow: visible;
   }
 
-  .detail-right-body {
+  .detail-right-aside .detail-right-body {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 16px;
     align-items: start;
+  }
+
+  :root[data-detail-right-collapsed="1"] .detail-right-aside .detail-right-body,
+  .detail-shell.is-right-collapsed .detail-right-aside .detail-right-body {
+    display: none;
   }
 
   :root[data-detail-right-collapsed="1"] .detail-right-heading,
@@ -1449,10 +1922,35 @@
   .detail-shell.is-toc-collapsed {
     --detail-toc-col: 56px;
   }
+}
 
-  :root[data-detail-right-collapsed="1"] .detail-shell,
-  .detail-shell.is-right-collapsed {
-    --detail-right-col: 56px;
+/* 宽屏（>= 1280px）启用贴边双格竖胶囊，右侧栏收起时完全收回右侧列空间 */
+@media (min-width: 1280px) {
+  .detail-shell.js-toc-ready .detail-dock-rail {
+    display: block;
+  }
+
+  :root[data-detail-right-collapsed="1"] .detail-shell.has-toc.has-right,
+  .detail-shell.has-toc.has-right.is-right-collapsed {
+    grid-template-columns: var(--detail-toc-col) minmax(0, 1fr);
+    grid-template-areas:
+      "toc main"
+      "toc comments";
+    padding-right: 48px;
+  }
+
+  :root[data-detail-right-collapsed="1"] .detail-shell.no-toc.has-right,
+  .detail-shell.no-toc.has-right.is-right-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "main"
+      "comments";
+    padding-right: 48px;
+  }
+
+  :root[data-detail-right-collapsed="1"] .detail-right-aside,
+  .detail-shell.is-right-collapsed .detail-right-aside {
+    display: none;
   }
 }
 
@@ -1464,8 +1962,25 @@
   .detail-rec-link,
   .detail-pn-card,
   .guide-step-complete-btn,
-  .detail-children-meta-btn {
+  .detail-children-meta-btn,
+  .detail-edge-dock,
+  .edge-dock-btn,
+  .edge-dock-bubble,
+  .edge-dock-toast-action,
+  .detail-info-popover-close,
+  .popover-action-btn {
     transition: none;
+  }
+
+  .detail-info-popover,
+  .detail-info-popover::backdrop {
+    transition-duration: 80ms;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }
 

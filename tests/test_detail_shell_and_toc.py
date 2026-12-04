@@ -4,6 +4,7 @@
 
 from datetime import date
 from pathlib import Path
+import re
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -376,16 +377,26 @@ class DetailShellAndTocTests(TestCase):
         resp_toc.render()
         html_toc = resp_toc.content.decode("utf-8")
         self.assertIn("has-toc has-right", html_toc)
+        self.assertIn("detail-main-stage", html_toc)
         self.assertIn('data-toc-collapse', html_toc)
         self.assertIn('data-right-collapse', html_toc)
         self.assertIn('aria-controls="detail-right-body"', html_toc)
         self.assertIn('id="detail-right-aside"', html_toc)
         self.assertIn('id="detail-right-body"', html_toc)
+        self.assertIn('data-right-sentinel', html_toc)
+        self.assertIn('data-detail-edge-dock', html_toc)
+        self.assertIn('data-dock-right-toggle', html_toc)
+        self.assertIn('data-dock-back-top', html_toc)
+        self.assertIn('id="detail-info-popover"', html_toc)
+        self.assertIn('popover="auto"', html_toc)
+        self.assertIn('data-right-popover-restore', html_toc)
+        self.assertIn('data-right-popover-top', html_toc)
+        self.assertIn('data-detail-live-region', html_toc)
         self.assertIn('data-right-mobile-jump', html_toc)
         self.assertIn('myblog_detail_right_collapsed', html_toc)
         self.assertNotIn("◧", html_toc)
 
-        # 无目录但有右侧栏的页面仍保留移动快捷栏中的「信息」跳转入口
+        # 无目录但有右侧栏的页面仍保留移动快捷栏中的「信息」跳转入口与贴边胶囊/原地信息抽屉
         blog_no_toc = BlogPage(
             title="无目录右栏测试文章",
             slug=f"right-col-notoc-{uuid4().hex[:6]}",
@@ -401,9 +412,18 @@ class DetailShellAndTocTests(TestCase):
         resp_notoc.render()
         html_notoc = resp_notoc.content.decode("utf-8")
         self.assertIn("no-toc has-right", html_notoc)
+        self.assertIn("detail-main-stage", html_notoc)
         self.assertIn("detail-toc-mobile-bar", html_notoc)
         self.assertNotIn("data-toc-open", html_notoc)
         self.assertIn("data-right-mobile-jump", html_notoc)
+        self.assertIn("data-detail-edge-dock", html_notoc)
+        self.assertIn("data-dock-right-toggle", html_notoc)
+        self.assertIn("data-dock-back-top", html_notoc)
+        self.assertIn("data-right-sentinel", html_notoc)
+        self.assertIn('id="detail-info-popover"', html_notoc)
+        self.assertIn('popover="auto"', html_notoc)
+        self.assertIn("data-right-popover-restore", html_notoc)
+        self.assertIn("data-right-popover-top", html_notoc)
 
         # 模板零内联样式 & CSS 零 transition: all / 零裸 #hex
         for rel_tpl in (
@@ -417,6 +437,39 @@ class DetailShellAndTocTests(TestCase):
 
         detail_css = (PROJECT_ROOT / "myblog/static/css/detail-layout.css").read_text(encoding="utf-8")
         self.assertNotIn("transition: all", detail_css)
+        self.assertIsNone(
+            re.search(r"#[0-9a-fA-F]{3,8}\b", detail_css),
+            "detail-layout.css 不得包含裸 #hex 色值，须全部消费 tokens.css 变量",
+        )
+        self.assertIn("overscroll-behavior: contain", detail_css)
+        self.assertIn("touch-action: manipulation", detail_css)
+        self.assertIn(".detail-edge-dock", detail_css)
+        self.assertIn(".detail-info-popover", detail_css)
+
         detail_js = (PROJECT_ROOT / "myblog/static/js/detail-toc.js").read_text(encoding="utf-8")
         self.assertIn("myblog_detail_right_collapsed", detail_js)
+        self.assertIn("myblog_detail_right_dock_hint_seen", detail_js)
+        self.assertIn("detail-info-popover", detail_js)
         self.assertIn("has-right", detail_js)
+
+    def test_no_right_sidebar_page_omits_edge_dock_and_popover(self):
+        """无右侧信息栏（no-right）的详情页不得渲染贴边双格胶囊或交互 A popover 面板"""
+        blog_plain = BlogPage(
+            title="无右侧栏纯净详情页",
+            slug=f"no-right-plain-{uuid4().hex[:6]}",
+            authored_on=date(2026, 12, 4),
+            body=[("markdown", "## 第一节\n无作者、无标签、无公告且无其他推荐文章。")],
+        )
+        self.home.add_child(instance=blog_plain)
+        blog_plain.save_revision().publish()
+        self.created_pages.append(blog_plain)
+
+        resp = blog_plain.serve(self.factory.get(blog_plain.url_path))
+        resp.render()
+        html_text = resp.content.decode("utf-8")
+
+        self.assertIn("no-right", html_text)
+        self.assertIn("detail-main-stage", html_text)
+        self.assertNotIn("detail-edge-dock", html_text)
+        self.assertNotIn("detail-info-popover", html_text)
+        self.assertNotIn("data-right-sentinel", html_text)

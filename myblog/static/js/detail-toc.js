@@ -3,16 +3,22 @@
  * 1. 动态测量顶部导航与粘性目录栏高度，写入 CSS 变量，杜绝写死像素导致遮挡标题；
  * 2. 桌面端左侧目录整体折叠/展开 + 二/三/四级分支独立展开收起；
  * 3. 手机/iPad 原生 <dialog> 抽屉打开、关闭与锚点跳转（含顶部导航汉堡菜单自动收起）；
- * 4. 精准阅读线高亮（支持长章节、快速/向上滚动、文末到达、图片加载与自动展开祖先分支）。
+ * 4. 宽屏右侧栏贴边双格竖胶囊 + 交互 A 原地 popover 抽屉（唯一节点迁移保护 Alpine.js 状态）；
+ * 5. 切换左右栏时锁定当前阅读行 + View Transition 平滑过渡 + [ / ] 全局快捷键；
+ * 6. 精准阅读线高亮（支持长章节、快速/向上滚动、文末到达、图片加载与自动展开祖先分支）。
  */
 (function () {
     "use strict";
 
     var STORAGE_KEY = "myblog_detail_toc_collapsed";
     var STORAGE_RIGHT_KEY = "myblog_detail_right_collapsed";
+    var SESSION_HINT_KEY = "myblog_detail_right_dock_hint_seen";
     var ATTR_TOC_COLLAPSED = "data-detail-toc-collapsed";
     var ATTR_RIGHT_COLLAPSED = "data-detail-right-collapsed";
+    var NEAR_TOP_THRESHOLD = 260;
+    var cachedHeaderHeight = 64;
     var cachedOcclusion = 82;
+    var cachedDisplayTransition = null;
 
     function measureTopOcclusion(mobileBar) {
         var header = document.querySelector(".site-header");
@@ -37,8 +43,58 @@
         var rootStyle = document.documentElement.style;
         rootStyle.setProperty("--detail-header-height", headerHeight + "px");
         rootStyle.setProperty("--detail-mobile-bar-height", mobileBarHeight + "px");
+        cachedHeaderHeight = headerHeight;
         cachedOcclusion = headerHeight + mobileBarHeight + 18;
         return cachedOcclusion;
+    }
+
+    function prefersReducedMotion() {
+        return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    }
+
+    function isEditableTarget(target) {
+        if (!target || !(target instanceof Element)) return false;
+        var tag = target.tagName;
+        return (
+            tag === "INPUT" ||
+            tag === "TEXTAREA" ||
+            tag === "SELECT" ||
+            target.isContentEditable ||
+            Boolean(target.closest("[contenteditable='true'], [contenteditable='']"))
+        );
+    }
+
+    /**
+     * 探测浏览器是否真正支持离散 display 过渡（规避 Firefox 解析通过但不执行过渡的差异）。
+     */
+    function canTransitionDisplay() {
+        if (cachedDisplayTransition !== null) return cachedDisplayTransition;
+        if (
+            !window.CSS ||
+            typeof window.CSS.supports !== "function" ||
+            !window.CSS.supports("transition-behavior", "allow-discrete") ||
+            !document.body
+        ) {
+            cachedDisplayTransition = false;
+            return false;
+        }
+        var probe = document.createElement("div");
+        probe.className = "mwg-display-probe";
+        document.body.appendChild(probe);
+        window.getComputedStyle(probe).display;
+        probe.classList.add("is-hidden");
+        cachedDisplayTransition = window.getComputedStyle(probe).display === "block";
+        probe.remove();
+        return cachedDisplayTransition;
+    }
+
+    function supportsTopLayerExit() {
+        return Boolean(
+            window.CSS &&
+            typeof window.CSS.supports === "function" &&
+            window.CSS.supports("overlay", "auto") &&
+            canTransitionDisplay()
+        );
     }
 
     function initDetailToc() {
@@ -49,23 +105,138 @@
 
         shell.classList.add("js-toc-ready");
         var mobileBar = shell.querySelector(".detail-toc-mobile-bar");
+        var detailMain = shell.querySelector(".detail-main");
+        var liveRegion = shell.querySelector("[data-detail-live-region]");
+        var desktopMq = window.matchMedia ? window.matchMedia("(min-width: 1280px)") : null;
+        var supportsPopover = Boolean(
+            window.HTMLElement &&
+            Object.prototype.hasOwnProperty.call(window.HTMLElement.prototype, "popover")
+        );
+        var onHeaderHeightChange = null;
+
         measureTopOcclusion(mobileBar);
 
+        function handleOcclusionRefresh() {
+            var prevHeader = cachedHeaderHeight;
+            measureTopOcclusion(mobileBar);
+            if (cachedHeaderHeight !== prevHeader && typeof onHeaderHeightChange === "function") {
+                onHeaderHeightChange();
+            }
+        }
+
         if ("ResizeObserver" in window) {
-            var ro = new window.ResizeObserver(function () {
-                measureTopOcclusion(mobileBar);
-            });
+            var ro = new window.ResizeObserver(handleOcclusionRefresh);
             var headerEl = document.querySelector(".site-header .site-nav-container") || document.querySelector(".site-header");
             if (headerEl) ro.observe(headerEl);
             if (mobileBar) ro.observe(mobileBar);
         } else {
-            window.addEventListener("resize", function () {
-                measureTopOcclusion(mobileBar);
-            });
+            window.addEventListener("resize", handleOcclusionRefresh);
         }
 
         function isNarrowViewport() {
-            return window.matchMedia && window.matchMedia("(max-width: 1024px)").matches;
+            return Boolean(window.matchMedia && window.matchMedia("(max-width: 1024px)").matches);
+        }
+
+        function isWideDesktopViewport() {
+            return Boolean(desktopMq ? desktopMq.matches : window.innerWidth >= 1280);
+        }
+
+        function announce(message) {
+            if (!liveRegion || !message) return;
+            liveRegion.textContent = "";
+            window.requestAnimationFrame(function () {
+                liveRegion.textContent = message;
+            });
+        }
+
+        function scrollToTop() {
+            window.scrollTo({
+                top: 0,
+                behavior: prefersReducedMotion() ? "auto" : "smooth",
+            });
+        }
+
+        /**
+         * 阅读位置锚定：切换左/右栏前后锁定视口顶部附近正文块，补偿一次性位移，避免阅读行跳动。
+         */
+        function captureReadingAnchor() {
+            var refY = cachedOcclusion + 6;
+            var candidates = shell.querySelectorAll(
+                ".detail-body-section h1, .detail-body-section h2, .detail-body-section h3, .detail-body-section h4, " +
+                ".detail-body-section p, .detail-body-section pre, .detail-body-section blockquote, " +
+                ".detail-body-section table, .detail-body-section ul, .detail-body-section ol, " +
+                ".detail-body-section figure, .detail-body-section .cb-block-root, .detail-body-section .block-step"
+            );
+            var best = null;
+            var bestDist = Infinity;
+            for (var i = 0; i < candidates.length; i++) {
+                var el = candidates[i];
+                var rect = el.getBoundingClientRect();
+                if (rect.height <= 0 || rect.bottom < refY) continue;
+                if (rect.top <= refY && rect.bottom >= refY) {
+                    return { el: el, beforeTop: rect.top };
+                }
+                var dist = Math.abs(rect.top - refY);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = { el: el, beforeTop: rect.top };
+                }
+            }
+            return best;
+        }
+
+        function restoreReadingAnchor(anchor) {
+            if (!anchor || !anchor.el) return;
+            var afterTop = anchor.el.getBoundingClientRect().top;
+            var delta = afterTop - anchor.beforeTop;
+            if (Math.abs(delta) > 0.5) {
+                try {
+                    window.scrollBy({ top: delta, behavior: "instant" });
+                } catch (_e) {
+                    window.scrollBy(0, delta);
+                }
+            }
+        }
+
+        var vtSeq = 0;
+
+        function runLayoutTransition(updateFn, options) {
+            var opts = options || {};
+            var preserveAnchor = opts.preserveAnchor !== false;
+            var afterCommit = typeof opts.afterCommit === "function" ? opts.afterCommit : null;
+            var anchor = preserveAnchor ? captureReadingAnchor() : null;
+            var commit = function () {
+                updateFn();
+                if (preserveAnchor) {
+                    restoreReadingAnchor(anchor);
+                }
+                if (afterCommit) {
+                    afterCommit();
+                }
+            };
+
+            if (typeof document.startViewTransition === "function" && !prefersReducedMotion()) {
+                var seq = ++vtSeq;
+                document.documentElement.dataset.vtRight = "active";
+                var cleanup = function () {
+                    if (vtSeq === seq) {
+                        delete document.documentElement.dataset.vtRight;
+                    }
+                };
+                try {
+                    var vt = document.startViewTransition(commit);
+                    if (vt && vt.finished && typeof vt.finished.then === "function") {
+                        vt.finished.then(cleanup, cleanup);
+                    } else {
+                        cleanup();
+                    }
+                } catch (_e) {
+                    cleanup();
+                    commit();
+                }
+            } else {
+                commit();
+            }
         }
 
         function navigateToHash(href) {
@@ -84,7 +255,7 @@
             }
             if (!targetEl) return;
             var offset = measureTopOcclusion(mobileBar);
-            var prefersReduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            var prefersReduce = prefersReducedMotion();
             if (targetId === "page-top") {
                 window.scrollTo({ top: 0, behavior: prefersReduce ? "auto" : "smooth" });
             } else {
@@ -109,23 +280,303 @@
             });
         });
 
-        // A. 右侧信息栏可折叠与窄屏快捷入口（独立初始化，兼容无目录页）
+        var toggleLeftTocAction = null;
+        var handleRightKeyAction = null;
+        var handleEscapeKeyAction = null;
+
+        // A. 右侧信息栏可折叠、宽屏贴边双格竖胶囊、交互 A 原地 popover 与窄屏快捷入口
         if (shell.classList.contains("has-right")) {
             var rightCollapseBtn = shell.querySelector("[data-right-collapse]");
             var rightAside = document.getElementById("detail-right-aside");
+            var rightBody = document.getElementById("detail-right-body");
+            var rightSentinel = shell.querySelector("[data-right-sentinel]");
             var rightMobileJump = shell.querySelector("[data-right-mobile-jump]");
+
+            var edgeDock = shell.querySelector("[data-detail-edge-dock]");
+            var dockRightToggleBtn = shell.querySelector("[data-dock-right-toggle]");
+            var dockBackTopBtn = shell.querySelector("[data-dock-back-top]");
+            var dockOnboarding = shell.querySelector("[data-dock-onboarding]");
+            var dockTooltip = shell.querySelector("[data-dock-tooltip]");
+            var dockTooltipText = shell.querySelector("[data-dock-tooltip-text]");
+            var dockTooltipKbd = shell.querySelector("[data-dock-tooltip-kbd]");
+            var dockStatus = shell.querySelector("[data-dock-status]");
+            var dockStatusText = shell.querySelector("[data-dock-status-text]");
+            var dockStatusTopBtn = shell.querySelector("[data-dock-status-top]");
+
+            var infoPopover = document.getElementById("detail-info-popover");
+            var popoverBody = shell.querySelector("[data-right-popover-body]");
+            var popoverCloseBtn = shell.querySelector("[data-right-popover-close]");
+            var popoverRestoreBtn = shell.querySelector("[data-right-popover-restore]");
+            var popoverTopBtn = shell.querySelector("[data-right-popover-top]");
+            var popoverScrim = shell.querySelector("[data-right-popover-scrim]");
+
+            var isRightScrolledOut = false;
+            var isPopoverOpen = false;
+            var lastPopoverTrigger = null;
+            var onboardingTimer = null;
+            var onboardingHoverLock = false;
+            var toastTimer = null;
+            var toastHoverLock = false;
+            var tooltipHideTimer = null;
+            var rightSentinelObserver = null;
+            var deferredRestoreTimer = null;
+            var popoverOpenOnPointerDown = false;
+
+            function hasSeenOnboarding() {
+                try {
+                    return window.sessionStorage.getItem(SESSION_HINT_KEY) === "1";
+                } catch (_e) {
+                    return false;
+                }
+            }
+
+            function markOnboardingSeen() {
+                try {
+                    window.sessionStorage.setItem(SESSION_HINT_KEY, "1");
+                } catch (_e) {}
+            }
+
+            function isDesktopRightCollapsed() {
+                return shell.classList.contains("is-right-collapsed");
+            }
+
+            function checkSentinelScrolledOut() {
+                if (!rightSentinel || isDesktopRightCollapsed() || !isWideDesktopViewport()) {
+                    return false;
+                }
+                return rightSentinel.getBoundingClientRect().bottom <= cachedHeaderHeight + 8;
+            }
+
+            function cancelDeferredRestore() {
+                if (deferredRestoreTimer) {
+                    clearTimeout(deferredRestoreTimer);
+                    deferredRestoreTimer = null;
+                }
+            }
+
+            /**
+             * 唯一节点迁移：打开 popover 时将真实 #detail-right-body 移入面板（优先 moveBefore 保活 Alpine.js），
+             * 任何路径关闭或断点缩放时立即归位至 #detail-right-aside 内哨兵之前，杜绝重复 ID。
+             */
+            function mountRightBodyToPopover() {
+                cancelDeferredRestore();
+                if (!rightBody || !popoverBody || rightBody.parentNode === popoverBody) return;
+                if (typeof popoverBody.moveBefore === "function") {
+                    try {
+                        popoverBody.moveBefore(rightBody, null);
+                        return;
+                    } catch (_e) {}
+                }
+                popoverBody.appendChild(rightBody);
+            }
+
+            function restoreRightBodyToAside() {
+                cancelDeferredRestore();
+                if (!rightBody || !rightAside || rightBody.parentNode === rightAside) return;
+                var refNode = rightSentinel && rightSentinel.parentNode === rightAside ? rightSentinel : null;
+                if (typeof rightAside.moveBefore === "function") {
+                    try {
+                        rightAside.moveBefore(rightBody, refNode);
+                        return;
+                    } catch (_e) {}
+                }
+                rightAside.insertBefore(rightBody, refNode);
+            }
+
+            function scheduleDeferredRestore() {
+                cancelDeferredRestore();
+                if (!rightBody || !rightAside || rightBody.parentNode === rightAside) return;
+                // 常规退出动画（~220ms）结束后再归位节点，避免抽屉滑出瞬间内容闪空
+                if (!supportsTopLayerExit() || prefersReducedMotion()) {
+                    restoreRightBodyToAside();
+                    return;
+                }
+                deferredRestoreTimer = setTimeout(function () {
+                    deferredRestoreTimer = null;
+                    if (!isInfoPopoverCurrentlyOpen()) {
+                        restoreRightBodyToAside();
+                    }
+                }, 260);
+            }
+
+            function updateHintSide() {
+                if (!edgeDock) return;
+                edgeDock.setAttribute("data-hint-side", isDesktopRightCollapsed() ? "left" : "right");
+            }
+
+            function updateDockCopy() {
+                if (!dockRightToggleBtn) return;
+                if (!isDesktopRightCollapsed()) {
+                    dockRightToggleBtn.setAttribute("aria-label", "隐藏右栏并拓宽正文（快捷键 ]）");
+                    dockRightToggleBtn.setAttribute("aria-expanded", "false");
+                } else {
+                    var nearTop = window.scrollY < NEAR_TOP_THRESHOLD;
+                    dockRightToggleBtn.setAttribute(
+                        "aria-label",
+                        nearTop ? "恢复常驻三栏（快捷键 ]）" : "查看页面信息或展开右栏（快捷键 ]）"
+                    );
+                    dockRightToggleBtn.setAttribute("aria-expanded", isPopoverOpen ? "true" : "false");
+                }
+            }
+
+            function hideOnboarding() {
+                clearTimeout(onboardingTimer);
+                onboardingTimer = null;
+                if (dockOnboarding) {
+                    dockOnboarding.classList.remove("is-visible");
+                }
+            }
+
+            function scheduleOnboardingHide() {
+                clearTimeout(onboardingTimer);
+                onboardingTimer = setTimeout(function () {
+                    if (!onboardingHoverLock) {
+                        hideOnboarding();
+                    }
+                }, 2800);
+            }
+
+            function maybeShowOnboarding() {
+                if (
+                    !dockOnboarding ||
+                    !isWideDesktopViewport() ||
+                    hasSeenOnboarding() ||
+                    isDesktopRightCollapsed() ||
+                    !isRightScrolledOut
+                ) {
+                    return;
+                }
+                markOnboardingSeen();
+                hideTooltip();
+                hideStatusToast();
+                updateHintSide();
+                dockOnboarding.classList.add("is-visible");
+                scheduleOnboardingHide();
+            }
+
+            function hideStatusToast() {
+                clearTimeout(toastTimer);
+                toastTimer = null;
+                if (dockStatus) {
+                    dockStatus.classList.remove("is-visible");
+                }
+            }
+
+            function showStatusToast(message, options) {
+                var opts = options || {};
+                var withTopAction = Boolean(opts.withTopAction);
+                var duration = typeof opts.duration === "number" ? opts.duration : 2200;
+                if (!dockStatus || !dockStatusText) {
+                    announce(message);
+                    return;
+                }
+                hideOnboarding();
+                hideTooltip();
+                updateHintSide();
+                dockStatusText.textContent = message;
+                if (dockStatusTopBtn) {
+                    dockStatusTopBtn.hidden = !withTopAction;
+                }
+                dockStatus.classList.add("is-visible");
+                announce(message);
+                clearTimeout(toastTimer);
+                toastTimer = setTimeout(function () {
+                    if (!toastHoverLock) {
+                        hideStatusToast();
+                    }
+                }, duration);
+            }
+
+            function hideTooltip() {
+                clearTimeout(tooltipHideTimer);
+                tooltipHideTimer = null;
+                if (dockTooltip) {
+                    dockTooltip.classList.remove("is-visible");
+                }
+            }
+
+            function scheduleTooltipHide() {
+                clearTimeout(tooltipHideTimer);
+                tooltipHideTimer = setTimeout(hideTooltip, 120);
+            }
+
+            function showTooltipFor(btn) {
+                if (!edgeDock || !dockTooltip || !dockTooltipText) return;
+                if (edgeDock.getAttribute("data-dock-visible") !== "true") return;
+                clearTimeout(tooltipHideTimer);
+                hideOnboarding();
+                hideStatusToast();
+                updateHintSide();
+                updateDockCopy();
+
+                if (btn === dockRightToggleBtn) {
+                    dockTooltip.setAttribute("data-anchor-slot", "top");
+                    if (dockTooltipKbd) dockTooltipKbd.hidden = false;
+                    if (!isDesktopRightCollapsed()) {
+                        dockTooltipText.textContent = "隐藏右栏 · 拓宽正文";
+                    } else if (window.scrollY < NEAR_TOP_THRESHOLD) {
+                        dockTooltipText.textContent = "恢复常驻三栏";
+                    } else {
+                        dockTooltipText.textContent = "查看页面信息 / 展开右栏";
+                    }
+                } else {
+                    dockTooltip.setAttribute("data-anchor-slot", "bottom");
+                    if (dockTooltipKbd) dockTooltipKbd.hidden = true;
+                    dockTooltipText.textContent = "回到顶部";
+                }
+                dockTooltip.classList.add("is-visible");
+            }
+
+            function focusFallbackAfterDockHide() {
+                if (!isDesktopRightCollapsed() && rightCollapseBtn && rightCollapseBtn.offsetParent !== null) {
+                    rightCollapseBtn.focus({ preventScroll: true });
+                    return;
+                }
+                if (detailMain) {
+                    if (!detailMain.hasAttribute("tabindex")) {
+                        detailMain.setAttribute("tabindex", "-1");
+                    }
+                    detailMain.focus({ preventScroll: true });
+                }
+            }
+
+            function syncEdgeDockVisibility() {
+                if (!edgeDock) return;
+                var shouldShow = isWideDesktopViewport() && (isDesktopRightCollapsed() || isRightScrolledOut);
+                var wasVisible = edgeDock.getAttribute("data-dock-visible") === "true";
+
+                updateHintSide();
+                updateDockCopy();
+
+                if (shouldShow) {
+                    edgeDock.setAttribute("data-dock-visible", "true");
+                    if (!wasVisible && !isDesktopRightCollapsed() && isRightScrolledOut) {
+                        maybeShowOnboarding();
+                    }
+                } else {
+                    // 滚回顶部隐藏胶囊前，如焦点正落在胶囊内则安全回收焦点避免悬空
+                    if (document.activeElement && edgeDock.contains(document.activeElement)) {
+                        focusFallbackAfterDockHide();
+                    }
+                    edgeDock.setAttribute("data-dock-visible", "false");
+                    hideOnboarding();
+                    hideTooltip();
+                    hideStatusToast();
+                }
+            }
 
             function syncRightUi() {
                 var narrow = isNarrowViewport();
                 var collapsed = narrow
                     ? shell.classList.contains("is-mobile-right-collapsed")
-                    : shell.classList.contains("is-right-collapsed");
+                    : isDesktopRightCollapsed();
                 if (rightCollapseBtn) {
                     rightCollapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
                     var label = collapsed ? "展开右侧信息栏" : "收起右侧信息栏";
                     rightCollapseBtn.setAttribute("title", label);
                     rightCollapseBtn.setAttribute("aria-label", label);
                 }
+                syncEdgeDockVisibility();
             }
 
             function setDesktopRightCollapsed(collapsed, persist) {
@@ -143,6 +594,246 @@
                 syncRightUi();
             }
 
+            function isInfoPopoverCurrentlyOpen() {
+                if (!infoPopover) return false;
+                if (supportsPopover) {
+                    try {
+                        return infoPopover.matches(":popover-open");
+                    } catch (_e) {
+                        return isPopoverOpen;
+                    }
+                }
+                return infoPopover.hasAttribute("data-fallback-open");
+            }
+
+            function openInfoPopover(triggerEl) {
+                if (!infoPopover) return;
+                lastPopoverTrigger = triggerEl || dockRightToggleBtn || rightCollapseBtn;
+                infoPopover.removeAttribute("data-closing");
+                hideOnboarding();
+                hideTooltip();
+                hideStatusToast();
+                mountRightBodyToPopover();
+
+                if (supportsPopover) {
+                    if (!isInfoPopoverCurrentlyOpen()) {
+                        infoPopover.showPopover();
+                    }
+                    isPopoverOpen = true;
+                    updateDockCopy();
+                } else {
+                    infoPopover.setAttribute("data-fallback-open", "");
+                    if (popoverScrim) popoverScrim.classList.add("is-open");
+                    isPopoverOpen = true;
+                    updateDockCopy();
+                }
+
+                window.requestAnimationFrame(function () {
+                    if (popoverCloseBtn && popoverCloseBtn.offsetParent !== null) {
+                        popoverCloseBtn.focus({ preventScroll: true });
+                    }
+                });
+            }
+
+            function finishCloseInfoPopover(restoreFocus, immediate) {
+                if (infoPopover) {
+                    infoPopover.removeAttribute("data-closing");
+                    if (supportsPopover) {
+                        if (isInfoPopoverCurrentlyOpen()) {
+                            infoPopover.hidePopover();
+                        }
+                    } else {
+                        infoPopover.removeAttribute("data-fallback-open");
+                        if (popoverScrim) popoverScrim.classList.remove("is-open");
+                    }
+                }
+                isPopoverOpen = false;
+                if (immediate || !isDesktopRightCollapsed()) {
+                    restoreRightBodyToAside();
+                } else {
+                    scheduleDeferredRestore();
+                }
+                updateDockCopy();
+                if (restoreFocus && lastPopoverTrigger && lastPopoverTrigger.offsetParent !== null) {
+                    lastPopoverTrigger.focus({ preventScroll: true });
+                }
+            }
+
+            function closeInfoPopover(options) {
+                var opts = options || {};
+                var restoreFocus = opts.restoreFocus !== false;
+                var immediate = Boolean(opts.immediate);
+                if (!infoPopover || !isInfoPopoverCurrentlyOpen()) {
+                    restoreRightBodyToAside();
+                    isPopoverOpen = false;
+                    updateDockCopy();
+                    return Promise.resolve();
+                }
+
+                if (!immediate && !supportsTopLayerExit() && !prefersReducedMotion() && typeof infoPopover.getAnimations === "function") {
+                    infoPopover.setAttribute("data-closing", "");
+                    var animations = infoPopover.getAnimations({ subtree: true });
+                    if (animations.length > 0) {
+                        return Promise.race([
+                            Promise.all(animations.map(function (a) {
+                                return a.finished.then(function () {}, function () {});
+                            })),
+                            new Promise(function (resolve) {
+                                setTimeout(resolve, 350);
+                            }),
+                        ]).then(function () {
+                            if (!infoPopover.hasAttribute("data-closing")) return;
+                            finishCloseInfoPopover(restoreFocus, true);
+                        });
+                    }
+                }
+
+                finishCloseInfoPopover(restoreFocus, immediate);
+                return Promise.resolve();
+            }
+
+            if (infoPopover && supportsPopover) {
+                infoPopover.addEventListener("toggle", function (evt) {
+                    var nextOpen = evt.newState === "open";
+                    isPopoverOpen = nextOpen;
+                    if (nextOpen) {
+                        mountRightBodyToPopover();
+                    } else {
+                        infoPopover.removeAttribute("data-closing");
+                        if (!isDesktopRightCollapsed() || !isWideDesktopViewport()) {
+                            restoreRightBodyToAside();
+                        } else {
+                            scheduleDeferredRestore();
+                        }
+                    }
+                    updateDockCopy();
+                });
+            }
+
+            if (popoverScrim) {
+                popoverScrim.addEventListener("click", function () {
+                    closeInfoPopover({ restoreFocus: true });
+                });
+            }
+
+            function collapseRightAside(options) {
+                var opts = options || {};
+                var showFeedback = opts.showFeedback !== false;
+                if (isDesktopRightCollapsed()) return;
+
+                runLayoutTransition(
+                    function () {
+                        setDesktopRightCollapsed(true, true);
+                    },
+                    {
+                        afterCommit: function () {
+                            if (showFeedback && isWideDesktopViewport()) {
+                                showStatusToast("已隐藏右侧栏 · 随时可点此查看", { duration: 2200 });
+                            } else {
+                                announce("已收起右侧信息栏");
+                            }
+                        },
+                    }
+                );
+            }
+
+            function expandRightAside(options) {
+                var opts = options || {};
+                var showRestoreToast = Boolean(opts.showRestoreToast);
+                var focusTopBtn = Boolean(opts.focusTopBtn);
+                if (!isDesktopRightCollapsed()) return;
+
+                if (isInfoPopoverCurrentlyOpen()) {
+                    closeInfoPopover({ restoreFocus: false, immediate: true });
+                }
+                restoreRightBodyToAside();
+                runLayoutTransition(
+                    function () {
+                        setDesktopRightCollapsed(false, true);
+                        isRightScrolledOut = checkSentinelScrolledOut();
+                        syncEdgeDockVisibility();
+                    },
+                    {
+                        afterCommit: function () {
+                            if (focusTopBtn && rightCollapseBtn && rightCollapseBtn.offsetParent !== null) {
+                                rightCollapseBtn.focus({ preventScroll: true });
+                            }
+                            if (showRestoreToast && isWideDesktopViewport() && isRightScrolledOut) {
+                                showStatusToast("已恢复右侧信息栏", { withTopAction: true, duration: 3800 });
+                            } else {
+                                announce("已恢复常驻三栏布局");
+                            }
+                        },
+                    }
+                );
+            }
+
+            function handleRightToggleAction(triggerEl) {
+                if (isNarrowViewport()) {
+                    shell.classList.toggle("is-mobile-right-collapsed");
+                    syncRightUi();
+                    return;
+                }
+
+                if (!isWideDesktopViewport()) {
+                    if (isDesktopRightCollapsed()) {
+                        expandRightAside({ showRestoreToast: false });
+                    } else {
+                        collapseRightAside({ showFeedback: false });
+                    }
+                    return;
+                }
+
+                if (!isDesktopRightCollapsed()) {
+                    collapseRightAside({ showFeedback: true });
+                    return;
+                }
+
+                // 已处于收起宽屏态：在顶部附近直接恢复三栏，在中部则弹出交互 A 原地信息抽屉
+                if (window.scrollY < NEAR_TOP_THRESHOLD) {
+                    expandRightAside({ showRestoreToast: false, focusTopBtn: true });
+                    return;
+                }
+
+                if (isInfoPopoverCurrentlyOpen()) {
+                    closeInfoPopover({ restoreFocus: true });
+                } else {
+                    openInfoPopover(triggerEl || dockRightToggleBtn);
+                }
+            }
+
+            function setupRightSentinelObserver() {
+                if (rightSentinelObserver) {
+                    rightSentinelObserver.disconnect();
+                    rightSentinelObserver = null;
+                }
+                if (!rightSentinel || !("IntersectionObserver" in window)) {
+                    isRightScrolledOut = checkSentinelScrolledOut();
+                    syncEdgeDockVisibility();
+                    return;
+                }
+                rightSentinelObserver = new window.IntersectionObserver(
+                    function (entries) {
+                        if (isDesktopRightCollapsed() || !isWideDesktopViewport()) return;
+                        var entry = entries[0];
+                        if (!entry) return;
+                        var scrolledPast = !entry.isIntersecting && entry.boundingClientRect.bottom <= cachedHeaderHeight + 8;
+                        if (scrolledPast !== isRightScrolledOut) {
+                            isRightScrolledOut = scrolledPast;
+                            syncEdgeDockVisibility();
+                        }
+                    },
+                    {
+                        root: null,
+                        rootMargin: "-" + cachedHeaderHeight + "px 0px 0px 0px",
+                        threshold: 0,
+                    }
+                );
+                rightSentinelObserver.observe(rightSentinel);
+            }
+
+            onHeaderHeightChange = setupRightSentinelObserver;
+
             // 桌面端恢复偏好；窄屏默认收起为单行条避免把评论顶到几屏之后
             var initialDesktopCollapsed = false;
             try {
@@ -150,6 +841,8 @@
             } catch (_e) {}
             setDesktopRightCollapsed(initialDesktopCollapsed, false);
             shell.classList.add("is-mobile-right-collapsed");
+            isRightScrolledOut = checkSentinelScrolledOut();
+            setupRightSentinelObserver();
             syncRightUi();
 
             if (rightCollapseBtn) {
@@ -157,14 +850,141 @@
                     if (isNarrowViewport()) {
                         shell.classList.toggle("is-mobile-right-collapsed");
                         syncRightUi();
+                    } else if (isWideDesktopViewport()) {
+                        if (!isDesktopRightCollapsed()) {
+                            collapseRightAside({ showFeedback: true });
+                            window.requestAnimationFrame(function () {
+                                if (edgeDock && edgeDock.getAttribute("data-dock-visible") === "true" && dockRightToggleBtn) {
+                                    dockRightToggleBtn.focus({ preventScroll: true });
+                                }
+                            });
+                        } else {
+                            expandRightAside({ showRestoreToast: false });
+                        }
                     } else {
-                        setDesktopRightCollapsed(!shell.classList.contains("is-right-collapsed"), true);
+                        if (isDesktopRightCollapsed()) {
+                            expandRightAside({ showRestoreToast: false });
+                        } else {
+                            collapseRightAside({ showFeedback: false });
+                        }
+                    }
+                });
+            }
+
+            if (dockRightToggleBtn) {
+                dockRightToggleBtn.addEventListener("pointerdown", function () {
+                    popoverOpenOnPointerDown = isInfoPopoverCurrentlyOpen();
+                });
+                dockRightToggleBtn.addEventListener("click", function () {
+                    // 原生 popover="auto" 会在 pointerup 阶段先触发 light-dismiss，避免二次点击贴边按钮时闪闭重开
+                    if (popoverOpenOnPointerDown && !isInfoPopoverCurrentlyOpen()) {
+                        popoverOpenOnPointerDown = false;
+                        return;
+                    }
+                    popoverOpenOnPointerDown = false;
+                    handleRightToggleAction(dockRightToggleBtn);
+                });
+            }
+
+            if (dockBackTopBtn) {
+                dockBackTopBtn.addEventListener("click", function () {
+                    hideTooltip();
+                    scrollToTop();
+                });
+            }
+
+            if (dockOnboarding) {
+                dockOnboarding.addEventListener("click", function () {
+                    hideOnboarding();
+                    collapseRightAside({ showFeedback: true });
+                });
+                dockOnboarding.addEventListener("mouseenter", function () {
+                    onboardingHoverLock = true;
+                });
+                dockOnboarding.addEventListener("mouseleave", function () {
+                    onboardingHoverLock = false;
+                    scheduleOnboardingHide();
+                });
+                dockOnboarding.addEventListener("focus", function () {
+                    onboardingHoverLock = true;
+                });
+                dockOnboarding.addEventListener("blur", function () {
+                    onboardingHoverLock = false;
+                    scheduleOnboardingHide();
+                });
+            }
+
+            if (dockStatus) {
+                dockStatus.addEventListener("mouseenter", function () {
+                    toastHoverLock = true;
+                });
+                dockStatus.addEventListener("mouseleave", function () {
+                    toastHoverLock = false;
+                    clearTimeout(toastTimer);
+                    toastTimer = setTimeout(hideStatusToast, 1200);
+                });
+            }
+
+            if (dockStatusTopBtn) {
+                dockStatusTopBtn.addEventListener("click", function () {
+                    hideStatusToast();
+                    scrollToTop();
+                });
+            }
+
+            [dockRightToggleBtn, dockBackTopBtn].forEach(function (btn) {
+                if (!btn) return;
+                btn.addEventListener("mouseenter", function () {
+                    showTooltipFor(btn);
+                });
+                btn.addEventListener("mouseleave", scheduleTooltipHide);
+                btn.addEventListener("focus", function () {
+                    showTooltipFor(btn);
+                });
+                btn.addEventListener("blur", scheduleTooltipHide);
+            });
+
+            if (dockTooltip) {
+                dockTooltip.addEventListener("mouseenter", function () {
+                    clearTimeout(tooltipHideTimer);
+                });
+                dockTooltip.addEventListener("mouseleave", scheduleTooltipHide);
+            }
+
+            if (popoverCloseBtn) {
+                popoverCloseBtn.addEventListener("click", function () {
+                    closeInfoPopover({ restoreFocus: true });
+                });
+            }
+
+            if (popoverRestoreBtn) {
+                popoverRestoreBtn.addEventListener("click", function () {
+                    closeInfoPopover({ restoreFocus: false, immediate: true }).then(function () {
+                        expandRightAside({ showRestoreToast: true });
+                    });
+                });
+            }
+
+            if (popoverTopBtn) {
+                popoverTopBtn.addEventListener("click", function () {
+                    closeInfoPopover({ restoreFocus: false, immediate: true }).then(function () {
+                        scrollToTop();
+                    });
+                });
+            }
+
+            if (popoverBody) {
+                popoverBody.addEventListener("click", function (evt) {
+                    var link = evt.target && evt.target.closest ? evt.target.closest("a[href^='#']") : null;
+                    if (link) {
+                        closeInfoPopover({ restoreFocus: false });
                     }
                 });
             }
 
             if (rightMobileJump && rightAside) {
                 rightMobileJump.addEventListener("click", function () {
+                    restoreRightBodyToAside();
                     shell.classList.remove("is-mobile-right-collapsed");
                     syncRightUi();
                     var navCheck = document.getElementById("nav-toggle-check");
@@ -172,224 +992,299 @@
                         navCheck.checked = false;
                     }
                     var offset = measureTopOcclusion(mobileBar);
-                    var prefersReduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                    var prefersReduce = prefersReducedMotion();
                     var targetTop = window.scrollY + rightAside.getBoundingClientRect().top - offset;
                     window.scrollTo({ top: Math.max(0, targetTop), behavior: prefersReduce ? "auto" : "smooth" });
                 });
             }
 
-            window.addEventListener("resize", syncRightUi, { passive: true });
+            function handleBreakpointChange() {
+                if (!isWideDesktopViewport()) {
+                    // 跌破 1280px 断点时立即关闭 popover 并归位唯一节点，确保中屏/移动端右栏完整可见
+                    closeInfoPopover({ restoreFocus: false, immediate: true });
+                    restoreRightBodyToAside();
+                    isRightScrolledOut = false;
+                } else {
+                    isRightScrolledOut = checkSentinelScrolledOut();
+                }
+                syncRightUi();
+            }
+
+            if (desktopMq && typeof desktopMq.addEventListener === "function") {
+                desktopMq.addEventListener("change", handleBreakpointChange);
+            } else if (desktopMq && typeof desktopMq.addListener === "function") {
+                desktopMq.addListener(handleBreakpointChange);
+            }
+            window.addEventListener("resize", handleBreakpointChange, { passive: true });
+
+            handleRightKeyAction = function () {
+                var trigger =
+                    edgeDock && edgeDock.getAttribute("data-dock-visible") === "true"
+                        ? dockRightToggleBtn
+                        : rightCollapseBtn;
+                handleRightToggleAction(trigger);
+            };
+
+            handleEscapeKeyAction = function () {
+                if (
+                    (dockTooltip && dockTooltip.classList.contains("is-visible")) ||
+                    (dockOnboarding && dockOnboarding.classList.contains("is-visible")) ||
+                    (dockStatus && dockStatus.classList.contains("is-visible"))
+                ) {
+                    hideTooltip();
+                    hideOnboarding();
+                    hideStatusToast();
+                }
+                if (!supportsPopover && infoPopover && infoPopover.hasAttribute("data-fallback-open")) {
+                    closeInfoPopover({ restoreFocus: true });
+                }
+            };
         }
 
         // B. 左侧目录大纲控制器
-        if (!shell.classList.contains("has-toc")) {
-            return;
-        }
+        if (shell.classList.contains("has-toc")) {
+            var collapseBtn = shell.querySelector("[data-toc-collapse]");
+            var openBtn = shell.querySelector("[data-toc-open]");
+            var dialog = document.getElementById("detail-toc-dialog");
+            var closeBtn = dialog ? dialog.querySelector("[data-toc-close]") : null;
+            var tocLinks = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-link]"));
+            var branchToggles = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-branch-toggle]"));
 
-        var collapseBtn = shell.querySelector("[data-toc-collapse]");
-        var openBtn = shell.querySelector("[data-toc-open]");
-        var dialog = document.getElementById("detail-toc-dialog");
-        var closeBtn = dialog ? dialog.querySelector("[data-toc-close]") : null;
-        var tocLinks = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-link]"));
-        var branchToggles = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-branch-toggle]"));
-
-        // 1. 桌面折叠状态恢复与切换
-        function setCollapsed(collapsed) {
-            shell.classList.toggle("is-toc-collapsed", collapsed);
-            if (collapsed) {
-                document.documentElement.setAttribute(ATTR_TOC_COLLAPSED, "1");
-            } else {
-                document.documentElement.removeAttribute(ATTR_TOC_COLLAPSED);
+            // 1. 桌面折叠状态恢复与切换
+            function setCollapsed(collapsed) {
+                shell.classList.toggle("is-toc-collapsed", collapsed);
+                if (collapsed) {
+                    document.documentElement.setAttribute(ATTR_TOC_COLLAPSED, "1");
+                } else {
+                    document.documentElement.removeAttribute(ATTR_TOC_COLLAPSED);
+                }
+                if (collapseBtn) {
+                    collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+                    collapseBtn.setAttribute("title", collapsed ? "展开目录" : "收起目录");
+                    collapseBtn.setAttribute("aria-label", collapsed ? "展开目录" : "收起目录");
+                }
             }
-            if (collapseBtn) {
-                collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-                collapseBtn.setAttribute("title", collapsed ? "展开目录" : "收起目录");
-                collapseBtn.setAttribute("aria-label", collapsed ? "展开目录" : "收起目录");
-            }
-        }
 
-        try {
-            if (localStorage.getItem(STORAGE_KEY) === "1") {
-                setCollapsed(true);
-            }
-        } catch (_e) {}
+            try {
+                if (localStorage.getItem(STORAGE_KEY) === "1") {
+                    setCollapsed(true);
+                }
+            } catch (_e) {}
 
-        if (collapseBtn) {
-            collapseBtn.addEventListener("click", function () {
-                var next = !shell.classList.contains("is-toc-collapsed");
-                setCollapsed(next);
-                try {
-                    localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
-                } catch (_e) {}
-            });
-        }
-
-        // 1.5 二/三/四级分支折叠与展开
-        function setBranchExpanded(itemEl, expanded) {
-            if (!itemEl) return;
-            var btn = itemEl.querySelector(":scope > .detail-toc-row > [data-toc-branch-toggle]");
-            var sub = itemEl.querySelector(":scope > [data-toc-sublist]");
-            if (btn && sub) {
-                btn.setAttribute("aria-expanded", expanded ? "true" : "false");
-                sub.hidden = !expanded;
-            }
-        }
-
-        branchToggles.forEach(function (btn) {
-            btn.addEventListener("click", function (evt) {
-                evt.preventDefault();
-                evt.stopPropagation();
-                var itemEl = btn.closest("[data-toc-node]");
-                if (!itemEl) return;
-                var isExp = btn.getAttribute("aria-expanded") !== "false";
-                setBranchExpanded(itemEl, !isExp);
-            });
-        });
-
-        // 2. 手机/iPad <dialog> 抽屉控制
-        function closeDrawer() {
-            if (dialog && dialog.open) {
-                dialog.close();
-            }
-            if (openBtn) {
-                openBtn.setAttribute("aria-expanded", "false");
-            }
-        }
-
-        if (openBtn && dialog && typeof dialog.showModal === "function") {
-            openBtn.addEventListener("click", function () {
-                if (!dialog.open) {
-                    document.querySelectorAll("dialog[open]").forEach(function (other) {
-                        if (other === dialog) return;
-                        if (typeof other.close === "function") {
-                            other.close();
-                        } else {
-                            other.removeAttribute("open");
-                        }
-                        if (other.id) {
-                            document.querySelectorAll('[aria-controls="' + other.id + '"]').forEach(function (ctrl) {
-                                ctrl.setAttribute("aria-expanded", "false");
-                            });
-                        }
-                    });
-                    var navCheck = document.getElementById("nav-toggle-check");
-                    if (navCheck && navCheck.checked) {
-                        navCheck.checked = false;
+            function openDrawer() {
+                if (!dialog || typeof dialog.showModal !== "function" || dialog.open) return;
+                document.querySelectorAll("dialog[open]").forEach(function (other) {
+                    if (other === dialog) return;
+                    if (typeof other.close === "function") {
+                        other.close();
+                    } else {
+                        other.removeAttribute("open");
                     }
-                    dialog.showModal();
-                    openBtn.setAttribute("aria-expanded", "true");
+                    if (other.id) {
+                        document.querySelectorAll('[aria-controls="' + other.id + '"]').forEach(function (ctrl) {
+                            ctrl.setAttribute("aria-expanded", "false");
+                        });
+                    }
+                });
+                var navCheck = document.getElementById("nav-toggle-check");
+                if (navCheck && navCheck.checked) {
+                    navCheck.checked = false;
                 }
-            });
-        }
+                dialog.showModal();
+                if (openBtn) openBtn.setAttribute("aria-expanded", "true");
+            }
 
-        if (closeBtn) {
-            closeBtn.addEventListener("click", closeDrawer);
-        }
-
-        if (dialog) {
-            dialog.addEventListener("click", function (evt) {
-                if (evt.target === dialog) {
-                    closeDrawer();
+            function closeDrawer() {
+                if (dialog && dialog.open) {
+                    dialog.close();
                 }
-            });
-            dialog.addEventListener("close", function () {
                 if (openBtn) {
                     openBtn.setAttribute("aria-expanded", "false");
                 }
-            });
-        }
+            }
 
-        // 点击目录锚点：关闭抽屉/菜单后精准定位
-        tocLinks.forEach(function (link) {
-            link.addEventListener("click", function (evt) {
+            function toggleLeftToc() {
+                if (isNarrowViewport()) {
+                    if (dialog && dialog.open) {
+                        closeDrawer();
+                    } else {
+                        openDrawer();
+                    }
+                    return;
+                }
+                var next = !shell.classList.contains("is-toc-collapsed");
+                runLayoutTransition(function () {
+                    setCollapsed(next);
+                });
+                try {
+                    localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
+                } catch (_e) {}
+                announce(next ? "已收起左侧目录" : "已展开左侧目录");
+            }
+
+            toggleLeftTocAction = toggleLeftToc;
+
+            if (collapseBtn) {
+                collapseBtn.addEventListener("click", toggleLeftToc);
+            }
+
+            // 1.5 二/三/四级分支折叠与展开
+            function setBranchExpanded(itemEl, expanded) {
+                if (!itemEl) return;
+                var btn = itemEl.querySelector(":scope > .detail-toc-row > [data-toc-branch-toggle]");
+                var sub = itemEl.querySelector(":scope > [data-toc-sublist]");
+                if (btn && sub) {
+                    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    sub.hidden = !expanded;
+                }
+            }
+
+            branchToggles.forEach(function (btn) {
+                btn.addEventListener("click", function (evt) {
+                    evt.preventDefault();
+                    evt.stopPropagation();
+                    var itemEl = btn.closest("[data-toc-node]");
+                    if (!itemEl) return;
+                    var isExp = btn.getAttribute("aria-expanded") !== "false";
+                    setBranchExpanded(itemEl, !isExp);
+                });
+            });
+
+            // 2. 手机/iPad <dialog> 抽屉控制
+            if (openBtn && dialog && typeof dialog.showModal === "function") {
+                openBtn.addEventListener("click", openDrawer);
+            }
+
+            if (closeBtn) {
+                closeBtn.addEventListener("click", closeDrawer);
+            }
+
+            if (dialog) {
+                dialog.addEventListener("click", function (evt) {
+                    if (evt.target === dialog) {
+                        closeDrawer();
+                    }
+                });
+                dialog.addEventListener("close", function () {
+                    if (openBtn) {
+                        openBtn.setAttribute("aria-expanded", "false");
+                    }
+                });
+            }
+
+            // 点击目录锚点：关闭抽屉/菜单后精准定位
+            tocLinks.forEach(function (link) {
+                link.addEventListener("click", function (evt) {
+                    var href = link.getAttribute("href") || "";
+                    if (href.charAt(0) === "#") {
+                        evt.preventDefault();
+                        navigateToHash(href);
+                    }
+                });
+            });
+
+            // 3. 当前章节高亮联动 (Scroll Spy)
+            var targetIds = [];
+            tocLinks.forEach(function (link) {
                 var href = link.getAttribute("href") || "";
                 if (href.charAt(0) === "#") {
-                    evt.preventDefault();
-                    navigateToHash(href);
+                    var id = href.slice(1);
+                    if (targetIds.indexOf(id) === -1) {
+                        targetIds.push(id);
+                    }
                 }
             });
-        });
 
-        // 3. 当前章节高亮联动 (Scroll Spy)
-        var targetIds = [];
-        tocLinks.forEach(function (link) {
-            var href = link.getAttribute("href") || "";
-            if (href.charAt(0) === "#") {
-                var id = href.slice(1);
-                if (targetIds.indexOf(id) === -1) {
-                    targetIds.push(id);
-                }
-            }
-        });
+            var targets = targetIds
+                .map(function (id) { return document.getElementById(id); })
+                .filter(Boolean);
 
-        var targets = targetIds
-            .map(function (id) { return document.getElementById(id); })
-            .filter(Boolean);
-
-        function expandAncestorsForLink(link) {
-            var parent = link.closest("[data-toc-node]");
-            while (parent) {
-                var parentNode = parent.parentElement ? parent.parentElement.closest("[data-toc-node]") : null;
-                if (parentNode) {
-                    setBranchExpanded(parentNode, true);
-                }
-                parent = parentNode;
-            }
-        }
-
-        function setActiveLink(activeId) {
-            tocLinks.forEach(function (link) {
-                var match = activeId && link.getAttribute("href") === "#" + activeId;
-                link.classList.toggle("is-active", !!match);
-                if (match) {
-                    link.setAttribute("aria-current", "location");
-                    expandAncestorsForLink(link);
-                } else {
-                    link.removeAttribute("aria-current");
-                }
-            });
-        }
-
-        function updateActiveFromScroll() {
-            if (!targets.length) return;
-            var readingLine = cachedOcclusion + 24;
-            var activeId = "";
-
-            for (var i = 0; i < targets.length; i++) {
-                var rect = targets[i].getBoundingClientRect();
-                if (rect.top <= readingLine) {
-                    activeId = targets[i].id;
-                } else {
-                    break;
+            function expandAncestorsForLink(link) {
+                var parent = link.closest("[data-toc-node]");
+                while (parent) {
+                    var parentNode = parent.parentElement ? parent.parentElement.closest("[data-toc-node]") : null;
+                    if (parentNode) {
+                        setBranchExpanded(parentNode, true);
+                    }
+                    parent = parentNode;
                 }
             }
 
-            var nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 16;
-            if (nearBottom && targets.length) {
-                var lastEl = targets[targets.length - 1];
-                if (lastEl.getBoundingClientRect().top < window.innerHeight) {
-                    activeId = lastEl.id;
-                }
-            }
-
-            setActiveLink(activeId);
-        }
-
-        if (targets.length) {
-            var rafPending = false;
-            var scheduleUpdate = function () {
-                if (rafPending) return;
-                rafPending = true;
-                window.requestAnimationFrame(function () {
-                    rafPending = false;
-                    updateActiveFromScroll();
+            function setActiveLink(activeId) {
+                tocLinks.forEach(function (link) {
+                    var match = activeId && link.getAttribute("href") === "#" + activeId;
+                    link.classList.toggle("is-active", !!match);
+                    if (match) {
+                        link.setAttribute("aria-current", "location");
+                        expandAncestorsForLink(link);
+                    } else {
+                        link.removeAttribute("aria-current");
+                    }
                 });
-            };
-            window.addEventListener("scroll", scheduleUpdate, { passive: true });
-            window.addEventListener("resize", scheduleUpdate, { passive: true });
-            window.addEventListener("load", updateActiveFromScroll);
-            updateActiveFromScroll();
+            }
+
+            function updateActiveFromScroll() {
+                if (!targets.length) return;
+                var readingLine = cachedOcclusion + 24;
+                var activeId = "";
+
+                for (var i = 0; i < targets.length; i++) {
+                    var rect = targets[i].getBoundingClientRect();
+                    if (rect.top <= readingLine) {
+                        activeId = targets[i].id;
+                    } else {
+                        break;
+                    }
+                }
+
+                var nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 16;
+                if (nearBottom && targets.length) {
+                    var lastEl = targets[targets.length - 1];
+                    if (lastEl.getBoundingClientRect().top < window.innerHeight) {
+                        activeId = lastEl.id;
+                    }
+                }
+
+                setActiveLink(activeId);
+            }
+
+            if (targets.length) {
+                var rafPending = false;
+                var scheduleUpdate = function () {
+                    if (rafPending) return;
+                    rafPending = true;
+                    window.requestAnimationFrame(function () {
+                        rafPending = false;
+                        updateActiveFromScroll();
+                    });
+                };
+                window.addEventListener("scroll", scheduleUpdate, { passive: true });
+                window.addEventListener("resize", scheduleUpdate, { passive: true });
+                window.addEventListener("load", updateActiveFromScroll);
+                updateActiveFromScroll();
+            }
         }
+
+        // C. 全局键盘快捷键：[ 切换左目录，] 切换右栏/原地信息浮层，Esc 关闭气泡或兜底抽屉
+        document.addEventListener("keydown", function (evt) {
+            if (evt.key === "Escape") {
+                if (typeof handleEscapeKeyAction === "function") {
+                    handleEscapeKeyAction();
+                }
+                return;
+            }
+
+            if (evt.metaKey || evt.ctrlKey || evt.altKey) return;
+            if (isEditableTarget(evt.target)) return;
+
+            if (evt.key === "[" && typeof toggleLeftTocAction === "function") {
+                evt.preventDefault();
+                toggleLeftTocAction();
+            } else if (evt.key === "]" && typeof handleRightKeyAction === "function") {
+                evt.preventDefault();
+                handleRightKeyAction();
+            }
+        });
     }
 
     document.addEventListener("DOMContentLoaded", initDetailToc);
