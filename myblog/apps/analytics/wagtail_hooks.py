@@ -23,8 +23,10 @@ from wagtail import hooks
 from wagtail.admin.auth import require_admin_access
 from wagtail.admin.menu import MenuItem
 from wagtail.admin.ui.sidebar import LinkMenuItem as LinkMenuItemComponent
-from wagtail.admin.widgets.button import ListingButton
+from wagtail.admin.widgets import Button
 from wagtail.models import Page, Site
+
+from myblog.admin_page_links import page_content_links, page_listing_return_url, safe_admin_next_url
 
 from analytics.curation import (
     ConcurrencyConflictError,
@@ -839,11 +841,22 @@ def admin_analytics_page_drawer_view(request, page_id: int):
         request.GET.get("partial") in ("1", "true", "yes")
         or request.headers.get("X-Requested-With") == "XMLHttpRequest"
     )
+    next_url = safe_admin_next_url(request.GET.get("next"))
     context = {
         "detail": detail,
         "is_partial": is_partial,
         "can_view_site": can_view_site_analytics(request.user),
+        **page_content_links(page, request.user),
     }
+    if not is_partial:
+        context["page_listing_url"] = page_listing_return_url(page, next_url)
+    if getattr(page, "supports_comments", False) and (
+        request.user.is_superuser or request.user.has_perm("comments.moderate_comment")
+    ):
+        query = {"page_id": page.pk}
+        if next_url:
+            query["next"] = next_url
+        context["page_comments_url"] = reverse("comments:index", query=query)
     if is_partial:
         return render(request, "analytics/admin/page_drawer.html", context)
     tpl = engines["django"].from_string(_FULL_PAGE_DRAWER_TEMPLATE)
@@ -1037,9 +1050,14 @@ def page_listing_analytics_button(page, user, next_url=None):
         return
     if not can_view_page_analytics(user, page):
         return
-    yield ListingButton(
+    next_url = safe_admin_next_url(next_url)
+    yield Button(
         "数据分析",
-        url=reverse("analytics_admin_page_drawer", args=[page.id]),
+        url=reverse(
+            "analytics_admin_page_drawer",
+            args=[page.id],
+            query={"next": next_url} if next_url else None,
+        ),
         icon_name="site",
         priority=28,
         attrs={"title": f"查看《{page.title}》的数据分析"},

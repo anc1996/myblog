@@ -26,6 +26,12 @@
                 30日健康覆盖：{{ detail.health_coverage.healthy_days_30d }} / 30 天（门槛 {{ detail.health_coverage.min_healthy_days_in_30d }} 天）
             </span>
             <span class="admin-wb-badge admin-wb-badge--muted">访客日 ≠ 独立访客</span>
+        </div>
+        <div class="admin-wb-pills">
+            {% if page_listing_url %}<a href="{{ page_listing_url }}" class="button button-small button-secondary">返回页面列表</a>{% endif %}
+            {% if edit_page_url %}<a href="{{ edit_page_url }}" class="button button-small button-secondary">编辑正文</a>{% endif %}
+            {% if public_page_url %}<a href="{{ public_page_url }}" target="_blank" rel="noopener" class="button button-small button-secondary">查看前台</a>{% endif %}
+            {% if page_comments_url %}<a href="{{ page_comments_url }}" class="button button-small button-secondary">评论管理</a>{% endif %}
             {% if not is_partial %}
                 {% if can_view_site %}
                     <a href="{% url 'analytics_admin_dashboard' %}" class="button button-small button-secondary">返回全站大盘</a>

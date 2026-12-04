@@ -9,23 +9,31 @@
             <svg class="admin-wb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
             <span>页面类型：</span>
         </span>
-        <a href="?page_type=all{% if current_page_id %}&page_id={{ current_page_id }}{% endif %}" class="button button-small {% if current_page_type == 'all' and not current_status and not current_pending_queue %}button-primary{% else %}button-secondary{% endif %}">全部 ({{ tab_counts.all }})</a>
+        {% with encoded_next=admin_next_url|urlencode:"" encoded_page_id=current_page_id|urlencode:"" %}
+        <a href="?page_type=all{% if current_page_id %}&amp;page_id={{ encoded_page_id }}{% endif %}{% if admin_next_url %}&amp;next={{ encoded_next }}{% endif %}" class="button button-small {% if current_page_type == 'all' and not current_status and not current_pending_queue %}button-primary{% else %}button-secondary{% endif %}">全部 ({{ tab_counts.all }})</a>
         {% for tab in page_type_tabs %}
-        <a href="?page_type={{ tab.key }}{% if current_page_id %}&page_id={{ current_page_id }}{% endif %}" class="button button-small {% if tab.is_active %}button-primary{% else %}button-secondary{% endif %}">{{ tab.label }} ({{ tab.count }})</a>
+        <a href="?page_type={{ tab.key }}{% if current_page_id %}&amp;page_id={{ encoded_page_id }}{% endif %}{% if admin_next_url %}&amp;next={{ encoded_next }}{% endif %}" class="button button-small {% if tab.is_active %}button-primary{% else %}button-secondary{% endif %}">{{ tab.label }} ({{ tab.count }})</a>
         {% endfor %}
-        <a href="?pending_queue=1{% if current_page_id %}&page_id={{ current_page_id }}{% endif %}" class="button button-small comment-type-tabs__queue {% if current_pending_queue or current_status == 'pending' %}button-primary{% elif tab_counts.pending > 0 %}comment-type-tabs__queue--alert{% else %}button-secondary{% endif %}">
+        <a href="?pending_queue=1{% if current_page_id %}&amp;page_id={{ encoded_page_id }}{% endif %}{% if admin_next_url %}&amp;next={{ encoded_next }}{% endif %}" class="button button-small comment-type-tabs__queue {% if current_pending_queue or current_status == 'pending' %}button-primary{% elif tab_counts.pending > 0 %}comment-type-tabs__queue--alert{% else %}button-secondary{% endif %}">
             <svg class="admin-wb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>
             <span>待审核队列 ({{ tab_counts.pending }})</span>
         </a>
+        {% endwith %}
     </div>
 
     {% if current_page_id %}
     <div class="admin-wb-filter-banner admin-wb-filter-banner--info">
         <span class="admin-wb-filter-banner__text">
-            <svg class="admin-wb-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <strong>当前锁定单篇页面筛选：</strong>Page ID #{{ current_page_id }}
+            <svg class="admin-wb-icon w-shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <span><strong>当前锁定单篇页面筛选：</strong>{% if locked_page_title %}《{{ locked_page_title }}》(#{{ current_page_id }}){% else %}Page ID #{{ current_page_id }}{% endif %}</span>
         </span>
-        <a href="?page_type={{ current_page_type }}" class="button button-small button-secondary">清除单篇锁定</a>
+        <div class="admin-wb-pills">
+            {% if page_listing_url %}<a href="{{ page_listing_url }}" class="button button-small button-secondary">返回页面列表</a>{% endif %}
+            {% if edit_page_url %}<a href="{{ edit_page_url }}" class="button button-small button-secondary">编辑正文</a>{% endif %}
+            {% if public_page_url %}<a href="{{ public_page_url }}" target="_blank" rel="noopener" class="button button-small button-secondary">查看前台</a>{% endif %}
+            {% if page_analytics_url %}<a href="{{ page_analytics_url }}" class="button button-small button-secondary">数据分析</a>{% endif %}
+            <a href="?page_type={{ current_page_type|urlencode:'' }}" class="button button-small button-secondary">清除单篇锁定</a>
+        </div>
     </div>
     {% endif %}
 

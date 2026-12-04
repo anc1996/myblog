@@ -18,6 +18,7 @@ from django.urls import path, reverse
 from django.shortcuts import get_object_or_404, redirect
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.utils.html import format_html
+from django.utils.functional import cached_property
 from django.utils.safestring import mark_safe
 from wagtail import hooks
 from wagtail.admin import messages
@@ -28,8 +29,11 @@ from wagtail.admin.utils import get_valid_next_url_from_request
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.admin.views import generic
 from wagtail.admin.views.generic import history as generic_history
-from wagtail.admin.widgets.button import ListingButton
+from wagtail.admin.widgets import Button
 from wagtail.models import Page
+
+from analytics.permissions import can_view_page_analytics
+from myblog.admin_page_links import page_content_links, page_listing_return_url, safe_admin_next_url
 
 from .access import (
     can_user_access_page_comment_settings,
@@ -133,6 +137,34 @@ class CommentIndexView(CommentViewPermissionMixin, generic.IndexView):
     def get_copy_url(self, instance):
         return None
 
+    @cached_property
+    def locked_page(self):
+        page_id = self.request.GET.get("page_id", "")
+        if not (page_id.isascii() and page_id.isdecimal() and len(page_id) <= 19):
+            return None
+        page = Page.objects.filter(pk=int(page_id)).specific().first()
+        if page is None:
+            return None
+        user = self.request.user
+        permissions = page.permissions_for_user(user)
+        # Global comment review alone does not grant access to another author's page.
+        if (
+            user.is_superuser
+            or user.has_perm("comments.govern_comment_globally")
+            or "change" in permissions.permissions
+            or permissions.can_edit()
+            or permissions.can_publish()
+        ):
+            return page
+        return None
+
+    def filter_to_locked_page(self, queryset):
+        if not self.request.GET.get("page_id"):
+            return queryset
+        if self.locked_page is None:
+            return queryset.none()
+        return queryset.filter(page_id=self.locked_page.pk)
+
     def get_queryset(self):
         qs = super().get_queryset().select_related(
             "page",
@@ -150,9 +182,7 @@ class CommentIndexView(CommentViewPermissionMixin, generic.IndexView):
                 page__content_type__model=entry["model_name"],
             )
 
-        page_id = self.request.GET.get("page_id")
-        if page_id and page_id.isdigit():
-            qs = qs.filter(page_id=int(page_id))
+        qs = self.filter_to_locked_page(qs)
 
         if self.request.GET.get("pending_queue") == "1":
             qs = qs.filter(Q(pending_version__isnull=False) | Q(status="pending"))
@@ -169,13 +199,25 @@ class CommentIndexView(CommentViewPermissionMixin, generic.IndexView):
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        base_qs = Comment.objects.all()
-        page_id = self.request.GET.get("page_id")
-        if page_id and page_id.isdigit():
-            base_qs = base_qs.filter(page_id=int(page_id))
+        base_qs = self.filter_to_locked_page(Comment.objects.all())
+        next_url = safe_admin_next_url(self.request.GET.get("next"))
 
         context["current_page_type"] = self.request.GET.get("page_type", "all")
-        context["current_page_id"] = page_id or ""
+        context["current_page_id"] = self.request.GET.get("page_id", "")
+        context["admin_next_url"] = next_url
+        if self.locked_page is not None:
+            page = self.locked_page
+            context.update(
+                locked_page_title=page.title,
+                page_listing_url=page_listing_return_url(page, next_url),
+                **page_content_links(page, self.request.user),
+            )
+            if can_view_page_analytics(self.request.user, page):
+                context["page_analytics_url"] = reverse(
+                    "analytics_admin_page_drawer",
+                    args=[page.pk],
+                    query={"next": next_url} if next_url else None,
+                )
         context["current_author_key"] = self.request.GET.get("author_key", "")
         context["current_ip"] = self.request.GET.get("ip", "")
         context["current_status"] = self.request.GET.get("status", "")
@@ -826,13 +868,16 @@ def register_comment_permissions():
 
 @hooks.register("register_page_listing_more_buttons")
 def page_listing_comment_button(page, user, next_url=None):
-    """在 Wagtail Explorer 页面列表每行后追加 [💬 评论管理] 快捷跳转动作"""
+    """在 Wagtail 页面列表的更多菜单中追加评论管理入口。"""
     if getattr(page.specific_class, "supports_comments", False):
         if user.is_superuser or user.has_perm("comments.moderate_comment"):
-            url = f"{reverse('comments:index')}?page_id={page.id}"
-            yield ListingButton(
-                "💬 评论管理",
-                url=url,
+            query = {"page_id": page.id}
+            if next_url := safe_admin_next_url(next_url):
+                query["next"] = next_url
+            yield Button(
+                "评论管理",
+                url=reverse("comments:index", query=query),
+                icon_name="comment",
                 priority=25,
                 attrs={"title": f"管理《{page.title}》的评论与互动"},
             )
