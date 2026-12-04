@@ -4,7 +4,7 @@
  * 2. 桌面端左侧目录整体折叠/展开 + 二/三/四级分支独立展开收起；
  * 3. 手机/iPad 原生 <dialog> 抽屉打开、关闭与锚点跳转（含顶部导航汉堡菜单自动收起）；
  * 4. 宽屏右侧栏贴边双格竖胶囊 + 交互 A 原地 popover 抽屉（唯一节点迁移保护 Alpine.js 状态）；
- * 5. 切换左右栏时锁定当前阅读行 + View Transition 平滑过渡 + [ / ] 全局快捷键；
+ * 5. 切换左右栏时锁定当前阅读行 + View Transition 平滑过渡，详情页快捷键统一注册；
  * 6. 精准阅读线高亮（支持长章节、快速/向上滚动、文末到达、图片加载与自动展开祖先分支）。
  */
 (function () {
@@ -149,6 +149,15 @@
             });
         }
 
+        function notifyShortcut(message) {
+            var shortcuts = window.__myblogShortcuts;
+            if (shortcuts) {
+                shortcuts.notify(message);
+            } else {
+                announce(message);
+            }
+        }
+
         function scrollToTop() {
             window.scrollTo({
                 top: 0,
@@ -163,9 +172,9 @@
             var refY = cachedOcclusion + 6;
             var candidates = shell.querySelectorAll(
                 ".detail-body-section h1, .detail-body-section h2, .detail-body-section h3, .detail-body-section h4, " +
-                ".detail-body-section p, .detail-body-section pre, .detail-body-section blockquote, " +
+                ".detail-body-section p, .detail-body-section li, .detail-body-section pre, .detail-body-section blockquote, " +
                 ".detail-body-section table, .detail-body-section ul, .detail-body-section ol, " +
-                ".detail-body-section figure, .detail-body-section .cb-block-root, .detail-body-section .block-step"
+                ".detail-body-section figure, .detail-body-section .cb-bq-collapsible, .detail-body-section .cb-mermaid, .detail-body-section .block-step"
             );
             var best = null;
             var bestDist = Infinity;
@@ -283,6 +292,11 @@
         var toggleLeftTocAction = null;
         var handleRightKeyAction = null;
         var handleEscapeKeyAction = null;
+        var setTocForLayout = null;
+        var setRightForLayout = null;
+        var dismissRightPopover = null;
+        var targetIds = [];
+        var targets = [];
 
         // A. 右侧信息栏可折叠、宽屏贴边双格竖胶囊、交互 A 原地 popover 与窄屏快捷入口
         if (shell.classList.contains("has-right")) {
@@ -573,7 +587,7 @@
                 if (rightCollapseBtn) {
                     rightCollapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
                     var label = collapsed ? "展开右侧信息栏" : "收起右侧信息栏";
-                    rightCollapseBtn.setAttribute("title", label);
+                    rightCollapseBtn.setAttribute("title", label + " ]");
                     rightCollapseBtn.setAttribute("aria-label", label);
                 }
                 syncEdgeDockVisibility();
@@ -591,6 +605,7 @@
                         localStorage.setItem(STORAGE_RIGHT_KEY, collapsed ? "1" : "0");
                     } catch (_e) {}
                 }
+                isRightScrolledOut = checkSentinelScrolledOut();
                 syncRightUi();
             }
 
@@ -750,8 +765,6 @@
                 runLayoutTransition(
                     function () {
                         setDesktopRightCollapsed(false, true);
-                        isRightScrolledOut = checkSentinelScrolledOut();
-                        syncEdgeDockVisibility();
                     },
                     {
                         afterCommit: function () {
@@ -841,7 +854,6 @@
             } catch (_e) {}
             setDesktopRightCollapsed(initialDesktopCollapsed, false);
             shell.classList.add("is-mobile-right-collapsed");
-            isRightScrolledOut = checkSentinelScrolledOut();
             setupRightSentinelObserver();
             syncRightUi();
 
@@ -1025,6 +1037,14 @@
                 handleRightToggleAction(trigger);
             };
 
+            dismissRightPopover = function () {
+                closeInfoPopover({ restoreFocus: false, immediate: true });
+            };
+
+            setRightForLayout = function (collapsed) {
+                setDesktopRightCollapsed(collapsed, true);
+            };
+
             handleEscapeKeyAction = function () {
                 if (
                     (dockTooltip && dockTooltip.classList.contains("is-visible")) ||
@@ -1051,7 +1071,7 @@
             var branchToggles = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-branch-toggle]"));
 
             // 1. 桌面折叠状态恢复与切换
-            function setCollapsed(collapsed) {
+            function setCollapsed(collapsed, persist) {
                 shell.classList.toggle("is-toc-collapsed", collapsed);
                 if (collapsed) {
                     document.documentElement.setAttribute(ATTR_TOC_COLLAPSED, "1");
@@ -1060,10 +1080,19 @@
                 }
                 if (collapseBtn) {
                     collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-                    collapseBtn.setAttribute("title", collapsed ? "展开目录" : "收起目录");
+                    collapseBtn.setAttribute("title", collapsed ? "展开目录 [" : "收起目录 [");
                     collapseBtn.setAttribute("aria-label", collapsed ? "展开目录" : "收起目录");
                 }
+                if (persist) {
+                    try {
+                        localStorage.setItem(STORAGE_KEY, collapsed ? "1" : "0");
+                    } catch (_e) {}
+                }
             }
+
+            setTocForLayout = function (collapsed) {
+                setCollapsed(collapsed, true);
+            };
 
             try {
                 if (localStorage.getItem(STORAGE_KEY) === "1") {
@@ -1103,29 +1132,36 @@
                 }
             }
 
-            function toggleLeftToc() {
+            function toggleLeftToc(report) {
+                var next;
                 if (isNarrowViewport()) {
-                    if (dialog && dialog.open) {
+                    if (!dialog || typeof dialog.showModal !== "function") return;
+                    if (dialog.open) {
                         closeDrawer();
                     } else {
                         openDrawer();
                     }
+                    if (report) report(dialog.open ? "已展开左侧目录" : "已收起左侧目录");
                     return;
                 }
-                var next = !shell.classList.contains("is-toc-collapsed");
+                next = !shell.classList.contains("is-toc-collapsed");
                 runLayoutTransition(function () {
-                    setCollapsed(next);
+                    setTocForLayout(next);
+                }, {
+                    afterCommit: function () {
+                        (report || announce)(next ? "已收起左侧目录" : "已展开左侧目录");
+                    },
                 });
-                try {
-                    localStorage.setItem(STORAGE_KEY, next ? "1" : "0");
-                } catch (_e) {}
-                announce(next ? "已收起左侧目录" : "已展开左侧目录");
             }
 
-            toggleLeftTocAction = toggleLeftToc;
+            toggleLeftTocAction = function () {
+                toggleLeftToc(notifyShortcut);
+            };
 
             if (collapseBtn) {
-                collapseBtn.addEventListener("click", toggleLeftToc);
+                collapseBtn.addEventListener("click", function () {
+                    toggleLeftToc();
+                });
             }
 
             // 1.5 二/三/四级分支折叠与展开
@@ -1184,7 +1220,6 @@
             });
 
             // 3. 当前章节高亮联动 (Scroll Spy)
-            var targetIds = [];
             tocLinks.forEach(function (link) {
                 var href = link.getAttribute("href") || "";
                 if (href.charAt(0) === "#") {
@@ -1195,7 +1230,7 @@
                 }
             });
 
-            var targets = targetIds
+            targets = targetIds
                 .map(function (id) { return document.getElementById(id); })
                 .filter(Boolean);
 
@@ -1265,26 +1300,208 @@
             }
         }
 
-        // C. 全局键盘快捷键：[ 切换左目录，] 切换右栏/原地信息浮层，Esc 关闭气泡或兜底抽屉
-        document.addEventListener("keydown", function (evt) {
-            if (evt.key === "Escape") {
-                if (typeof handleEscapeKeyAction === "function") {
-                    handleEscapeKeyAction();
+        // C. 详情页快捷键：布局操作复用折叠状态与阅读锚定，快捷键中心统一处理按键。
+        var focusRestoreSnapshot = null;
+        var focusLayoutPending = false;
+
+        function toggleFocusLayout() {
+            if (focusLayoutPending) return;
+            var tocCollapsed = !setTocForLayout || shell.classList.contains("is-toc-collapsed");
+            var rightCollapsed = !setRightForLayout || shell.classList.contains("is-right-collapsed");
+            var entering = !tocCollapsed || !rightCollapsed;
+            // 快照仅用于当前页面；实际布局仍与两侧各自的持久化偏好同步。
+            var restore = focusRestoreSnapshot;
+            focusRestoreSnapshot = entering ? { toc: tocCollapsed, right: rightCollapsed } : null;
+            if (dismissRightPopover) dismissRightPopover();
+            focusLayoutPending = true;
+            runLayoutTransition(function () {
+                if (setTocForLayout) setTocForLayout(entering || Boolean(restore && restore.toc));
+                if (setRightForLayout) setRightForLayout(entering || Boolean(restore && restore.right));
+            }, {
+                afterCommit: function () {
+                    focusLayoutPending = false;
+                    notifyShortcut(entering ? "已进入双栏专注模式 · 按 \\ 恢复" : "已恢复侧栏布局");
+                },
+            });
+        }
+
+        function jumpSection(direction) {
+            // 过滤折叠块内不可见或零尺寸标题，避免零坐标导致正文顶部误报「已在最后一节」
+            var visibleTargets = targets.filter(function (el) {
+                if (!el || el.offsetParent === null) return false;
+                var rect = el.getBoundingClientRect();
+                return rect.width > 0 || rect.height > 0;
+            });
+            if (!visibleTargets.length) return;
+
+            var readingLine = cachedOcclusion + 24;
+            var currentIdx = -1;
+            for (var i = 0; i < visibleTargets.length; i++) {
+                if (visibleTargets[i].getBoundingClientRect().top <= readingLine + 4) currentIdx = i;
+            }
+
+            // 若已滚到页面最底部且末节在视口内，把末节视为当前所在节，避免连续按 j 反复跳同一锚点
+            var nearBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 16;
+            if (nearBottom) {
+                var lastVisible = visibleTargets[visibleTargets.length - 1];
+                if (lastVisible.getBoundingClientRect().top < window.innerHeight) {
+                    currentIdx = visibleTargets.length - 1;
                 }
+            }
+
+            var nextIdx = currentIdx + direction;
+            if (nextIdx >= visibleTargets.length) {
+                notifyShortcut("已在最后一节");
                 return;
             }
-
-            if (evt.metaKey || evt.ctrlKey || evt.altKey) return;
-            if (isEditableTarget(evt.target)) return;
-
-            if (evt.key === "[" && typeof toggleLeftTocAction === "function") {
-                evt.preventDefault();
-                toggleLeftTocAction();
-            } else if (evt.key === "]" && typeof handleRightKeyAction === "function") {
-                evt.preventDefault();
-                handleRightKeyAction();
+            if (nextIdx < 0) {
+                // 只在已读入第一节时跳回标题；对齐锚点后再次按 k 只提示。
+                if (currentIdx === 0 && visibleTargets[0].getBoundingClientRect().top < cachedOcclusion - 4) {
+                    nextIdx = 0;
+                } else {
+                    notifyShortcut("已在第一节");
+                    return;
+                }
             }
-        });
+
+            var target = visibleTargets[nextIdx];
+            navigateToHash("#" + target.id);
+            notifyShortcut(target.textContent.trim() + "（" + (nextIdx + 1) + "/" + visibleTargets.length + "）");
+        }
+
+        var commentFocusFrame = 0;
+
+        function jumpToComments() {
+            var section = document.getElementById("comments-section");
+            if (!section) return;
+
+            navigateToHash("#comments-section");
+            var previousFocus = document.activeElement;
+            var destination = window.scrollY + section.getBoundingClientRect().top - cachedOcclusion;
+            var deadline = window.performance.now() + 2000;
+            window.cancelAnimationFrame(commentFocusFrame);
+
+            function focusOnArrival(now) {
+                var maxScroll = document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight;
+                var top = Math.max(0, Math.min(destination, maxScroll));
+                if (Math.abs(window.scrollY - top) > 2) {
+                    // 滚动若被打断，不在过时的位置抢走焦点。
+                    if (now < deadline) commentFocusFrame = window.requestAnimationFrame(focusOnArrival);
+                    return;
+                }
+                if (document.activeElement === previousFocus) {
+                    var fields = section.querySelectorAll("textarea:enabled");
+                    for (var i = 0; i < fields.length; i++) {
+                        var field = fields[i];
+                        if (field.getClientRects().length && getComputedStyle(field).visibility === "visible" &&
+                            !field.closest("[inert]")) {
+                            field.focus({ preventScroll: true });
+                            break;
+                        }
+                    }
+                }
+                notifyShortcut("已定位到评论区");
+            }
+
+            commentFocusFrame = window.requestAnimationFrame(focusOnArrival);
+        }
+
+        var prevLinkSelector = "a.detail-pn-prev[href]";
+        var nextLinkSelector = "a.detail-pn-next[href]";
+
+        function navigateAdjacent(selector, message) {
+            var link = shell.querySelector(selector);
+            if (!link) return;
+            notifyShortcut(message);
+            window.location.assign(link.href);
+        }
+
+        function registerDetailShortcuts(shortcuts) {
+            shortcuts = shortcuts || window.__myblogShortcuts;
+            if (!shortcuts) return;
+            shortcuts.setPageContext({ type: "detail", detailStats: { tocCount: targetIds.length } });
+            [
+                {
+                    id: "detail-toggle-toc", keys: ["["], displayKeys: ["["], group: "layout", order: 10,
+                    label: "切换左侧目录", description: "收起或展开目录大纲",
+                    when: function () { return shell.classList.contains("has-toc"); },
+                    handler: function () { if (toggleLeftTocAction) toggleLeftTocAction(); },
+                },
+                {
+                    id: "detail-toggle-info", keys: ["]"], displayKeys: ["]"], group: "layout", order: 20,
+                    label: "切换右侧信息栏", description: "收起右栏、恢复右栏或查看信息抽屉",
+                    when: function () { return shell.classList.contains("has-right"); },
+                    handler: function () { if (handleRightKeyAction) handleRightKeyAction(); },
+                },
+                {
+                    id: "detail-focus-layout", keys: ["\\"], displayKeys: ["\\"], group: "layout", order: 30,
+                    label: "双栏专注模式", description: "一键收起两侧侧栏或恢复原布局",
+                    when: function () {
+                        return isWideDesktopViewport() &&
+                            (shell.classList.contains("has-toc") || shell.classList.contains("has-right"));
+                    },
+                    handler: toggleFocusLayout,
+                },
+                {
+                    id: "detail-next-section", keys: ["j"], displayKeys: ["j"], group: "navigation", order: 10,
+                    label: "下一节目录标题", description: "从当前阅读位置跳到下一节",
+                    when: function () { return targets.length > 0; },
+                    handler: function () { jumpSection(1); },
+                },
+                {
+                    id: "detail-prev-section", keys: ["k"], displayKeys: ["k"], group: "navigation", order: 20,
+                    label: "上一节目录标题", description: "从当前阅读位置跳到上一节",
+                    when: function () { return targets.length > 0; },
+                    handler: function () { jumpSection(-1); },
+                },
+                {
+                    id: "detail-comments", keys: ["c"], displayKeys: ["c"], group: "navigation", order: 30,
+                    label: "直达评论区", description: "滚动到评论区并聚焦可用的评论输入框",
+                    when: function () { return Boolean(document.getElementById("comments-section")); },
+                    handler: jumpToComments,
+                },
+                {
+                    id: "detail-prev-page", keys: ["Shift+ArrowLeft"], displayKeys: ["Shift", "←"], group: "navigation", order: 40,
+                    label: "上一篇", description: "在当前页面打开上一篇文章",
+                    when: function () { return Boolean(shell.querySelector(prevLinkSelector)); },
+                    handler: function () { navigateAdjacent(prevLinkSelector, "正在前往上一篇…"); },
+                },
+                {
+                    id: "detail-next-page", keys: ["Shift+ArrowRight"], displayKeys: ["Shift", "→"], group: "navigation", order: 50,
+                    label: "下一篇", description: "在当前页面打开下一篇文章",
+                    when: function () { return Boolean(shell.querySelector(nextLinkSelector)); },
+                    handler: function () { navigateAdjacent(nextLinkSelector, "正在前往下一篇…"); },
+                },
+            ].forEach(function (entry) {
+                entry.scope = "detail";
+                shortcuts.register(entry);
+            });
+        }
+
+        if (window.__myblogShortcuts) {
+            registerDetailShortcuts(window.__myblogShortcuts);
+        } else {
+            (window.__myblogShortcutsQueue = window.__myblogShortcutsQueue || []).push(registerDetailShortcuts);
+            document.addEventListener("keydown", function (evt) {
+                // 注册中心晚到时，旧监听不再处理方括号，避免一个按键切换两次。
+                if (window.__myblogShortcuts || evt.defaultPrevented || evt.isComposing || evt.repeat ||
+                    evt.metaKey || evt.ctrlKey || evt.altKey || evt.shiftKey || isEditableTarget(evt.target)) return;
+                if (evt.key === "[" && toggleLeftTocAction) {
+                    evt.preventDefault();
+                    toggleLeftTocAction();
+                } else if (evt.key === "]" && handleRightKeyAction) {
+                    evt.preventDefault();
+                    handleRightKeyAction();
+                }
+            });
+        }
+
+        // Escape 仍留给气泡/降级浮层；原生 popover 与 dialog 继续使用自身的关闭行为。
+        if (handleEscapeKeyAction) {
+            document.addEventListener("keydown", function (evt) {
+                if (evt.key === "Escape") handleEscapeKeyAction();
+            });
+        }
     }
 
     document.addEventListener("DOMContentLoaded", initDetailToc);

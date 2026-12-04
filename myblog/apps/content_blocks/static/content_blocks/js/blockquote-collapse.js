@@ -23,6 +23,8 @@
     var enhancedWrappers = [];
     var batchBarEl = null;
     var idCounter = 0;
+    var registeredShortcuts = null;
+    var shortcutRegistrationQueued = false;
 
     function cleanLeadingDecor(line) {
         return String(line || "")
@@ -108,6 +110,8 @@
             var btn = document.createElement("button");
             btn.type = "button";
             btn.className = "cb-bq-batch-btn";
+            btn.setAttribute("title", "全部展开/收起本页折叠引用（快捷键 Shift+A）");
+            btn.setAttribute("aria-keyshortcuts", "Shift+A");
             btn.addEventListener("click", function () {
                 var action = btn.getAttribute("data-target-action");
                 var expandAll = action !== "collapse";
@@ -167,6 +171,8 @@
         var headerBtn = document.createElement("button");
         headerBtn.type = "button";
         headerBtn.className = "cb-bq-header";
+        headerBtn.setAttribute("title", "展开/收起引用（当前题快捷键 A）");
+        headerBtn.setAttribute("aria-keyshortcuts", "a");
         headerBtn.setAttribute("aria-expanded", "false");
         headerBtn.setAttribute("aria-controls", viewportId);
 
@@ -226,6 +232,97 @@
         }
     }
 
+    function findNearestVisibleWrapper() {
+        var header = document.querySelector(".site-header");
+        var topSafe = header ? header.getBoundingClientRect().height + 12 : 76;
+        var readingLine = window.innerHeight * 0.35;
+        var nearest = null;
+        var nearestDistance = Infinity;
+        enhancedWrappers.forEach(function (wrapper) {
+            var rect = wrapper.getBoundingClientRect();
+            if (rect.bottom <= topSafe || rect.top >= window.innerHeight - 12 || rect.height <= 0) return;
+            // 阅读线正落在某道已展开的长解析块内时优先命中该块，避免误掀开下一题剧透答案
+            var distance;
+            if (rect.top <= readingLine && rect.bottom >= readingLine) {
+                distance = 0;
+            } else if (readingLine < rect.top) {
+                distance = rect.top - readingLine;
+            } else {
+                distance = readingLine - rect.bottom;
+            }
+            if (distance < nearestDistance) {
+                nearest = wrapper;
+                nearestDistance = distance;
+            }
+        });
+        return nearest;
+    }
+
+    function pulseWrapper(wrapper) {
+        window.clearTimeout(wrapper._shortcutPulseTimer);
+        wrapper.classList.remove("is-shortcut-pulse");
+        // 触发布局，让连续按键也能重新播放光晕。
+        void wrapper.offsetWidth;
+        wrapper.classList.add("is-shortcut-pulse");
+        wrapper._shortcutPulseTimer = window.setTimeout(function () {
+            wrapper.classList.remove("is-shortcut-pulse");
+        }, 680);
+    }
+
+    function registerStudyShortcuts() {
+        var shortcuts = window.__myblogShortcuts;
+        if (!shortcuts) {
+            if (!shortcutRegistrationQueued) {
+                shortcutRegistrationQueued = true;
+                (window.__myblogShortcutsQueue = window.__myblogShortcutsQueue || []).push(function () {
+                    shortcutRegistrationQueued = false;
+                    registerStudyShortcuts();
+                });
+            }
+            return;
+        }
+        shortcuts.setPageContext({ detailStats: { collapsibleCount: enhancedWrappers.length } });
+        if (registeredShortcuts === shortcuts) return;
+        shortcuts.register({
+            id: "study-toggle-nearest-answer",
+            keys: ["a"], displayKeys: ["A"], scope: "study", group: "study", order: 10,
+            label: "展开 / 收起当前题答案与解析",
+            description: "切换视口内最靠近阅读线的折叠引用",
+            when: function () { return enhancedWrappers.length > 0; },
+            handler: function () {
+                var nearest = findNearestVisibleWrapper();
+                if (!nearest) {
+                    shortcuts.notify("当前视口暂无可折叠答案 · 按 Shift+A 可控制整页");
+                    return;
+                }
+                var willExpand = nearest.classList.contains("is-collapsed");
+                var title = nearest.querySelector(".cb-bq-title");
+                var titleText = title ? title.textContent : "引用";
+                var idx = enhancedWrappers.indexOf(nearest);
+                setWrapperExpanded(nearest, willExpand);
+                syncBatchBarState();
+                pulseWrapper(nearest);
+                shortcuts.notify((willExpand ? "已展开：" : "已收起：") + titleText + "（第 " + (idx + 1) + "/" + enhancedWrappers.length + " 处）");
+            }
+        });
+        shortcuts.register({
+            id: "study-toggle-all-answers",
+            keys: ["Shift+A"], displayKeys: ["Shift", "A"], scope: "study", group: "study", order: 20,
+            label: "全部展开 / 收起本页折叠引用",
+            description: "统一切换本页折叠引用",
+            when: function () { return enhancedWrappers.length > 0; },
+            handler: function () {
+                var expandAll = enhancedWrappers.some(function (wrapper) {
+                    return wrapper.classList.contains("is-collapsed");
+                });
+                enhancedWrappers.forEach(function (wrapper) { setWrapperExpanded(wrapper, expandAll); });
+                syncBatchBarState();
+                shortcuts.notify((expandAll ? "已展开全部 " : "已收起全部 ") + enhancedWrappers.length + " 处引用");
+            }
+        });
+        registeredShortcuts = shortcuts;
+    }
+
     function scanAndEnhance() {
         var nodes = document.querySelectorAll(BLOCKQUOTE_SELECTOR);
         for (var i = 0; i < nodes.length; i++) {
@@ -233,6 +330,7 @@
         }
         ensureBatchBar();
         expandForHashTarget();
+        registerStudyShortcuts();
     }
 
     if (document.readyState === "loading") {

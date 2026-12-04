@@ -10,6 +10,7 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.http import Http404
 from django.test import RequestFactory, TestCase
+from django.template.loader import render_to_string
 from wagtail.models import Site
 from wagtail.rich_text import RichText
 
@@ -59,6 +60,70 @@ class DetailShellAndTocTests(TestCase):
                 t.delete()
             except Exception:
                 pass
+
+    def test_shortcuts_shared_markup_assets_and_detail_controls(self):
+        """首页与详情页共享快捷键入口，详情控件及资源保持可访问和样式约束。"""
+        blog = BlogPage(
+            title="快捷键详情测试",
+            slug=f"shortcuts-{uuid4().hex[:6]}",
+            body=[("markdown", "## 测试章节\n正文")],
+        )
+        self.home.add_child(instance=blog)
+        blog.tags.add("ShortcutsTag")
+        blog.save_revision().publish()
+        self.created_pages.append(blog)
+
+        for page, path in ((self.home, "/"), (blog, blog.url_path)):
+            with self.subTest(page=page.title):
+                response = page.serve(self.factory.get(path))
+                response.render()
+                html = response.content.decode("utf-8")
+                self.assertRegex(html, r'<button\b[^>]*class="[^"]*footer-shortcuts-btn[^>]*data-shortcuts-open')
+                for hook in ('id="site-shortcuts-dialog"', 'data-shortcuts-single-toggle',
+                             'data-shortcuts-toast', 'data-shortcuts-discover-hint'):
+                    self.assertIn(hook, html)
+                self.assertIn('js/shortcuts.js', html)
+                self.assertIn('js/ui-components.js', html)
+                self.assertLess(html.index('js/shortcuts.js'), html.index('js/ui-components.js'))
+                if page == blog:
+                    for hook, key in (("data-toc-collapse", "["), ("data-right-collapse", "]")):
+                        button = re.search(r'<button\b[^>]*' + hook + r'[^>]*>', html, re.I | re.S)
+                        self.assertIsNotNone(button, hook)
+                        self.assertIn(f'aria-keyshortcuts="{key}"', button.group())
+                        self.assertRegex(button.group(), r'title="[^"]*' + re.escape(key) + r'[^"]*"')
+
+        # 上下篇按数据条件显示，单独渲染两侧均存在的真实模板。
+        adjacent = {"url": "/example/", "title": "相邻文章", "type_label": "文章", "authored_on": date(2026, 12, 4)}
+        navigation = render_to_string("detail/_detail_prev_next.html", {
+            "detail": {"has_prev_next": True, "prev_page": adjacent, "next_page": adjacent},
+        })
+        for key, hint in (("Shift+ArrowLeft", "Shift+←"), ("Shift+ArrowRight", "Shift+→")):
+            with self.subTest(key=key):
+                link = re.search(r'<a\b[^>]*aria-keyshortcuts="' + re.escape(key) + r'"[^>]*>', navigation, re.I | re.S)
+                self.assertIsNotNone(link)
+                self.assertRegex(link.group(), r'title="[^"]*' + re.escape(hint) + r'[^"]*"')
+
+        for path in ("myblog/templates/detail/detail_shell.html", "myblog/templates/detail/_detail_right_sidebar.html",
+                     "myblog/templates/detail/_detail_prev_next.html"):
+            with self.subTest(template=path):
+                text = (PROJECT_ROOT / path).read_text(encoding="utf-8")
+                self.assertNotRegex(text, r'(?i)\bstyle\s*=|<style\b')
+
+        for path in ("myblog/static/css/myblog.css",
+                     "myblog/apps/content_blocks/static/content_blocks/css/structured-blocks.css"):
+            with self.subTest(stylesheet=path):
+                css = (PROJECT_ROOT / path).read_text(encoding="utf-8")
+                self.assertNotRegex(css, r'(?i)transition\s*:\s*all\b')
+                self.assertNotRegex(css, r'#[0-9a-fA-F]{3,8}\b')
+
+        for path in ("myblog/static/js/shortcuts.js", "myblog/static/js/detail-toc.js",
+                     "myblog/apps/content_blocks/static/content_blocks/js/blockquote-collapse.js"):
+            with self.subTest(script=path):
+                self.assertIn("__myblogShortcuts", (PROJECT_ROOT / path).read_text(encoding="utf-8"))
+        shortcuts = (PROJECT_ROOT / "myblog/static/js/shortcuts.js").read_text(encoding="utf-8")
+        for guard in ("isComposing", "fullscreenElement", "myblog_single_key_shortcuts", "myblog_shortcuts_hint_seen"):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, shortcuts)
 
     def test_template_hygiene_no_inline_style_blocks(self):
         """详情页与首页模板不得保留模板级 <style> 块，统一使用共享设计令牌 CSS"""

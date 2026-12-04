@@ -155,7 +155,7 @@
         {# Global stylesheets: Tokens -> Vendor -> Site CSS -> Page Extra CSS #}
         <link rel="stylesheet" type="text/css" href="{% static 'css/themes/tokens.css' %}?v=20261126a">
         {% include "includes/_ui_assets_css.html" %}
-        <link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261128b">
+        <link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261204a">
 
         {% block extra_css %}
         {# Override this in templates to add extra stylesheets #}
@@ -207,20 +207,21 @@
                         {% endfor %}
                     </div>
                     <div class="site-nav-utils">
-                        <a href="{% url 'search' %}" class="nav-link nav-search-btn" data-quick-search-open aria-label="站内搜索">
+                        <a href="{% url 'search' %}" class="nav-link nav-search-btn" data-quick-search-open
+                           aria-label="站内搜索" aria-keyshortcuts="Control+K Meta+K /" title="站内搜索 (Ctrl+K 或 /)">
                             {% include "includes/_ui_icon.html" with name="search" %}
                             <span>搜索</span>
-                            <kbd class="nav-kbd">Ctrl K</kbd>
                         </a>
                         <div class="theme-switcher" data-theme-switcher>
                             <button type="button"
                                     class="theme-toggle-btn"
                                     data-theme-toggle
+                                    aria-keyshortcuts="d"
                                     aria-haspopup="menu"
                                     aria-expanded="false"
                                     aria-controls="theme-switcher-menu"
                                     aria-label="外观模式：跟随系统"
-                                    title="外观模式设置">
+                                    title="外观模式设置 (D)">
                                 <span class="theme-toggle-icon" data-theme-icon aria-hidden="true">
                                     <span class="theme-icon-glyph" data-theme-icon-mode="system">{% include "includes/_ui_icon.html" with name="monitor" %}</span>
                                     <span class="theme-icon-glyph" data-theme-icon-mode="light" hidden>{% include "includes/_ui_icon.html" with name="sun" %}</span>
@@ -406,10 +407,42 @@
                         {% if footer_cfg.police_record_number %}
                             <span class="record-item">{{ footer_cfg.police_record_number }}</span>
                         {% endif %}
+                        <button type="button" class="footer-shortcuts-btn" data-shortcuts-open
+                                aria-haspopup="dialog" aria-controls="site-shortcuts-dialog" aria-keyshortcuts="?"
+                                title="查看键盘快捷键指南 (?)">
+                            {% include "includes/_ui_icon.html" with name="keyboard" %}
+                            <span>快捷键</span><kbd class="footer-kbd">?</kbd>
+                        </button>
                     </div>
                 </div>
             </div>
         </footer>
+
+        <dialog id="site-shortcuts-dialog" class="shortcuts-dialog" aria-labelledby="shortcuts-dialog-title">
+            <header class="shortcuts-header">
+                <h2 id="shortcuts-dialog-title">键盘快捷键指南</h2>
+                <button type="button" class="shortcuts-close-btn" data-shortcuts-close aria-label="关闭快捷键指南" autofocus>
+                    {% include "includes/_ui_icon.html" with name="close" %}
+                </button>
+            </header>
+            <p class="shortcuts-context" data-shortcuts-context></p>
+            <div class="shortcuts-body" data-shortcuts-body role="region" aria-label="当前页快捷键列表" tabindex="0"></div>
+            <p class="shortcuts-protection">
+                在搜索框或评论框输入、使用中文输入法拼字，或查看图片和 Mermaid 全屏灯箱时，单键快捷键会自动暂停。按 Esc 可退出弹窗或全屏。
+            </p>
+            <div class="shortcuts-settings">
+                <label class="shortcuts-toggle-label">
+                    <input type="checkbox" data-shortcuts-single-toggle checked>
+                    <span>启用单键快捷键（关闭后仍保留 Ctrl+K 与 Esc）</span>
+                </label>
+            </div>
+        </dialog>
+        <div class="shortcuts-toast" data-shortcuts-toast role="status" aria-live="polite" aria-atomic="true" hidden></div>
+        <div class="shortcuts-discover-hint" data-shortcuts-discover-hint role="region" aria-label="快捷键使用提示" hidden>
+            <button type="button" class="shortcuts-discover-open" data-shortcuts-open
+                    aria-haspopup="dialog" aria-controls="site-shortcuts-dialog">支持键盘快捷阅读与刷题 · 按 ? 查看</button>
+            <button type="button" class="shortcuts-close-btn" data-shortcuts-discover-close aria-label="关闭快捷键提示">×</button>
+        </div>
 
         {# Global javascript #}
         <script type="text/javascript" src="{% static 'analytics/js/analytics-tracker.js' %}?v=20261123b" defer></script>

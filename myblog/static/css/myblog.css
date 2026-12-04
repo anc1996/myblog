@@ -163,21 +163,6 @@ body {
   color: var(--color-primary);
 }
 
-.nav-kbd {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 5px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: 4px;
-  background: var(--color-surface);
-  color: var(--color-muted);
-  font-family: inherit;
-  font-size: var(--text-sm);
-  font-weight: 600;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
-}
-
 .nav-logout-form {
   display: inline-flex;
   align-items: center;
@@ -209,9 +194,6 @@ body {
     font-size: var(--text-sm);
   }
 
-  .nav-kbd {
-    display: none;
-  }
 }
 
 /* 移动端汉堡菜单控制 (纯 CSS 无依赖) */
@@ -274,10 +256,6 @@ body {
   }
 
   .site-nav .nav-link.is-active::after {
-    display: none;
-  }
-
-  .nav-kbd {
     display: none;
   }
 
@@ -412,6 +390,221 @@ body {
   align-items: center;
   gap: 12px;
   font-size: 0.825rem;
+}
+
+/* 全站快捷键：复用主题令牌，只有页脚入口与速查面板显示键帽。 */
+.footer-shortcuts-btn,
+.shortcuts-close-btn,
+.shortcuts-discover-open {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color var(--dur-base) var(--ease-out-smooth),
+              color var(--dur-base) var(--ease-out-smooth);
+}
+
+.footer-shortcuts-btn {
+  font-size: var(--text-sm);
+}
+
+.shortcuts-close-btn {
+  justify-content: center;
+  min-width: 32px;
+  flex-shrink: 0;
+}
+
+:is(.footer-shortcuts-btn, .shortcuts-close-btn, .shortcuts-discover-open):hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+
+:is(.footer-shortcuts-btn, .shortcuts-close-btn, .shortcuts-discover-open):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
+:is(.footer-kbd, .shortcuts-keys kbd) {
+  min-width: 1.5em;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+}
+
+#site-shortcuts-dialog {
+  box-sizing: border-box;
+  width: min(38rem, calc(100% - var(--space-6)));
+  max-height: 86vh;
+  max-height: 86dvh;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-drawer);
+  font-size: var(--text-body);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.shortcuts-dialog::backdrop {
+  background: var(--color-backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-header,
+.shortcuts-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.shortcuts-header h2 {
+  margin: 0;
+  font-size: var(--text-heading);
+}
+
+.shortcuts-context,
+.shortcuts-protection {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.shortcuts-body {
+  min-height: 5rem;
+  padding-inline: var(--space-1);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-body h3 {
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--text-body);
+}
+
+.shortcuts-body h4 {
+  margin: var(--space-2) 0 var(--space-1);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.shortcuts-list {
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+}
+
+.shortcuts-list li {
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.shortcuts-list small {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.shortcuts-keys {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+.shortcuts-toggle-label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+
+.shortcuts-toggle-label input {
+  accent-color: var(--color-primary);
+  touch-action: manipulation;
+}
+
+.shortcuts-toast,
+.shortcuts-discover-hint {
+  position: fixed;
+  bottom: calc(var(--space-5) + env(safe-area-inset-bottom, 0px));
+  z-index: 1100;
+  max-width: calc(100% - var(--space-6));
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-body);
+}
+
+.shortcuts-toast {
+  inset-inline: 0;
+  width: fit-content;
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-4);
+  text-align: center;
+  pointer-events: none;
+}
+
+.shortcuts-toast:empty {
+  opacity: 0;
+}
+
+.shortcuts-discover-hint:not([hidden]) {
+  inset-inline-end: var(--space-5);
+  display: flex;
+  gap: var(--space-1);
+  align-items: center;
+  padding: var(--space-1);
+}
+
+.shortcuts-discover-open {
+  text-align: start;
+}
+
+@media (max-width: 1024px), (hover: none), (pointer: coarse) {
+  .footer-shortcuts-btn,
+  .shortcuts-discover-hint:not([hidden]) {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .footer-shortcuts-btn,
+  .shortcuts-close-btn,
+  .shortcuts-discover-open {
+    transition: none;
+  }
 }
 
 /* ========================================================

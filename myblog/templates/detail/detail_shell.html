@@ -59,7 +59,8 @@
                 aria-expanded="true"
                 aria-controls="detail-toc-scroll"
                 aria-label="收起目录"
-                title="收起目录"
+                aria-keyshortcuts="["
+                title="收起目录 ["
             >
                 <span class="icon-collapse">{% include "includes/_ui_icon.html" with name="panel-left-close" %}</span>
                 <span class="icon-expand">{% include "includes/_ui_icon.html" with name="panel-left-open" %}</span>
@@ -254,7 +255,7 @@
 
 {% block extra_js %}
 {% include "content_blocks/includes/_block_assets_js.html" %}
-<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261204a" defer></script>
+<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261204b" defer></script>
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}

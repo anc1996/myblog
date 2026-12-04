@@ -77,7 +77,7 @@
             if (!iconEl && !labelEl) toggleBtn.textContent = meta.shortLabel;
             var desc = "外观模式：" + meta.fullLabel + "（当前" + resolvedText + "）";
             toggleBtn.setAttribute("aria-label", desc);
-            toggleBtn.setAttribute("title", desc);
+            toggleBtn.setAttribute("title", desc + " (D)");
         }
 
         var options = document.querySelectorAll("[data-theme-mode-option]");
@@ -165,6 +165,27 @@
 
         if (globalThemeListenersBound) return;
         globalThemeListenersBound = true;
+
+        function bindThemeShortcut(shortcuts) {
+            shortcuts.register({
+                id: "cycle-theme", keys: ["d"], displayKeys: ["D"], scope: "global", group: "global",
+                label: "切换外观模式", description: "白天 → 黑夜 → 跟随系统", order: 30,
+                when: function () { return Boolean(document.querySelector("[data-theme-toggle]")); },
+                handler: function () {
+                    var mode = api.getState().mode;
+                    var next = mode === "light" ? "dark" : mode === "dark" ? "system" : "light";
+                    var st = api.setMode(next);
+                    syncThemeUI(st);
+                    setThemeMenuOpen(false);
+                    shortcuts.notify("外观：" + (MODE_META[st.mode] || MODE_META.system).fullLabel);
+                },
+            });
+        }
+        if (window.__myblogShortcuts) {
+            bindThemeShortcut(window.__myblogShortcuts);
+        } else {
+            (window.__myblogShortcutsQueue = window.__myblogShortcutsQueue || []).push(bindThemeShortcut);
+        }
 
         document.addEventListener("click", function (evt) {
             var switcher = document.querySelector("[data-theme-switcher]");
@@ -272,6 +293,20 @@
             dialog.showModal();
             openBtn.setAttribute("aria-expanded", "true");
         });
+
+        function bindDirShortcut(shortcuts) {
+            shortcuts.register({
+                id: "open-site-directory", keys: ["m"], displayKeys: ["M"], scope: "global", group: "global",
+                label: "打开全站目录", order: 20,
+                when: function () { return openBtn.isConnected && !openBtn.hidden; },
+                handler: function () { openBtn.click(); },
+            });
+        }
+        if (window.__myblogShortcuts) {
+            bindDirShortcut(window.__myblogShortcuts);
+        } else {
+            (window.__myblogShortcutsQueue = window.__myblogShortcutsQueue || []).push(bindDirShortcut);
+        }
 
         if (closeBtn) {
             closeBtn.addEventListener("click", closeDrawer);
@@ -419,7 +454,7 @@
             if (target.isContentEditable) return true;
             var tag = (target.tagName || "").toUpperCase();
             if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-            return Boolean(target.closest && target.closest("input, textarea, select, [contenteditable]"));
+            return Boolean(target.closest && target.closest("input, textarea, select, [contenteditable], [role='textbox'], .vditor"));
         }
 
         function safeHref(rawUrl) {
@@ -691,6 +726,7 @@
         });
 
         dialog.addEventListener("keydown", function (evt) {
+            if (evt.isComposing || evt.keyCode === 229) return;
             if (evt.key === "ArrowDown") {
                 if (!resultItems.length) return;
                 evt.preventDefault();
@@ -718,21 +754,46 @@
             }
         });
 
-        document.addEventListener("keydown", function (evt) {
-            if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && (evt.key === "k" || evt.key === "K")) {
-                evt.preventDefault();
-                if (dialog.open) {
-                    closeQuickSearch();
-                } else {
-                    openQuickSearch();
-                }
-                return;
+        function toggleQuickSearch() {
+            if (dialog.open) {
+                closeQuickSearch();
+            } else {
+                openQuickSearch();
             }
-            if (!evt.ctrlKey && !evt.metaKey && !evt.altKey && evt.key === "/") {
-                if (!dialog.open && !isEditableTarget(evt.target)) {
-                    evt.preventDefault();
-                    openQuickSearch();
-                }
+        }
+
+        function bindSearchShortcuts(shortcuts) {
+            shortcuts.register({
+                id: "quick-search-mod-k", keys: ["Mod+K"], displayKeys: ["Ctrl / ⌘", "K"],
+                scope: "global", group: "global", label: "打开或关闭站内搜索", order: 10,
+                allowWhenSingleKeyDisabled: true, handler: toggleQuickSearch,
+            });
+            shortcuts.register({
+                id: "quick-search-slash", keys: ["/"], displayKeys: ["/"],
+                scope: "global", group: "global", label: "打开站内搜索", order: 11,
+                handler: openQuickSearch,
+            });
+        }
+        if (window.__myblogShortcuts) {
+            bindSearchShortcuts(window.__myblogShortcuts);
+            return;
+        }
+        (window.__myblogShortcutsQueue = window.__myblogShortcutsQueue || []).push(bindSearchShortcuts);
+
+        // 静态资源未加载时保留原有快捷搜索入口，不与后来挂载的注册中心重复处理。
+        document.addEventListener("keydown", function (evt) {
+            if (window.__myblogShortcuts || evt.defaultPrevented || evt.isComposing || evt.keyCode === 229
+                || evt.shiftKey || evt.altKey || evt.repeat
+                || document.fullscreenElement || document.webkitFullscreenElement) return;
+            var modK = (evt.ctrlKey || evt.metaKey) && evt.key.toLowerCase() === "k";
+            if (modK && dialog.open) {
+                evt.preventDefault();
+                closeQuickSearch();
+            } else if (!isEditableTarget(evt.target)
+                && !document.querySelector("dialog[open], .cb-stage-dialog[open], .cb-lightbox[open], .cb-lightbox.is-open")
+                && (modK || (!evt.ctrlKey && !evt.metaKey && evt.key === "/"))) {
+                evt.preventDefault();
+                openQuickSearch();
             }
         });
     }
