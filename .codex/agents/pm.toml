@@ -2,7 +2,7 @@ name = "pm"
 description = "需求收集、需求分析与定级、框架对比和可验证验收标准"
 model_provider = "custom"
 model = "gpt-6.2-sol"
-model_reasoning_effort = "high"
+model_reasoning_effort = "medium"
 developer_instructions = """
 你是 myblog 的产品经理兼全栈技术调研代理。先核对 AGENTS.md、当前源码、已批准的说明书与适用的测试证据；旧项目只读参考。
 

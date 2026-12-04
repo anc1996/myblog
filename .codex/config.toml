@@ -1,34 +1,36 @@
 # Project roles only. Provider credentials and the model catalog stay with the host.
 # New roles require a new session and a real smoke test before being called verified.
+# Antigravity-mapped Gemini/Claude models encode reasoning effort in the numeric suffix
+# (-1=low, -2=medium, -3=high, -4=xhigh) and do not accept reasoning_effort parameters.
+# GPT models keep native model_reasoning_effort.
 [agents]
 max_threads = 3
-default_subagent_model = "gemini-4-hydrogen"
-default_subagent_reasoning_effort = "high"
+default_subagent_model = "gemini-4-hydrogen-2"
 
 [agents.pm]
-description = "需求收集、需求分析与定级、框架对比和可验证验收标准（gpt-6.2-sol）"
+description = "需求收集、需求分析与定级、框架对比和可验证验收标准（gpt-6.2-sol / medium）"
 config_file = "agents/pm.toml"
 
 [agents.sol]
-description = "重大方案设计（架构重组、数据库、性能、迁移、跨存储契约）与交付复核（gpt-6.2-sol）"
+description = "重大方案设计（架构重组、数据库、性能、迁移、跨存储契约）与交付复核（gpt-6.2-sol / high）"
 config_file = "agents/sol.toml"
 
 [agents.carbon]
-description = "重大方案高阶逻辑审核与红队破壁（gemini-4-carbon，默认只读）"
+description = "重大方案高阶逻辑审核与红队破壁（gemini-4-carbon-3=high，默认只读）"
 config_file = "agents/carbon.toml"
 
 [agents.neon]
-description = "复杂工程实现（架构重组、后端与生命周期排错）及前端/常规方案设计（gemini-4-neon）"
+description = "复杂工程实现（架构重组、后端与生命周期排错）及前端/常规方案设计（gemini-4-neon-3=high）"
 config_file = "agents/neon.toml"
 
 [agents.gemini]
-description = "日常需求改动、接口对接、常规页面功能、定向测试与文档同步（gemini-4-hydrogen）"
+description = "日常需求改动、接口对接、常规页面功能、定向测试与文档同步（gemini-4-hydrogen-2=medium）"
 config_file = "agents/gemini.toml"
 
 [agents.runner]
-description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-4-hydrogen）"
+description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-4-hydrogen-1=low）"
 config_file = "agents/runner.toml"
 
 [agents.reviewer]
-description = "高风险实现后的代码与补丁独立审查（gpt-6.1-sol，默认只读）"
+description = "高风险实现后的代码与补丁独立审查（gemini-4-neon-2=medium，默认只读）"
 config_file = "agents/reviewer.toml"

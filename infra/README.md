@@ -1,5 +1,7 @@
 # WSL2 本地服务
 
+> **2026-12-03 现网现状说明**：`192.168.20.5` 当前已切换为本机原生 systemd 基础服务（PostgreSQL 18.7 / MongoDB 9.0.8 / Redis 8.12.0 / RustFS 1.0.4），且已按方案清理过时的 `myblog_test` / `myblog-test` / Redis DB 11、`myblog_staging` 与 MySQL `myblog_*`。当前全机 `myblog` 存储仅保留生产 **`myblog_prod` / `myblog-prod` / Redis DB 5** 与唯一开发测试库 **`myblog_dev` / `myblog-dev` / Redis DB 9**（外加 `manage.py test` 自动单测空库 `test_myblog`）。生产部署、日常维护命令与环境对照表请以 `说明书/operations/01_原生部署与三库联合备份恢复指南.md` 为准；以下保留早期 Docker Compose 搭建与演练记录作参考。
+
 本目录只启动基础服务，不运行应用 Dockerfile，也不执行 Django 迁移。
 WSL 工作目录固定为 `/mnt/f/openclaw/workspace/wagtail/myblog`，Python 使用
 `/root/anaconda3/envs/wagtailblog-test/bin/python`。
