@@ -418,3 +418,267 @@ figure.cb-image--card {
 .cb-lightbox-close { top: 18px; right: 20px; }
 .cb-lightbox-prev { left: 18px; top: 50%; transform: translateY(-50%); }
 .cb-lightbox-next { right: 18px; top: 50%; transform: translateY(-50%); }
+
+/* --------------------------------------------------------------------------
+   8. 博客详情正文独立图：默认尺寸约束 + 按需复用等比居中缩放控件
+      作用域收敛于 Schema.org BlogPosting 正文独立 figure.cb-image，零共享层 Page 硬编码。
+      无显式作者宽度的独立图受默认上限约束（桌面 max 720px / 60dvh，小图不放大）；
+      显式作者宽度（如 cb-img-w-25..75）保留作者初始尺寸，同样支持按需缩放与还原。
+   -------------------------------------------------------------------------- */
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not(.cb-img-w-100)) {
+    margin-inline: auto;
+}
+
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not([class*="cb-img-w-"]):not([style*="width"]):not([data-cb-inline-resized="1"])) {
+    width: fit-content;
+    max-width: 100%;
+}
+
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not([class*="cb-img-w-"]):not([style*="width"]):not([data-cb-inline-resized="1"])) > img:where(:not([width]):not([height]):not([style*="width"]):not([class*="cb-img-w-"]):not(.author-avatar)) {
+    display: block;
+    box-sizing: border-box;
+    margin-inline: auto;
+    width: auto;
+    height: auto;
+    max-width: min(720px, 100%);
+    max-height: max(240px, 60vh);
+    max-height: max(240px, 60dvh);
+}
+
+/* 表格、图文并排、Mermaid、图集、结构化卡片与带链接图豁免默认尺寸约束 */
+[itemtype$="/BlogPosting"] .detail-body-section :is(table, .responsive-table-wrapper, .custom-table-container, .cb-media-text, .cb-mermaid, .gallery-card, .blog-gallery-section, .tutorial-step-card, .tutorial-lead-card, .callout-card, .faq-card, .reference-link-card, .media-document-card, .media-embed-wrapper, a) figure.cb-image {
+    width: auto;
+}
+
+[itemtype$="/BlogPosting"] .detail-body-section :is(table, .responsive-table-wrapper, .custom-table-container, .cb-media-text, .cb-mermaid, .gallery-card, .blog-gallery-section, .tutorial-step-card, .tutorial-lead-card, .callout-card, .faq-card, .reference-link-card, .media-document-card, .media-embed-wrapper, a) figure.cb-image > img {
+    max-width: 100%;
+    max-height: none;
+}
+
+/* 交互缩放态（当前页内存态，保持 figure > img 直接子代关系与等比居中） */
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image[data-cb-inline-resized="1"] {
+    box-sizing: border-box;
+    width: var(--cb-inline-width);
+    max-width: 100%;
+    margin-inline: auto;
+}
+
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image[data-cb-inline-resized="1"] > img {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: none;
+}
+
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image.cb-inline-resize-active {
+    position: relative;
+    margin-bottom: var(--space-2, 8px);
+}
+
+.cb-inline-resize-active > img {
+    border-color: var(--color-primary);
+    transition: border-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                box-shadow var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.cb-inline-resize-active.is-resizing,
+.cb-inline-resize-active.is-resizing > img {
+    user-select: none;
+}
+
+.cb-inline-resize-active.is-resizing > img {
+    box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+.cb-inline-resize-handle {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    z-index: 24;
+    width: 24px;
+    min-height: 44px;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    touch-action: pan-y;
+    user-select: none;
+    border-radius: var(--radius-sm, 6px);
+}
+
+.cb-inline-resize-handle-grip {
+    width: 6px;
+    height: 42px;
+    border-radius: 999px;
+    background: var(--color-border-strong);
+    border: 1.5px solid var(--color-surface);
+    box-shadow: var(--shadow-sm);
+    opacity: 0.85;
+    transition: background-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                opacity var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                transform var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.cb-inline-resize-handle:hover .cb-inline-resize-handle-grip,
+.cb-inline-resize-handle:focus-visible .cb-inline-resize-handle-grip,
+.cb-inline-resize-handle.is-active .cb-inline-resize-handle-grip {
+    background: var(--color-primary);
+    opacity: 1;
+    transform: scaleY(1.1);
+}
+
+.cb-inline-resize-controls {
+    /* 正常文档流真正占位，随移动端换行自然推开下方段落/答案块，绝不绝对定位遮挡 */
+    position: relative;
+    z-index: 26;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0 auto var(--space-5, 24px);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border-strong);
+    box-shadow: var(--shadow-md);
+    box-sizing: border-box;
+    color: var(--color-text);
+    font-size: var(--text-sm, 0.8125rem);
+}
+
+.cb-inline-resize-controls::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -12px;
+    height: 12px;
+}
+
+.cb-inline-resize-btn,
+.cb-inline-resize-select {
+    font-family: inherit;
+    font-size: var(--text-sm, 0.8125rem);
+    line-height: 1.25;
+    color: var(--color-text);
+    background: var(--color-surface);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm, 6px);
+    min-height: 34px;
+    box-sizing: border-box;
+    transition: border-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                background-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.cb-inline-resize-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 10px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    touch-action: manipulation;
+}
+
+.cb-inline-resize-btn--icon { min-width: 34px; padding: 0 7px; }
+.cb-inline-resize-select { padding: 0 8px; min-width: 120px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.cb-inline-resize-btn:disabled { opacity: 0.48; cursor: not-allowed; }
+.cb-inline-resize-btn:hover:not(:disabled),
+.cb-inline-resize-select:hover { border-color: var(--color-primary); color: var(--color-primary); }
+.cb-inline-resize-btn:hover:not(:disabled) { background: var(--color-surface-subtle); }
+
+.cb-inline-resize-handle:focus-visible,
+.cb-inline-resize-btn:focus-visible,
+.cb-inline-resize-select:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+}
+
+.cb-inline-resize-readout {
+    padding: 0 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: var(--text-sm, 0.8125rem);
+    font-variant-numeric: tabular-nums;
+    color: var(--color-muted);
+    white-space: nowrap;
+}
+
+.cb-inline-resize-icon { width: 15px; height: 15px; flex-shrink: 0; }
+
+.cb-inline-resize-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+/* 移动端/触屏按视口惰性挂载的具名原生按钮入口（点图仍开灯箱，点此按钮精确控制当前图） */
+.cb-inline-resize-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 6px;
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    font-family: inherit;
+    font-size: var(--text-sm, 0.8125rem);
+    font-weight: 500;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: border-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1)),
+                background-color var(--dur-fast, 150ms) var(--ease-out-smooth, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+.cb-inline-resize-trigger:hover,
+.cb-inline-resize-trigger:focus-visible {
+    border-color: var(--color-primary);
+    color: var(--color-primary);
+    background: var(--color-surface-subtle);
+}
+
+.cb-inline-resize-trigger:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+}
+
+.cb-inline-resize-active > .cb-inline-resize-trigger {
+    display: none;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 768px) {
+    .cb-inline-resize-btn,
+    .cb-inline-resize-select,
+    .cb-inline-resize-trigger { min-height: 40px; }
+    .cb-inline-resize-btn--icon { min-width: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cb-inline-resize-active > img,
+    .cb-inline-resize-handle-grip,
+    .cb-inline-resize-btn,
+    .cb-inline-resize-select,
+    .cb-inline-resize-trigger { transition: none; }
+    .cb-inline-resize-handle:hover .cb-inline-resize-handle-grip,
+    .cb-inline-resize-handle:focus-visible .cb-inline-resize-handle-grip,
+    .cb-inline-resize-handle.is-active .cb-inline-resize-handle-grip { transform: none; }
+}
+
+@media (forced-colors: active) {
+    .cb-inline-resize-handle-grip { background: ButtonText; border-color: Canvas; }
+}
