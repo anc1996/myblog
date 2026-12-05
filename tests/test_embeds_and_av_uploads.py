@@ -257,7 +257,9 @@ class UnifiedEmbedAndAVUploadTests(TestCase):
                 resp_206 = self.client.get(url, HTTP_RANGE="bytes=10-25")
                 self.assertEqual(resp_206.status_code, 206)
                 self.assertEqual(resp_206["Content-Range"], f"bytes 10-25/{len(payload)}")
-                self.assertEqual(resp_206.content, payload[10:26])
+                # 文件系统与 RustFS 都可能返回流式响应；校验实际交付的字节，而非缓冲方式。
+                received = b"".join(resp_206.streaming_content) if resp_206.streaming else resp_206.content
+                self.assertEqual(received, payload[10:26])
 
                 resp_416 = self.client.get(url, HTTP_RANGE=f"bytes={len(payload)}-")
                 self.assertEqual(resp_416.status_code, 416)

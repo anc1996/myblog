@@ -87,7 +87,7 @@ class TimelineYearFilterTests(TestCase):
         html = resp.content.decode("utf-8")
 
         self.assertIn("css/pages/timeline.css?v=20261127a", html)
-        self.assertIn("timeline_controller.js?v=20261127a", html)
+        self.assertIn("timeline_controller.js?v=20261128a", html)
         self.assertIn("全年（全部月份）", html)
         self.assertRegex(html, r'<option value=""[^>]*selected[^>]*>全年（全部月份）</option>')
         self.assertIn('/timeline/?year=2024&amp;scope=year', html)

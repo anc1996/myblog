@@ -612,7 +612,8 @@ class SiteDirectoryTreeTests(TestCase):
         for css_file in sorted(css_root.rglob("*.css")):
             if "vendor" in css_file.parts:
                 continue
-            text = css_file.read_text(encoding="utf-8")
+            # 忽略注释中的规范说明，但保留声明及其余内容的检查。
+            text = re.sub(r"/\*.*?\*/", "", css_file.read_text(encoding="utf-8"), flags=re.DOTALL)
             if re.search(r"transition\s*:\s*all\b", text, re.IGNORECASE):
                 offenders.append(str(css_file.relative_to(project_root)))
         self.assertEqual(offenders, [], f"非 vendor CSS 不得使用 transition: all: {offenders}")
