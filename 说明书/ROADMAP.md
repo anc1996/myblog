@@ -57,6 +57,7 @@
 ## 三、 远期按需扩展与本地临时产物清理（P2，不急着做）
 
 - [ ] **远期可选功能（按实际需求决定是否立项）**：
+  - 交互式 HTML 共享引擎抽离（如 `/var/lib/myblog/embed-runtime/spatial-3d/v1/` 公共 3D 渲染库，不进 Git 仓库；`/embed-runtime/` 底座与 CSP 白名单已就绪）；
   - SMTP 邮箱验证与找回密码；
   - `/u/<username>/` 公开会员个人主页、读者自助申请成为作者；
   - 第三方登录（GitHub / 微信等）；

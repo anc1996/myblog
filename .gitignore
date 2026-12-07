@@ -66,3 +66,6 @@ output/
 
 # Third-party frontend vendor bundles (restored via scripts/sync_vendor_assets.py)
 myblog/static/vendor/
+
+# Interactive HTML shared runtime libraries (server-local / non-repo assets)
+embed_runtime/

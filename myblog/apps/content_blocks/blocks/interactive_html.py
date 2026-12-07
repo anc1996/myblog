@@ -107,6 +107,45 @@ _CSP_META = (
     '">'
 )
 
+_SAFE_RUNTIME_PREFIX_RE = re.compile(
+    r"^https?://[A-Za-z0-9.\-:]+/[A-Za-z0-9._/\-]*/$",
+    re.ASCII,
+)
+
+
+def resolve_interactive_html_runtime_prefix(request=None) -> str:
+    """Resolve an optional read-only runtime URL prefix for sandboxed iframes (fail-closed)."""
+    raw = getattr(settings, "MYBLOG_HTML_EMBED_RUNTIME_URL", None)
+    if raw is None:
+        raw = os.environ.get("MYBLOG_HTML_EMBED_RUNTIME_URL", "")
+    if not isinstance(raw, str):
+        return ""
+    candidate = raw.strip()
+    if not candidate:
+        return ""
+    if candidate.startswith("/") and not candidate.startswith("//"):
+        if request is None or not hasattr(request, "build_absolute_uri"):
+            return ""
+        candidate = request.build_absolute_uri(candidate)
+    if not candidate.endswith("/"):
+        candidate += "/"
+    if not _SAFE_RUNTIME_PREFIX_RE.fullmatch(candidate):
+        return ""
+    return candidate
+
+
+def build_interactive_html_csp_meta(request=None) -> str:
+    prefix = resolve_interactive_html_runtime_prefix(request=request)
+    if not prefix:
+        return _CSP_META
+    return (
+        '<meta http-equiv="Content-Security-Policy" content="'
+        f"default-src 'none'; script-src 'unsafe-inline' {prefix}; script-src-attr 'none'; "
+        f"style-src 'unsafe-inline' {prefix}; img-src data: blob: {prefix}; font-src {prefix}; "
+        "connect-src 'none'; base-uri 'none'; form-action 'none';"
+        '">'
+    )
+
 
 def _plain_text(value: object) -> str:
     # str(SafeString) 仍是 SafeString；明确取普通 str，让模板负责转义。
@@ -186,7 +225,8 @@ class CustomInteractiveHTMLBlock(blocks.StructBlock):
             except ValidationError:
                 pass  # 旧修订未必走过 clean；降级时不传出任何源码。
             else:
-                document = approved[:head_end] + _CSP_META + approved[head_end:]
+                csp_meta = build_interactive_html_csp_meta(request=request)
+                document = approved[:head_end] + csp_meta + approved[head_end:]
                 if fields.get("show_source") is True:
                     source = approved
 

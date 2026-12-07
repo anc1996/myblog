@@ -191,3 +191,23 @@ class InteractiveHTMLCoreTests(SimpleTestCase):
             output = self.block.render(self._value())
         self.assertEqual(output, "<figure></figure>")
         self.assertIsInstance(output, SafeData)
+
+    def test_runtime_prefix_extends_csp_without_weakening_isolation_and_rejects_injection(self):
+        with self._approve(SAMPLE), override_settings(MYBLOG_HTML_EMBED_RUNTIME_URL="/embed-runtime/"):
+            ctx = self._render_context(self._value())
+        doc = ctx["frame_document"]
+        self.assertIn("script-src 'unsafe-inline' http://testserver/embed-runtime/;", doc)
+        self.assertIn("style-src 'unsafe-inline' http://testserver/embed-runtime/;", doc)
+        self.assertIn("connect-src 'none';", doc)
+        self.assertIn("base-uri 'none'; form-action 'none';", doc)
+
+        # Malformed or injection-like values fail closed to the strict default CSP.
+        for bad in (
+            "https://evil.example/a; script-src *",
+            "javascript:alert(1)",
+            "//evil.example/embed-runtime/",
+            "http://192.168.20.5:6060/embed-runtime/?x=1",
+        ):
+            with self._approve(SAMPLE), override_settings(MYBLOG_HTML_EMBED_RUNTIME_URL=bad):
+                ctx = self._render_context(self._value())
+            self.assertIn(self.module._CSP_META, ctx["frame_document"])
