@@ -217,6 +217,52 @@ class ProductionDraftLifecycleTests(fixtures.InteractiveHTMLFixture, TestCase):
                 self.section.add_child(instance=page)
         self.assertFalse(self.section.get_children().exists())
 
+    @override_settings(MYBLOG_HTML_EMBED_PUBLIC_ENABLED=True)
+    def test_public_enabled_allows_superuser_publish_and_public_render_but_blocks_non_superuser(self):
+        page, revision = self._draft()
+        # Non-superuser still cannot publish an interactive HTML revision.
+        with self.assertRaises(PermissionDenied):
+            revision.publish(user=self.editor)
+        page.refresh_from_db()
+        self.assertFalse(page.live)
+
+        # Active superuser can publish approved interactive HTML when public flag is enabled.
+        revision.publish(user=self.admin)
+        page.refresh_from_db()
+        self.assertTrue(page.live)
+        self.assertEqual(page.live_revision_id, revision.pk)
+
+        # Anonymous public visitor receives the sandboxed iframe with CSP meta.
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+
+        request = RequestFactory().get("/")
+        request.user = AnonymousUser()
+        resp = page.serve(request)
+        self.assertEqual(resp.status_code, 200)
+        resp.render()
+        html = resp.content.decode("utf-8")
+        self.assertIn("srcdoc=", html)
+        self.assertIn('sandbox="allow-scripts"', html)
+        self.assertIn("interactive-html.css", html)
+        self.assertIn("interactive-html.js", html)
+
+    @override_settings(MYBLOG_HTML_EMBED_PUBLIC_ENABLED=True)
+    def test_public_enabled_still_rejects_unapproved_html_source(self):
+        bad_block = {
+            "type": "interactive_html",
+            "value": {
+                "title": "Unapproved",
+                "caption": "",
+                "html_source": "<!doctype html><html><head></head><body><script>alert(1)</script></body></html>",
+                "show_source": False,
+            },
+        }
+        page = self._new_page(body=[bad_block])
+        with page.interactive_html_write_as(self.admin):
+            with self.assertRaises(PermissionDenied):
+                self.section.add_child(instance=page)
+
 class BlogBodyMigrationTests(SimpleTestCase):
     def test_wagtail_registration_is_state_only_in_both_directions(self):
         from django.db.migrations.loader import MigrationLoader

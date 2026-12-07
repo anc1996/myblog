@@ -53,6 +53,11 @@ def production_interactive_html_draft_enabled():
     return settings.DEBUG is False and _enabled_flag("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED")
 
 
+def interactive_html_public_enabled():
+    """Explicit opt-in for publishing and publicly rendering approved interactive HTML."""
+    return _enabled_flag("MYBLOG_HTML_EMBED_PUBLIC_ENABLED")
+
+
 def interactive_html_dev_trial_enabled():
     return settings.DEBUG is True and _enabled_flag("MYBLOG_HTML_EMBED_IMPORT_ENABLED")
 
@@ -170,8 +175,12 @@ class CustomInteractiveHTMLBlock(blocks.StructBlock):
         fields = value if isinstance(value, Mapping) else {}
         source = document = ""
         request = context.get("request") if context is not None else None
-        if (interactive_html_trial_enabled() and getattr(request, "is_preview", False)
-                and is_interactive_html_superuser(getattr(request, "user", None))):
+        can_render = interactive_html_public_enabled() or (
+            interactive_html_trial_enabled()
+            and getattr(request, "is_preview", False)
+            and is_interactive_html_superuser(getattr(request, "user", None))
+        )
+        if can_render:
             try:
                 approved, head_end = _approved_source(fields.get("html_source"))
             except ValidationError:

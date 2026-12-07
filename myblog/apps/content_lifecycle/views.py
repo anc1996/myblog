@@ -64,7 +64,7 @@ def _guard_draft_trial_read(page, user, *, editing=False):
 class DraftTrialFormActionMixin:
     def form_valid(self, form):
         if self.action_name in {"publish", "submit", "restart_workflow", "perform_workflow_action"}:
-            guard_draft_trial_action(form.instance, self.action_name)
+            guard_draft_trial_action(form.instance, self.action_name, user=self.request.user)
         write_as = getattr(form.instance, "interactive_html_write_as", None)
         with write_as(self.request.user) if write_as else nullcontext():
             return super().form_valid(form)

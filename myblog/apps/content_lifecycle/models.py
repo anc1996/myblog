@@ -20,7 +20,9 @@ from django.core.exceptions import PermissionDenied
 from wagtail.models import Page
 
 
-def guard_draft_trial_action(page, action, *, recursive=False, revision=None, include_history=False, include_live=False):
+def guard_draft_trial_action(
+    page, action, *, user=None, recursive=False, revision=None, include_history=False, include_live=False
+):
     """Ask the concrete page's protection protocol; flags never disable it."""
     def check(node):
         seen = set()
@@ -29,9 +31,16 @@ def guard_draft_trial_action(page, action, *, recursive=False, revision=None, in
                 raise PermissionDenied("无法核对循环别名的交互式 HTML 状态。")
             seen.add(node.pk)
             if hasattr(node.specific_class, "has_protected_interactive_html"):
-                if node.specific.has_protected_interactive_html(
+                specific = node.specific
+                if specific.has_protected_interactive_html(
                     revision=revision, include_history=include_history, include_live=include_live,
                 ):
+                    if (
+                        action == "publish"
+                        and hasattr(specific, "can_publish_interactive_html")
+                        and specific.can_publish_interactive_html(user, revision=revision)
+                    ):
+                        break
                     raise PermissionDenied(f"含交互式 HTML 的草稿或历史版本禁止执行此操作：{action}。")
             if revision is not None:
                 break
@@ -75,13 +84,24 @@ def install_trial_page_action_guards():
     protect_tree(CreatePageAliasAction)
 
     original_publish_check = PublishPageRevisionAction.check
+    original_publish_execute = PublishPageRevisionAction.execute
 
     @wraps(original_publish_check)
     def check_publish(action, *args, **kwargs):
-        guard_draft_trial_action(action.object, "publish", revision=action.revision)
+        guard_draft_trial_action(action.object, "publish", user=action.user, revision=action.revision)
         return original_publish_check(action, *args, **kwargs)
 
     PublishPageRevisionAction.check = check_publish
+
+    @wraps(original_publish_execute)
+    def execute_publish(action, *args, **kwargs):
+        write_as = getattr(action.object, "interactive_html_write_as", None)
+        if write_as is not None:
+            with write_as(action.user):
+                return original_publish_execute(action, *args, **kwargs)
+        return original_publish_execute(action, *args, **kwargs)
+
+    PublishPageRevisionAction.execute = execute_publish
 
     original_start = Workflow.start
     original_resume = WorkflowState.resume
@@ -789,6 +809,16 @@ class CustomBasePage(Page):
     def update_aliases(self, *, revision=None, _content=None, _updated_ids=None):
         """别名同步守卫：未上线页面（如未来排期）不唤醒别名；排除处于回收站中的别名"""
         if not self.live:
+            return []
+        specific = self.specific
+        if (
+            hasattr(specific, "can_publish_interactive_html")
+            and hasattr(specific, "_resolve_interactive_html_actor")
+            and not self.aliases.exists()
+            and specific.can_publish_interactive_html(
+                specific._resolve_interactive_html_actor(), revision=revision
+            )
+        ):
             return []
         guard_draft_trial_action(self, "update_aliases", revision=revision)
         recycled_alias_ids = set(

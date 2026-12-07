@@ -13,6 +13,7 @@ BlogPage 与 BlogIndexPage 核心业务模型。
 """
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 from django.contrib.auth import get_user_model
 from django.db import models, transaction
@@ -29,6 +30,7 @@ from content_lifecycle.models import CustomBasePage
 from content_blocks.blocks.interactive_html import (
     in_production_interactive_html_import_scope,
     interactive_html_dev_trial_enabled,
+    interactive_html_public_enabled,
     interactive_html_trial_enabled,
     is_interactive_html_superuser,
     production_interactive_html_draft_enabled,
@@ -49,6 +51,8 @@ from blog.blocks import (
     interactive_html_values,
     reject_interactive_html,
 )
+
+_INTERACTIVE_HTML_ACTOR_CTX = ContextVar("interactive_html_actor_ctx", default=None)
 from blog.forms import BlogTrialPageAdminForm
 
 
@@ -243,10 +247,22 @@ class BlogPage(CustomBasePage):
         """Bind the authenticated action, not the page's owner, to plain save()."""
         previous = getattr(self, "_interactive_html_actor", None)
         self._interactive_html_actor = user
+        token = _INTERACTIVE_HTML_ACTOR_CTX.set((getattr(self, "pk", None), user))
         try:
             yield
         finally:
             self._interactive_html_actor = previous
+            _INTERACTIVE_HTML_ACTOR_CTX.reset(token)
+
+    def _resolve_interactive_html_actor(self):
+        actor = getattr(self, "_interactive_html_actor", None)
+        if actor is not None:
+            return actor
+        scoped = _INTERACTIVE_HTML_ACTOR_CTX.get()
+        page_pk = getattr(self, "pk", None)
+        if scoped is not None and scoped[0] is not None and scoped[0] == page_pk:
+            return scoped[1]
+        return None
 
     def _revision_has_interactive_html(self, revision):
         """Classify the selected snapshot, not the dehydrated page row."""
@@ -298,9 +314,10 @@ class BlogPage(CustomBasePage):
         values = list(interactive_html_values(self.body))
         if not values and not self.has_protected_interactive_html():
             return
+        public_enabled = interactive_html_public_enabled()
         if not (interactive_html_dev_trial_enabled() or (
             production_interactive_html_draft_enabled() and in_production_interactive_html_import_scope()
-        )):
+        ) or public_enabled):
             raise InteractiveHTMLUnavailable("只允许在已授权的导入中保存交互式 HTML 草稿。")
         if not (
             is_interactive_html_superuser(user)
@@ -309,16 +326,51 @@ class BlogPage(CustomBasePage):
             ).exists()
         ):
             raise InteractiveHTMLUnavailable("只有已登录且仍有效的超级用户可以保存交互式 HTML 草稿。")
-        if self.live or self.live_revision_id or self.alias_of_id or self.go_live_at or approved_go_live_at:
+        if self.alias_of_id or self.go_live_at or approved_go_live_at or (
+            not public_enabled and (self.live or self.live_revision_id)
+        ):
             raise InteractiveHTMLUnavailable("交互式 HTML 仅允许保存为独立、未排期的草稿。")
         block = self._meta.get_field("body").stream_block.child_blocks["interactive_html"]
         if any(not block.validate_value(value).is_valid for value in values):
             raise InteractiveHTMLUnavailable("交互式 HTML 正文未通过审核。")
 
+    def can_publish_interactive_html(self, user, *, revision=None) -> bool:
+        """Controlled public release: only an active superuser with approved HTML blocks."""
+        if not interactive_html_public_enabled() or self.alias_of_id:
+            return False
+        if not (
+            is_interactive_html_superuser(user)
+            and get_user_model()._default_manager.filter(
+                pk=user.pk, is_active=True, is_superuser=True,
+            ).exists()
+        ):
+            return False
+        target = self
+        if revision is not None:
+            if getattr(revision, "approved_go_live_at", None) is not None:
+                return False
+            try:
+                target = revision.as_object()
+            except Exception:
+                return False
+        elif self.go_live_at is not None:
+            return False
+        if has_interactive_html(target.intro):
+            return False
+        block = self._meta.get_field("body").stream_block.child_blocks["interactive_html"]
+        values = list(interactive_html_values(target.body))
+        if any(not block.validate_value(value).is_valid for value in values):
+            return False
+        return True
+
     def guard_draft_trial_read(self, user, *, editing=False):
         if (getattr(self, "_protected_interactive_html_revision", False)
                 or has_interactive_html(self.body) or has_interactive_html(self.intro)) and not (
-            (interactive_html_dev_trial_enabled() if editing else interactive_html_trial_enabled())
+            (
+                (interactive_html_dev_trial_enabled() or interactive_html_public_enabled())
+                if editing
+                else (interactive_html_trial_enabled() or interactive_html_public_enabled())
+            )
             and is_interactive_html_superuser(user)
         ):
             raise InteractiveHTMLUnavailable("交互式 HTML 草稿仅允许有效的超级用户在开启预览时查看；生产仅可导入。")
@@ -329,7 +381,8 @@ class BlogPage(CustomBasePage):
 
     def validate_for_publish(self, user=None, revision=None):
         if self.has_protected_interactive_html(revision=revision):
-            raise InteractiveHTMLUnavailable("含交互式 HTML 的版本禁止发布或排期。")
+            if not self.can_publish_interactive_html(user, revision=revision):
+                raise InteractiveHTMLUnavailable("含交互式 HTML 的版本禁止发布或排期。")
         return super().validate_for_publish(user=user, revision=revision)
 
     def hydrate_from_mongo(self, access_context=None):
@@ -380,7 +433,7 @@ class BlogPage(CustomBasePage):
         """
         raw_intro = self.intro
         raw_body = self.body
-        actor = getattr(self, "_interactive_html_actor", None)
+        actor = self._resolve_interactive_html_actor()
         if self._state.adding:
             self._guard_interactive_html_write(actor)
         with transaction.atomic():
