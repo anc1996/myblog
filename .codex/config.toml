@@ -3,6 +3,9 @@
 # Antigravity-mapped Gemini/Claude models encode reasoning effort in the numeric suffix
 # (-1=low, -2=medium, -3=high, -4=xhigh) and do not accept reasoning_effort parameters.
 # GPT models keep native model_reasoning_effort.
+model = "gpt-6.2-sol"
+model_reasoning_effort = "medium"
+
 [agents]
 max_threads = 3
 default_subagent_model = "gemini-4-hydrogen-2"
@@ -12,7 +15,7 @@ description = "需求收集、需求分析与定级、框架对比和可验证�
 config_file = "agents/pm.toml"
 
 [agents.sol]
-description = "重大方案设计（架构重组、数据库、性能、迁移、跨存储契约）与交付复核（gpt-6.2-sol / high）"
+description = "后端功能实现、重大方案设计与交付复核（gpt-6.2-sol / high）"
 config_file = "agents/sol.toml"
 
 [agents.carbon]
@@ -20,11 +23,11 @@ description = "重大方案高阶逻辑审核与红队破壁（gemini-4-carbon-3
 config_file = "agents/carbon.toml"
 
 [agents.neon]
-description = "复杂工程实现（架构重组、后端与生命周期排错）及前端/常规方案设计（gemini-4-neon-3=high）"
+description = "前端设计与代码实现（gemini-4-neon-3=high）"
 config_file = "agents/neon.toml"
 
 [agents.gemini]
-description = "日常需求改动、接口对接、常规页面功能、定向测试与文档同步（gemini-4-hydrogen-2=medium）"
+description = "只读检索、测试辅助、日志整理与文档辅助（gemini-4-hydrogen-2=medium）"
 config_file = "agents/gemini.toml"
 
 [agents.runner]
