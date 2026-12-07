@@ -43,11 +43,17 @@ class BlogPageImportAdapter:
             template_markdown=render_front_matter_template("blog_page"),
         )
 
+    def get_interactive_html_block(self):
+        """Expose the actual body block; don't advertise an unassembled capability."""
+        from blog.blocks import BlogBodyBlocks
+
+        return BlogBodyBlocks().child_blocks.get("interactive_html")
+
     def normalize(self, parsed_doc: dict[str, Any], edits: dict[str, Any], context: dict[str, Any]) -> DraftSpec:
         fm = parsed_doc.get("front_matter") or {}
         body_md = str(parsed_doc.get("body_markdown") or "")
         replacements = parsed_doc.get("link_replacements") or {}
-        if replacements:
+        if replacements and "html_embed_stream_blocks" not in parsed_doc:
             body_md = rewrite_asset_links(body_md, replacements)
 
         intro_text = str(edits.get("intro") if "intro" in edits and edits.get("intro") is not None else (fm.get("intro") or fm.get("summary") or "")).strip()
@@ -59,9 +65,9 @@ class BlogPageImportAdapter:
             except ValueError:
                 cover_key = ""
 
-        stream_blocks = []
-        if body_md.strip():
-            stream_blocks.append({"type": "markdown", "value": body_md})
+        stream_blocks = parsed_doc.get("html_embed_stream_blocks")
+        if stream_blocks is None:
+            stream_blocks = [{"type": "markdown", "value": body_md}] if body_md.strip() else []
 
         return DraftSpec(
             type_key=self.type_key,

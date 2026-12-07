@@ -14,9 +14,93 @@ import contextvars
 import json
 import uuid
 from contextlib import contextmanager
-from django.db import models
+from functools import cache, wraps
+from django.db import models, transaction
 from django.core.exceptions import PermissionDenied
 from wagtail.models import Page
+
+
+def guard_draft_trial_action(page, action, *, recursive=False, revision=None, include_history=False, include_live=False):
+    """Ask the concrete page's protection protocol; flags never disable it."""
+    def check(node):
+        seen = set()
+        while node is not None:
+            if node.pk in seen:
+                raise PermissionDenied("无法核对循环别名的交互式 HTML 状态。")
+            seen.add(node.pk)
+            if hasattr(node.specific_class, "has_protected_interactive_html"):
+                if node.specific.has_protected_interactive_html(
+                    revision=revision, include_history=include_history, include_live=include_live,
+                ):
+                    raise PermissionDenied(f"含交互式 HTML 的草稿或历史版本禁止执行此操作：{action}。")
+            if revision is not None:
+                break
+            node = node.alias_of
+
+    check(page)
+    if recursive:
+        for child in page.get_descendants().iterator():
+            check(child)
+
+
+@cache
+def install_trial_page_action_guards():
+    """Wagtail's native actions may be called without a Page override or admin hook."""
+    from wagtail.actions.copy_page import CopyPageAction
+    from wagtail.actions.create_alias import CreatePageAliasAction
+    from wagtail.actions.publish_page_revision import PublishPageRevisionAction
+    from wagtail.models import Workflow, WorkflowState
+
+    def protect_tree(action_class):
+        original = action_class.execute
+
+        @wraps(original)
+        def execute(action, *args, **kwargs):
+            with transaction.atomic():
+                # Protect the entire source tree before Wagtail inserts the first copy.
+                # Lock Page rows first, sharing the order with BlogPage.save_revision().
+                rows = Page.objects.select_for_update()
+                source = rows.get(pk=action.page.pk)
+                if action.recursive:
+                    list(source.get_descendants().select_for_update().order_by("path").values_list("pk", flat=True))
+                guard_draft_trial_action(
+                    source, action.action_name, recursive=action.recursive,
+                    include_history=getattr(action, "copy_revisions", False), include_live=True,
+                )
+                return original(action, *args, **kwargs)
+
+        action_class.execute = execute
+
+    protect_tree(CopyPageAction)
+    protect_tree(CreatePageAliasAction)
+
+    original_publish_check = PublishPageRevisionAction.check
+
+    @wraps(original_publish_check)
+    def check_publish(action, *args, **kwargs):
+        guard_draft_trial_action(action.object, "publish", revision=action.revision)
+        return original_publish_check(action, *args, **kwargs)
+
+    PublishPageRevisionAction.check = check_publish
+
+    original_start = Workflow.start
+    original_resume = WorkflowState.resume
+
+    @wraps(original_start)
+    def start(workflow, obj, user):
+        if isinstance(obj, Page):
+            guard_draft_trial_action(obj, "submit")
+        return original_start(workflow, obj, user)
+
+    @wraps(original_resume)
+    def resume(state, user=None):
+        obj = state.content_object
+        if isinstance(obj, Page):
+            guard_draft_trial_action(obj, "restart_workflow")
+        return original_resume(state, user=user)
+
+    Workflow.start = start
+    WorkflowState.resume = resume
 
 
 _PURGE_AUTHORIZED = contextvars.ContextVar("is_purge_authorized", default=False)
@@ -375,6 +459,14 @@ class CustomBasePage(Page):
         current_id = getattr(current_revision, "id", None)
         for old_rev in draft_revs[keep:]:
             if old_rev.id != current_id and getattr(old_rev, "approved_go_live_at", None) is None:
+                protect = getattr(self, "has_protected_interactive_html", None)
+                if protect:
+                    try:
+                        if protect(revision=old_rev):
+                            continue
+                    except PermissionDenied:
+                        # An unverifiable legacy snapshot must not be pruned.
+                        continue
                 MediaReferenceRecord.objects.filter(page_id=self.id, revision_id=old_rev.id).delete()
                 old_rev.delete()
 
@@ -665,6 +757,7 @@ class CustomBasePage(Page):
         """复制守卫：排除已回收子页面，并确保新副本分配全新 document_uuid"""
         from content_lifecycle.views import _ensure_page_hydrated
 
+        guard_draft_trial_action(self, "copy", include_live=True)
         _ensure_page_hydrated(self)
         exclude_fields = kwargs.get("exclude_fields") or []
         if "document_uuid" not in exclude_fields:
@@ -697,7 +790,7 @@ class CustomBasePage(Page):
         """别名同步守卫：未上线页面（如未来排期）不唤醒别名；排除处于回收站中的别名"""
         if not self.live:
             return []
-        from content_lifecycle.models import RecycleEntry
+        guard_draft_trial_action(self, "update_aliases", revision=revision)
         recycled_alias_ids = set(
             RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
         )

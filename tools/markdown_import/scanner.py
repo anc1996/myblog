@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from markdown_import.html_embed import PreparedHtmlEmbed, find_html_embed_fences, prepare_html_embeds
 from markdown_import.parser import (
     extract_local_media_refs,
     parse_front_matter,
@@ -45,6 +46,13 @@ class ScannedMarkdownSource:
     warnings: tuple[str, ...] = ()
     front_matter: dict[str, Any] = field(default_factory=dict)
     cover_asset_key: str = ""
+    html_embeds: tuple[PreparedHtmlEmbed, ...] = ()
+    html_embed_errors: tuple[str, ...] = ()
+
+    @property
+    def has_html_embeds(self) -> bool:
+        """Even an offline result with only invalid fences must not be sent."""
+        return bool(self.html_embeds or self.html_embed_errors)
 
 
 _SAFE_BASENAME_RE = re.compile(r"[^0-9A-Za-z._\-\u4e00-\u9fff]+")
@@ -112,12 +120,14 @@ def scan_markdown_source(
     *,
     root_dir: str | Path | None = None,
     cover_override_path: str | Path | None = None,
+    offline_html_embeds: bool = False,
 ) -> ScannedMarkdownSource:
     """
     读取单篇 Markdown 并安全定位其引用的所有本地图片与附件。
     当用户在界面或命令行显式指定 cover_override_path 时：
     - 若封面图位于 root_dir 内，直接使用规范化相对路径；
     - 若封面图由用户手动从其他目录选中，仅映射为虚拟相对键 _cover/<清洗文件名>（绝不暴露本机绝对路径）。
+    含 html-embed 时默认拒绝现行导入；offline_html_embeds 仅供本地读取和检查，结果仍禁止导入。
     """
     md_file = Path(markdown_path).expanduser().resolve(strict=True)
     root = Path(root_dir).expanduser().resolve(strict=True) if root_dir else md_file.parent
@@ -128,6 +138,22 @@ def scan_markdown_source(
 
     raw_text = md_file.read_text(encoding="utf-8-sig")
     fm, body, _ = parse_front_matter(raw_text)
+    html_embeds: list[PreparedHtmlEmbed] = []
+    html_embed_errors: list[str] = []
+    html_embed_blockers: list[str] = []
+    embed_fences = find_html_embed_fences(body)
+    if embed_fences:
+        # parse_front_matter returns a suffix of this newline-normalized text.
+        line_offset = raw_text.count("\n") - body.count("\n")
+        first_line = line_offset + embed_fences[0].map[0] + 1
+        not_supported = f"第 {first_line} 行 html-embed：现行导入暂不支持，只能离线检查。"
+        # CLI --ai can send Markdown before import_source checks blocked_paths.
+        if not offline_html_embeds:
+            raise ValueError(not_supported)
+        html_embeds, html_embed_errors = prepare_html_embeds(
+            embed_fences, md_file.parent, line_offset=line_offset
+        )
+        html_embed_blockers = [not_supported, *html_embed_errors]
 
     cover_override_key: str | None = None
     external_cover_file: Path | None = None
@@ -150,7 +176,9 @@ def scan_markdown_source(
 
     assets: list[LocalAssetFile] = []
     missing: list[str] = []
-    blocked: list[str] = [iss.message for iss in ref_issues if iss.severity != "warning"]
+    blocked: list[str] = html_embed_blockers + [
+        iss.message for iss in ref_issues if iss.severity != "warning"
+    ]
     warnings: list[str] = [iss.message for iss in ref_issues if iss.severity == "warning"]
 
     for ref in refs:
@@ -186,4 +214,6 @@ def scan_markdown_source(
         warnings=tuple(warnings),
         front_matter=dict(fm) if isinstance(fm, dict) else {},
         cover_asset_key=cover_override_key or "",
+        html_embeds=tuple(html_embeds),
+        html_embed_errors=tuple(html_embed_errors),
     )

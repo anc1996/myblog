@@ -3,6 +3,9 @@
 
 {% block detail_extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'blog/css/article.css' %}?v=20261124a">
+{% if detail.rendered_body_html and '<div class="cb-block-root" data-cb-block="interactive_html"' in detail.rendered_body_html %}
+<link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/interactive-html.css' %}?v=20261206a">
+{% endif %}
 {% endblock %}
 
 {% block detail_article_attrs %}itemscope itemtype="https://schema.org/BlogPosting"{% endblock %}
@@ -36,4 +39,7 @@
 
 {% block detail_extra_js %}
 <script type="text/javascript" src="{% static 'blog/js/article.js' %}" defer></script>
+{% if detail.rendered_body_html and '<div class="cb-block-root" data-cb-block="interactive_html"' in detail.rendered_body_html %}
+<script type="text/javascript" src="{% static 'content_blocks/js/interactive-html.js' %}?v=20261206a" defer></script>
+{% endif %}
 {% endblock %}

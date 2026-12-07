@@ -11,13 +11,14 @@ class ContentLifecycleConfig(AppConfig):
         from wagtail.permissions import register_permission_policy
 
         from content_lifecycle.forms import CustomBasePageAdminForm
-        from content_lifecycle.models import CustomBasePage, RecycleBatch
+        from content_lifecycle.models import CustomBasePage, RecycleBatch, install_trial_page_action_guards
         from content_lifecycle.permissions import (
             OwnershipPagePermissionPolicy,
             RecycleBatchPermissionPolicy,
         )
 
         CustomBasePage.base_form_class = CustomBasePageAdminForm
+        install_trial_page_action_guards()
         register_permission_policy(AbstractPage, OwnershipPagePermissionPolicy())
         register_permission_policy(RecycleBatch, RecycleBatchPermissionPolicy(RecycleBatch))
 

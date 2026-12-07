@@ -6,27 +6,41 @@
 4. commit_job: 锁外写 MongoDB 不可变版本 -> 统一锁序内幂等建未发布草稿并登记媒体引用。
 """
 
+from contextlib import nullcontext
 from dataclasses import asdict
 from datetime import timedelta
 import hashlib
+from html.parser import HTMLParser
 import json
+from pathlib import PurePosixPath
 import re
 import uuid
 from typing import Any
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.text import slugify
+from django.views.decorators.debug import sensitive_variables
 from taggit.models import Tag
 from wagtail.documents.forms import get_document_form
 from wagtail.images import get_image_model
 from wagtail.images.forms import get_image_form
+from wagtail.images.utils import get_allowed_image_extensions
 from wagtail.models import Page, Site
 from wagtail.permissions import policy_registry
 
+from content_blocks.blocks import interactive_html
+from content_blocks.blocks.interactive_html import (
+    CustomInteractiveHTMLBlock,
+    interactive_html_trial_enabled,
+    is_interactive_html_superuser,
+)
+from content_blocks.blocks.markdown import CustomMarkdownBlock
 from content_lifecycle.guard import content_mutation_guard
 from content_lifecycle.models import bind_linked_person_for_page_owner
 from external_content.models import OperationResult
@@ -36,6 +50,13 @@ from media_library.models import CustomDocument, CustomImage, VisibilityChoices
 
 from .auth import sign_plan_token, verify_plan_token
 from .contracts import DraftSpec, ImportIssue
+from .html_embed import find_html_embed_fences
+from .html_embed_payload import (
+    HtmlEmbedPayload,
+    HtmlEmbedPayloadError,
+    production_assets_sha256,
+    validate_html_embed_payload,
+)
 from .models import ImportAsset, ImportJob, ImportJobStatus
 from .parser import (
     align_tags_with_vocabulary,
@@ -45,6 +66,7 @@ from .parser import (
     normalize_tags_input,
     parse_authored_date,
     parse_front_matter,
+    rewrite_asset_links,
     strip_matching_leading_h1,
 )
 from .permissions import (
@@ -56,9 +78,28 @@ from .registry import get_import_adapter
 
 MAX_MARKDOWN_BYTES = 4 * 1024 * 1024
 MAX_ASSETS_PER_JOB = 50
+MAX_HTML_EMBED_IMAGES = 160
 MAX_TOTAL_ASSETS_BYTES = 300 * 1024 * 1024
+_RASTER_EXTENSIONS = {"avif", "bmp", "gif", "jpeg", "jpg", "png", "webp"}
 JOB_TTL_HOURS = 24
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_PARENT_ID_RE = re.compile(r"[0-9]+")
+_MAX_PAGE_ID = 2**31 - 1  # Wagtail Page.id is a PostgreSQL integer (AutoField).
+_PRODUCTION_SOURCE_NAME = "第九章.md"
+_PRODUCTION_SCOPE_KEY = "production_html_embed_scope"
+
+
+def _parse_parent_id(value: object) -> int:
+    if isinstance(value, str):
+        value = value.strip()
+        if _PARENT_ID_RE.fullmatch(value):
+            digits = value.lstrip("0")
+            if 0 < len(digits) <= 10:
+                value = int(digits)
+    # JSON booleans and floats must not be coerced to a different page ID.
+    if type(value) is not int or not 0 < value <= _MAX_PAGE_ID:
+        raise ImportServiceError("invalid_parent_id", "目标父栏目 ID 必须是有效的正整数。", status=422)
+    return value
 
 
 def _validate_declared_assets(declared_assets: list[dict[str, Any]]) -> int:
@@ -122,6 +163,7 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
+@sensitive_variables()
 def _compute_input_digest(
     *,
     type_key: str,
@@ -131,35 +173,226 @@ def _compute_input_digest(
     declared_assets: list[dict[str, Any]],
     edits: dict[str, Any],
     schema_version: int,
+    html_embeds: HtmlEmbedPayload | None = None,
+    production_scope: dict[str, Any] | None = None,
+    frozen_today: str | None = None,
 ) -> str:
-    canonical = json.dumps(
-        {
-            "type_key": type_key,
-            "parent_id": parent_id,
-            "source_name": source_name,
-            "markdown_sha256": _sha256_text(markdown_text),
-            "assets": sorted(
-                [
-                    {
-                        "asset_key": str(a.get("asset_key") or ""),
-                        "media_type": str(a.get("media_type") or ""),
-                        "size": int(a.get("size") or 0),
-                        "sha256": str(a.get("sha256") or "").lower(),
-                    }
-                    for a in declared_assets
-                ],
-                key=lambda x: x["asset_key"],
-            ),
-            "edits": edits,
-            "schema_version": schema_version,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
+    input_data = {
+        "type_key": type_key,
+        "parent_id": parent_id,
+        "source_name": source_name,
+        "markdown_sha256": _sha256_text(markdown_text),
+        "assets": sorted(
+            [
+                {
+                    "asset_key": str(a.get("asset_key") or ""),
+                    "media_type": str(a.get("media_type") or ""),
+                    "size": int(a.get("size") or 0),
+                    "sha256": str(a.get("sha256") or "").lower(),
+                }
+                for a in declared_assets
+            ],
+            key=lambda x: x["asset_key"],
+        ),
+        "edits": edits,
+        "schema_version": schema_version,
+    }
+    # Preserve the digest of ordinary imports and old jobs byte for byte.
+    if html_embeds:
+        input_data["html_sources"] = {name: _sha256_text(source) for name, source in html_embeds.sources.items()}
+    if production_scope is not None:
+        input_data[_PRODUCTION_SCOPE_KEY] = production_scope
+        input_data["frozen_today"] = frozen_today
+    canonical = json.dumps(input_data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return _sha256_text(canonical)
 
 
+def _validate_markdown_size(raw_markdown: str) -> None:
+    try:
+        size = len(raw_markdown.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ImportServiceError("invalid_markdown", "Markdown 正文必须是 UTF-8 文本。") from None
+    if size > MAX_MARKDOWN_BYTES:
+        raise ImportServiceError(
+            "markdown_too_large",
+            f"Markdown 正文超过单篇上限（最大 {MAX_MARKDOWN_BYTES // (1024 * 1024)} MiB）。",
+            status=413,
+        )
+
+
+def _require_html_embed_permission(actor) -> None:
+    if not (interactive_html_trial_enabled() and is_interactive_html_superuser(actor)):
+        raise ImportServiceError("html_embed_disabled", "当前环境或账号不允许使用 html-embed 导入。", status=403)
+
+
+def _require_current_html_embed_writer(actor, *, lock=False) -> None:
+    _require_html_embed_permission(actor)
+    # Request.user may predate a demotion while the request was parsing or waiting for a lock.
+    users = get_user_model()._default_manager
+    if lock:
+        users = users.select_for_update()
+    if not users.filter(pk=actor.pk, is_active=True, is_superuser=True).exists():
+        raise ImportServiceError("html_embed_disabled", "当前账号已失去 html-embed 试导权限。", status=403)
+
+
+def _deny_production_scope():
+    raise ImportServiceError(
+        "html_embed_production_scope_denied", "请求与批准的《第九章》生产草稿范围不符。", status=403,
+    )
+
+
+@sensitive_variables()
+def _validate_production_scope(*, actor, site_id, parent_id, type_key, source_name, raw_markdown, edits,
+                               assets, html_embeds):
+    if not html_embeds or settings.DEBUG is True:
+        return None
+    scope = getattr(settings, "MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE", None)
+    if (
+        not interactive_html.production_interactive_html_draft_enabled()
+        or not isinstance(scope, dict)
+        or scope.keys() != {"site_id", "parent_id", "markdown_sha256", "assets_sha256", "title", "slug"}
+        or type(scope["site_id"]) is not int or scope["site_id"] != site_id
+        or type(scope["parent_id"]) is not int or scope["parent_id"] != parent_id
+        or not isinstance(scope["slug"], str) or not scope["slug"] or len(scope["slug"]) > 220
+        or slugify(scope["slug"], allow_unicode=True) != scope["slug"]
+        or type_key != "blog_page" or source_name != _PRODUCTION_SOURCE_NAME
+        or edits != {} or scope["markdown_sha256"] != _sha256_text(raw_markdown)
+        or len(assets) != 129 or html_embeds.count != 19 or len(html_embeds.sources) != 19
+        or any(item.get("filename") != PurePosixPath(item["asset_key"]).name for item in assets)
+        or scope["assets_sha256"] != production_assets_sha256(assets, html_embeds)
+    ):
+        _deny_production_scope()
+    _require_current_html_embed_writer(actor)
+    return scope.copy()
+
+
+def _validate_production_identity(draft_spec, scope):
+    if draft_spec.title != scope["title"] or draft_spec.slug_hint != scope["slug"]:
+        _deny_production_scope()
+
+
+def _reject_duplicate_production_draft(parent_page, scope):
+    if Page.objects.filter(
+        Q(title=scope["title"]) | Q(slug=scope["slug"]),
+        path__startswith=parent_page.path,
+        depth=parent_page.depth + 1,
+    ).exists():
+        _raise_production_duplicate()
+
+
+def _raise_production_duplicate():
+    raise ImportServiceError(
+        "html_embed_production_duplicate", "该栏目已有同名页面、相同网址或已领取的《第九章》生产导入作业。", status=409,
+    )
+
+
+def _reject_html_embed_media() -> None:
+    raise ImportServiceError("html_embed_media_forbidden", "html-embed 试导只接受正文实际引用的普通图片，不接受文档或 HTML 附件。")
+
+
+def _has_raster_extension(name: str) -> bool:
+    ext = PurePosixPath(name).suffix.lower().lstrip(".")
+    return ext in _RASTER_EXTENSIONS and ext in get_allowed_image_extensions()
+
+
+def _validate_asset_manifest(raw_assets: object, html_embeds: HtmlEmbedPayload | None) -> list[dict[str, Any]]:
+    if html_embeds and not isinstance(raw_assets, list):
+        _reject_html_embed_media()
+    assets = raw_assets if isinstance(raw_assets, list) else []
+    limit = MAX_HTML_EMBED_IMAGES if html_embeds else MAX_ASSETS_PER_JOB
+    if len(assets) > limit:
+        raise ImportServiceError("too_many_assets", f"单篇最多允许携带 {limit} 个本地资源。", status=413)
+    _validate_declared_assets(assets)
+    if html_embeds:
+        image_limit = min(getattr(settings, "WAGTAILIMAGES_MAX_UPLOAD_SIZE", None) or 10 * 1024 * 1024, 10 * 1024 * 1024)
+        for item in assets:
+            key = item.get("asset_key")
+            filename = item.get("filename") or key
+            if (
+                item.get("media_type") != "image"
+                or not isinstance(key, str) or len(key) > 255 or key != key.strip()
+                or not isinstance(filename, str) or not _has_raster_extension(filename)
+                or not _has_raster_extension(key)
+                or type(item.get("size")) is not int
+                or not isinstance(item.get("sha256"), str)
+                or not _SHA256_HEX_RE.fullmatch(item["sha256"].lower())
+            ):
+                _reject_html_embed_media()
+            if item["size"] > image_limit:
+                raise ImportServiceError("image_too_large", "试导图片超过单文件大小上限。", status=413)
+    return assets
+
+
+@sensitive_variables()
+def _prepare_html_embeds(*, actor, adapter, raw_markdown: str, data: dict) -> HtmlEmbedPayload | None:
+    has_sources = "html_sources" in data
+    if not has_sources and "html-embed" not in raw_markdown:
+        return None
+    _validate_markdown_size(raw_markdown)
+    _, body, _ = parse_front_matter(raw_markdown)
+    fences = find_html_embed_fences(body)
+    if not fences and not has_sources:
+        return None
+    _require_html_embed_permission(actor)
+
+    get_block = getattr(adapter, "get_interactive_html_block", None)
+    block = get_block() if get_block else None
+    if not isinstance(block, CustomInteractiveHTMLBlock):
+        raise ImportServiceError("html_embed_unsupported", "目标页面类型未装配 html-embed 积木。")
+    try:
+        return validate_html_embed_payload(fences, data.get("html_sources"), block)
+    except HtmlEmbedPayloadError as exc:
+        raise ImportServiceError("invalid_html_embed", str(exc), status=exc.status) from None
+
+
+class _RenderedMediaTargets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "img":
+            url = dict(attrs).get("src")
+            if url:
+                self.urls.add(url)
+
+
+def _active_html_embed_image_refs(media_refs, stream_blocks, *, markdown_cover_refs):
+    # The import scanner's line regex can also see images in indented/nested code,
+    # comments and escaped markup. Probe the normal rewrite + rendered URL, never
+    # an interactive HTML block, so only destinations that really work qualify.
+    if len(media_refs) > MAX_HTML_EMBED_IMAGES:
+        raise ImportServiceError("too_many_assets", f"试导正文最多允许引用 {MAX_HTML_EMBED_IMAGES} 张本地图片。", status=413)
+    if any(ref.media_type != "image" or not _has_raster_extension(ref.asset_key) for ref in media_refs):
+        _reject_html_embed_media()
+    probes = {ref.asset_key: ("image", str(uuid.uuid4())) for ref in media_refs}
+    targets = _RenderedMediaTargets()
+    if probes:
+        block = CustomMarkdownBlock()
+        for entry in stream_blocks:
+            if entry["type"] == "markdown":
+                targets.feed(block.render_clean(rewrite_asset_links(entry["value"], probes)).html)
+        targets.close()
+    active = [
+        ref for ref in media_refs
+        if reverse("media_gateway_asset", kwargs={"asset_type": "image", "asset_id": probes[ref.asset_key][1]}) in targets.urls
+        or ref.context == "cover" and ref.asset_key in markdown_cover_refs
+    ]
+    if any(ref.context == "cover" and ref not in active for ref in media_refs):
+        _reject_html_embed_media()
+    return active
+
+
+def _validate_html_embed_refs(draft_spec, assets, *, require_complete=False):
+    referenced = {ref.asset_key for ref in draft_spec.media_refs}
+    declared = {item["asset_key"] for item in assets}
+    if declared - referenced:
+        _reject_html_embed_media()
+    if require_complete and (referenced - declared or any(issue.severity == "error" for issue in draft_spec.issues)):
+        raise ImportServiceError("invalid_asset_manifest", "试导图片清单未完整覆盖正文中的有效引用。")
+
+
+@sensitive_variables()
 def _parse_and_normalize_spec(
     *,
     adapter,
@@ -168,13 +401,9 @@ def _parse_and_normalize_spec(
     edits: dict[str, Any],
     frozen_today_iso: str | None = None,
     link_replacements: dict[str, tuple[str, str]] | None = None,
+    html_embeds: HtmlEmbedPayload | None = None,
 ) -> tuple[DraftSpec, str]:
-    if len((raw_markdown or "").encode("utf-8")) > MAX_MARKDOWN_BYTES:
-        raise ImportServiceError(
-            "markdown_too_large",
-            f"Markdown 正文超过单篇上限（最大 {MAX_MARKDOWN_BYTES // (1024 * 1024)} MiB）。",
-            status=413,
-        )
+    _validate_markdown_size(raw_markdown or "")
 
     front_matter, body_text, fm_issues = parse_front_matter(raw_markdown or "")
     title, title_source, stripped_body = extract_title_and_strip_h1(front_matter, body_text, source_name)
@@ -233,20 +462,35 @@ def _parse_and_normalize_spec(
             )
         )
 
+    if html_embeds:
+        try:
+            stream_blocks = html_embeds.stream_blocks(stripped_body)
+        except HtmlEmbedPayloadError as exc:
+            raise ImportServiceError("invalid_html_embed", str(exc), status=exc.status) from None
+        cover_refs, _ = extract_local_media_refs("", front_matter)
+        parsed_doc["media_refs"] = _active_html_embed_image_refs(
+            media_refs, stream_blocks, markdown_cover_refs={ref.asset_key for ref in cover_refs},
+        )
+        if link_replacements:
+            for entry in stream_blocks:
+                if entry["type"] == "markdown":
+                    entry["value"] = rewrite_asset_links(entry["value"], link_replacements)
+        parsed_doc["html_embed_stream_blocks"] = stream_blocks
+
     draft_spec = adapter.normalize(parsed_doc, edits, {"default_date": default_date})
+    if html_embeds and sum(block.get("type") == "interactive_html" for block in draft_spec.stream_blocks) != html_embeds.count:
+        raise ImportServiceError("html_embed_unsupported", "目标页面未能构造全部 html-embed 积木。")
     return draft_spec, default_date.isoformat()
 
 
+@sensitive_variables()
 def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[str, Any]:
     type_key = str(data.get("type_key") or "").strip()
     adapter = get_import_adapter(type_key)
     if not adapter:
         raise ImportServiceError("unknown_type_key", f"未注册的页面类型: {type_key}", status=422)
 
-    try:
-        parent_id = int(data.get("parent_id") or 0)
-    except (TypeError, ValueError):
-        raise ImportServiceError("invalid_parent_id", "目标父栏目 ID 无效。", status=422)
+    parent_id = _parse_parent_id(data.get("parent_id"))
 
     target_model = resolve_model_from_label(adapter.model_label)
     parent_page = validate_import_target_parent(actor, parent_id, target_model, site)
@@ -254,19 +498,27 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
     source_name = str(data.get("source_name") or "untitled.md").strip() or "untitled.md"
     raw_markdown = str(data.get("markdown") or "")
     edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
-    declared_assets = data.get("assets") if isinstance(data.get("assets"), list) else []
-
-    if len(declared_assets) > MAX_ASSETS_PER_JOB:
-        raise ImportServiceError("too_many_assets", f"单篇最多允许携带 {MAX_ASSETS_PER_JOB} 个本地资源。", status=413)
-
-    _validate_declared_assets(declared_assets)
+    html_embeds = _prepare_html_embeds(
+        actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=data,
+    )
+    declared_assets = _validate_asset_manifest(data.get("assets", []), html_embeds)
+    production_scope = _validate_production_scope(
+        actor=actor, site_id=site.pk, parent_id=parent_id, type_key=type_key, source_name=source_name,
+        raw_markdown=raw_markdown, edits=edits, assets=declared_assets, html_embeds=html_embeds,
+    )
 
     draft_spec, frozen_today = _parse_and_normalize_spec(
         adapter=adapter,
         raw_markdown=raw_markdown,
         source_name=source_name,
         edits=edits,
+        html_embeds=html_embeds,
     )
+    if html_embeds:
+        _validate_html_embed_refs(draft_spec, declared_assets, require_complete=bool(production_scope))
+    if production_scope:
+        _validate_production_identity(draft_spec, production_scope)
+        _reject_duplicate_production_draft(parent_page, production_scope)
     publish_blockers = adapter.publish_warnings(draft_spec)
 
     # 核对客户端上传清单是否覆盖了 Markdown 引用的所有本地资源
@@ -290,12 +542,11 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
     blockers = [asdict(i) for i in publish_blockers]
 
     # 同父节点同名标题提示（不阻断，仅提醒将自动生成唯一 slug）
-    dup_exists = Page.objects.filter(
+    if not production_scope and Page.objects.filter(
         path__startswith=parent_page.path,
         depth=parent_page.depth + 1,
         title=draft_spec.title,
-    ).exists()
-    if dup_exists:
+    ).exists():
         warnings.append(
             asdict(
                 ImportIssue(
@@ -315,6 +566,9 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
         declared_assets=declared_assets,
         edits=edits,
         schema_version=adapter.schema_version,
+        html_embeds=html_embeds,
+        production_scope=production_scope,
+        frozen_today=frozen_today,
     )
 
     plan_token = ""
@@ -349,14 +603,18 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
         "warnings": warnings,
         "publish_blockers": blockers,
         "plan_token": plan_token,
+        **({"html_embed_count": html_embeds.count} if plan_token and html_embeds else {}),
+        **({"html_embed_media_supported": True} if plan_token and html_embeds and declared_assets else {}),
     }
 
 
+@sensitive_variables()
 def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempotency_key: str) -> tuple[ImportJob, bool]:
     idem = (idempotency_key or "").strip()
     if not idem:
         raise ImportServiceError("missing_idempotency_key", "必须提供 Idempotency-Key。", status=422)
 
+    parent_id = _parse_parent_id(data.get("parent_id"))
     plan_token = str(data.get("plan_token") or "").strip()
     try:
         plan = verify_plan_token(plan_token)
@@ -371,17 +629,20 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
     if not adapter:
         raise ImportServiceError("unknown_type_key", f"未知页面类型: {type_key}", status=422)
 
-    parent_id = int(data.get("parent_id") or 0)
     source_name = str(data.get("source_name") or "untitled.md").strip() or "untitled.md"
     raw_markdown = str(data.get("markdown") or "")
     edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
-    declared_assets = data.get("assets") if isinstance(data.get("assets"), list) else []
-
     target_model = resolve_model_from_label(adapter.model_label)
     validate_import_target_parent(actor, parent_id, target_model, site)
-    if len(declared_assets) > MAX_ASSETS_PER_JOB:
-        raise ImportServiceError("too_many_assets", f"单篇最多允许携带 {MAX_ASSETS_PER_JOB} 个本地资源。", status=413)
-    _validate_declared_assets(declared_assets)
+    html_embeds = _prepare_html_embeds(
+        actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=data,
+    )
+    declared_assets = _validate_asset_manifest(data.get("assets", []), html_embeds)
+    production_scope = _validate_production_scope(
+        actor=actor, site_id=site.pk, parent_id=parent_id, type_key=type_key, source_name=source_name,
+        raw_markdown=raw_markdown, edits=edits, assets=declared_assets, html_embeds=html_embeds,
+    )
+    frozen_today = plan.get("frozen_today")
 
     input_digest = _compute_input_digest(
         type_key=type_key,
@@ -391,22 +652,47 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
         declared_assets=declared_assets,
         edits=edits,
         schema_version=adapter.schema_version,
+        html_embeds=html_embeds,
+        production_scope=production_scope,
+        frozen_today=frozen_today,
     )
     if input_digest != plan.get("input_digest") or type_key != plan.get("type_key") or parent_id != int(plan.get("parent_id", 0)):
         raise ImportServiceError("plan_input_changed", "文件内容或目标选项自预检后发生变化，请重新预检。", status=409)
+    if html_embeds:
+        draft_spec, _ = _parse_and_normalize_spec(
+            adapter=adapter, raw_markdown=raw_markdown, source_name=source_name, edits=edits,
+            frozen_today_iso=frozen_today, html_embeds=html_embeds,
+        )
+        _validate_html_embed_refs(draft_spec, declared_assets, require_complete=True)
+    if production_scope:
+        _validate_production_identity(draft_spec, production_scope)
 
     frozen_payload = {
         "source_name": source_name,
         "markdown": raw_markdown,
         "edits": edits,
-        "frozen_today": plan.get("frozen_today"),
+        "frozen_today": frozen_today,
         "declared_assets": declared_assets,
+        **({"html_sources": html_embeds.sources} if html_embeds else {}),
+        **({_PRODUCTION_SCOPE_KEY: production_scope} if production_scope else {}),
     }
 
-    with transaction.atomic():
+    # The global guard serializes reservation and commit across uploaders and
+    # idempotency keys, not merely the request's actor/site/key tuple.
+    with (content_mutation_guard() if production_scope else nullcontext()), transaction.atomic():
         existing = ImportJob.objects.select_for_update().filter(
             actor=actor, site=site, idempotency_key=idem
         ).first()
+        if html_embeds:
+            parent_page = validate_import_target_parent(actor, parent_id, target_model, site)
+            _prepare_html_embeds(actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=data)
+            _require_current_html_embed_writer(actor, lock=bool(production_scope))
+        if production_scope:
+            if _validate_production_scope(
+                actor=actor, site_id=site.pk, parent_id=parent_id, type_key=type_key, source_name=source_name,
+                raw_markdown=raw_markdown, edits=edits, assets=declared_assets, html_embeds=html_embeds,
+            ) != production_scope:
+                _deny_production_scope()
         if existing:
             if existing.input_digest != input_digest:
                 raise ImportServiceError(
@@ -414,7 +700,16 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
                     "该 Idempotency-Key 已绑定其他内容，请使用新的幂等键。",
                     status=409,
                 )
+            if production_scope:
+                _verify_html_embed_job(actor=actor, job=existing, adapter=adapter)
             return existing, False
+        if production_scope:
+            _reject_duplicate_production_draft(parent_page, production_scope)
+            if ImportJob.objects.filter(
+                site=site, parent_page_id=parent_id, type_key=type_key, source_name=source_name,
+                payload_json__has_key=_PRODUCTION_SCOPE_KEY,
+            ).exists():
+                _raise_production_duplicate()
 
         initial_status = ImportJobStatus.UPLOADING if declared_assets else ImportJobStatus.READY
         job = ImportJob.objects.create(
@@ -434,7 +729,8 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
                 job=job,
                 asset_key=str(item.get("asset_key") or "")[:255],
                 media_type="image" if item.get("media_type") == "image" else "document",
-                filename=str(item.get("filename") or item.get("asset_key") or "file")[:255],
+                filename=(PurePosixPath(item["asset_key"]).name if html_embeds
+                          else str(item.get("filename") or item.get("asset_key") or "file")[:255]),
                 expected_size=int(item.get("size") or 0),
                 expected_sha256=str(item.get("sha256") or "").lower(),
                 is_staging=True,
@@ -442,7 +738,112 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
         return job, True
 
 
-def upload_import_asset(*, actor, job_id: uuid.UUID, asset_key: str, uploaded_file) -> ImportAsset:
+@sensitive_variables()
+def _verify_html_embed_job(*, actor, job, adapter):
+    payload = job.payload_json or {}
+    raw_markdown = payload.get("markdown", "")
+    html_embeds = _prepare_html_embeds(actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=payload)
+    if not html_embeds:
+        if _PRODUCTION_SCOPE_KEY in payload:
+            _deny_production_scope()
+        # If both the scope marker and embeds were stripped, the frozen hash
+        # still cannot be treated as that of an ordinary import of this file.
+        if settings.DEBUG is True or job.source_name != _PRODUCTION_SOURCE_NAME or not adapter:
+            return None, {}
+    assets = _validate_asset_manifest(payload.get("declared_assets", []), html_embeds)
+    production_scope = _validate_production_scope(
+        actor=actor, site_id=job.site_id, parent_id=job.parent_page_id, type_key=job.type_key,
+        source_name=payload.get("source_name", ""), raw_markdown=raw_markdown, edits=payload.get("edits") or {},
+        assets=assets, html_embeds=html_embeds,
+    )
+    if production_scope != payload.get(_PRODUCTION_SCOPE_KEY):
+        _deny_production_scope()
+    if job.input_digest != _compute_input_digest(
+        type_key=job.type_key,
+        parent_id=job.parent_page_id,
+        source_name=payload.get("source_name", ""),
+        markdown_text=raw_markdown,
+        declared_assets=assets,
+        edits=payload.get("edits") or {},
+        schema_version=adapter.schema_version,
+        html_embeds=html_embeds,
+        production_scope=production_scope,
+        frozen_today=payload.get("frozen_today"),
+    ):
+        raise ImportServiceError("plan_input_changed", "冻结的导入内容已变化，请重新预检。", status=409)
+    return html_embeds, {item["asset_key"]: item for item in assets}
+
+
+def _check_job_owner(job, actor, site):
+    if not job or job.actor_id != actor.pk or job.site_id != site.pk:
+        raise ImportServiceError("job_not_found", "导入作业不存在。", status=404)
+
+
+def ensure_import_job_accepts_media(*, actor, site, job, before_write=False):
+    _check_job_owner(job, actor, site)
+    if before_write:
+        _check_asset_upload_status(job)
+    payload = job.payload_json or {}
+    if (
+        "html_sources" not in payload and "html-embed" not in payload.get("markdown", "")
+        and _PRODUCTION_SCOPE_KEY not in payload
+        and (settings.DEBUG is True or job.source_name != _PRODUCTION_SOURCE_NAME)
+    ):
+        return None
+    adapter = get_import_adapter(job.type_key)
+    html_embeds, manifest = _verify_html_embed_job(actor=actor, job=job, adapter=adapter)
+    if not html_embeds:
+        return None
+    if not manifest:
+        _reject_html_embed_media()
+    production_scope = payload.get(_PRODUCTION_SCOPE_KEY)
+    if before_write or production_scope:
+        validate_import_target_parent(actor, job.parent_page_id, resolve_model_from_label(adapter.model_label), site)
+    if before_write:
+        _require_current_html_embed_writer(actor, lock=bool(production_scope))
+    else:
+        _check_asset_upload_status(job)
+    return manifest
+
+
+def _check_asset_upload_status(job):
+    if job.status == ImportJobStatus.DRAFT_CREATED:
+        raise ImportServiceError("job_already_committed", "作业已完成提交，无需重复上传。", status=409)
+    if job.status == ImportJobStatus.ABORTED:
+        raise ImportServiceError("job_aborted", "导入作业已中止，请重新预检创建。", status=409)
+    if job.status == ImportJobStatus.EXPIRED or job.expires_at <= timezone.now():
+        raise ImportServiceError("job_expired", "导入作业已过期，请重新预检创建。", status=409)
+
+
+def get_import_asset_for_upload(job, asset_key, manifest, *, filename, lock=False):
+    if manifest is not None:
+        if asset_key not in manifest:
+            raise ImportServiceError("asset_not_in_manifest", f"资源不在已确认清单中: {asset_key}", status=422)
+        if not _has_raster_extension(filename):
+            _reject_html_embed_media()
+        if (job.payload_json or {}).get(_PRODUCTION_SCOPE_KEY) and filename != manifest[asset_key]["filename"]:
+            _reject_html_embed_media()
+    assets = ImportAsset.objects.select_for_update() if lock else ImportAsset.objects
+    row = assets.filter(job=job, asset_key=asset_key).first()
+    if not row:
+        raise ImportServiceError("asset_not_in_manifest", f"资源不在已确认清单中: {asset_key}", status=422)
+    if manifest is not None:
+        _validate_trial_asset_row(row, manifest[asset_key])
+    return row
+
+
+def _validate_trial_asset_row(row, item):
+    if not item or (
+        row.media_type != "image"
+        or row.expected_size != item["size"]
+        or row.expected_sha256 != item["sha256"].lower()
+        or row.filename != PurePosixPath(item["asset_key"]).name
+    ):
+        _reject_html_embed_media()
+
+
+@sensitive_variables()
+def upload_import_asset(*, actor, site: Site, job_id: uuid.UUID, asset_key: str, uploaded_file) -> ImportAsset:
     if not uploaded_file:
         raise ImportServiceError("missing_file", "未收到上传文件。", status=422)
 
@@ -458,16 +859,8 @@ def upload_import_asset(*, actor, job_id: uuid.UUID, asset_key: str, uploaded_fi
 
     with transaction.atomic():
         job = ImportJob.objects.select_for_update().filter(job_id=job_id).first()
-        if not job or job.actor_id != actor.pk:
-            raise ImportServiceError("job_not_found", "导入作业不存在。", status=404)
-        if job.status == ImportJobStatus.DRAFT_CREATED:
-            raise ImportServiceError("job_already_committed", "作业已完成提交，无需重复上传。", status=409)
-        if job.expires_at <= timezone.now():
-            raise ImportServiceError("job_expired", "导入作业已过期，请重新预检创建。", status=409)
-
-        asset_row = ImportAsset.objects.select_for_update().filter(job=job, asset_key=asset_key).first()
-        if not asset_row:
-            raise ImportServiceError("asset_not_in_manifest", f"资源不在已确认清单中: {asset_key}", status=422)
+        manifest = ensure_import_job_accepts_media(actor=actor, site=site, job=job, before_write=True)
+        asset_row = get_import_asset_for_upload(job, asset_key, manifest, filename=uploaded_file.name, lock=True)
 
         if actual_size <= 0 or actual_size != asset_row.expected_size:
             raise ImportServiceError("asset_size_mismatch", f"文件大小与预检不一致: {asset_key}", status=422)
@@ -500,6 +893,8 @@ def upload_import_asset(*, actor, job_id: uuid.UUID, asset_key: str, uploaded_fi
             media_obj = form.save(commit=False)
             media_obj.uploaded_by_user = actor
             media_obj.visibility = VisibilityChoices.RESTRICTED
+            if manifest is not None:
+                _require_current_html_embed_writer(actor)
             media_obj.save()
             object_key = getattr(media_obj.file, "name", "") or ""
         else:
@@ -550,8 +945,19 @@ def _generate_unique_child_slug(parent_page: Page, title: str, slug_hint: str) -
     return f"{base}-{idx}"[:255]
 
 
-def _resolve_job_media_objects(actor, job: ImportJob) -> tuple[dict[str, Any], dict[str, tuple[str, str]]]:
+def _resolve_job_media_objects(actor, job: ImportJob, trial_manifest=None) -> tuple[dict[str, Any], dict[str, tuple[str, str]]]:
+    if trial_manifest == {}:
+        if job.assets.exists():
+            _reject_html_embed_media()
+        return {}, {}
     assets = list(job.assets.all().order_by("id"))
+    if trial_manifest is not None:
+        if {row.asset_key for row in assets} != trial_manifest.keys():
+            _reject_html_embed_media()
+        for row in assets:
+            _validate_trial_asset_row(row, trial_manifest.get(row.asset_key))
+            if row.target_public_id and (row.actual_size != row.expected_size or row.actual_sha256 != row.expected_sha256):
+                _reject_html_embed_media()
     missing = [a.asset_key for a in assets if not a.target_public_id]
     if missing:
         raise ImportServiceError(
@@ -561,6 +967,12 @@ def _resolve_job_media_objects(actor, job: ImportJob) -> tuple[dict[str, Any], d
         )
     img_ids = [a.target_public_id for a in assets if a.media_type == "image"]
     doc_ids = [a.target_public_id for a in assets if a.media_type == "document"]
+    production_scope = (job.payload_json or {}).get(_PRODUCTION_SCOPE_KEY)
+    if production_scope and (
+        [row.asset_key for row in assets] != list(trial_manifest)
+        or len(set(img_ids)) != len(img_ids)
+    ):
+        _reject_html_embed_media()
     img_map = {img.public_id: img for img in CustomImage.objects.filter(public_id__in=img_ids)}
     doc_map = {doc.public_id: doc for doc in CustomDocument.objects.filter(public_id__in=doc_ids)}
 
@@ -574,6 +986,11 @@ def _resolve_job_media_objects(actor, job: ImportJob) -> tuple[dict[str, Any], d
             obj = img_map.get(a.target_public_id)
             if not obj or not img_policy.user_has_permission_for_instance(actor, "choose", obj):
                 raise ImportServiceError("asset_permission_denied", f"无权选用图片资源: {a.asset_key}", status=403)
+            if production_scope and (
+                not a.is_staging or not a.object_key or obj.file.name != a.object_key
+                or obj.uploaded_by_user_id != actor.pk or obj.visibility != VisibilityChoices.RESTRICTED
+            ):
+                _reject_html_embed_media()
             resolved_objs[a.asset_key] = obj
             link_replacements[a.asset_key] = ("image", str(obj.public_id))
         else:
@@ -585,6 +1002,33 @@ def _resolve_job_media_objects(actor, job: ImportJob) -> tuple[dict[str, Any], d
     return resolved_objs, link_replacements
 
 
+def _commit_result_payload(job, *, preview=False):
+    page_id = job.result_page_id
+    url = reverse("wagtailadmin_pages:view_draft" if preview else "wagtailadmin_pages:edit", args=[page_id])
+    return {
+        "job_id": str(job.job_id),
+        "page_id": page_id,
+        "revision_id": job.result_revision_id,
+        # Existing clients use edit_url; a production trial can only be previewed.
+        "edit_url": url,
+        **({"preview_url": url} if preview else {}),
+        "status": "draft_created",
+    }
+
+
+def _production_commit_replay(job, actor, parent_page, scope):
+    page = Page.objects.filter(id=job.result_page_id).first()
+    if not (
+        page and not page.live and not page.alias_of_id and job.result_revision_id
+        and page.depth == parent_page.depth + 1 and page.path.startswith(parent_page.path)
+        and page.title == scope["title"] and page.slug == scope["slug"]
+        and page.specific.permissions_for_user(actor).can_edit()
+    ):
+        raise ImportServiceError("permission_denied", "原生产草稿已不符合导入范围。", status=403)
+    return _commit_result_payload(job, preview=True)
+
+
+@sensitive_variables()
 def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]:
     """
     提交导入作业创建未发布草稿：
@@ -592,10 +1036,21 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
     2. 在 ContentMutationGuard -> ImportJob 行锁 -> 页面树锁序内原子建草稿、登记引用并签发回执。
     """
     job = ImportJob.objects.filter(job_id=job_id).first()
-    if not job or job.actor_id != actor.pk or job.site_id != site.pk:
-        raise ImportServiceError("job_not_found", "导入作业不存在。", status=404)
+    _check_job_owner(job, actor, site)
+
+    adapter = get_import_adapter(job.type_key)
+    payload = job.payload_json or {}
+    raw_markdown = payload.get("markdown", "")
+    html_embeds, manifest = _verify_html_embed_job(actor=actor, job=job, adapter=adapter)
+    production_scope = payload.get(_PRODUCTION_SCOPE_KEY)
+    if html_embeds:
+        # A previously issued token/job is not authority to write a Mongo version.
+        parent_page = validate_import_target_parent(actor, job.parent_page_id, resolve_model_from_label(adapter.model_label), site)
+        _require_current_html_embed_writer(actor)
 
     if job.status == ImportJobStatus.DRAFT_CREATED and job.result_page_id:
+        if production_scope:
+            return _production_commit_replay(job, actor, parent_page, production_scope)
         page_obj = Page.objects.filter(id=job.result_page_id).first()
         if page_obj and page_obj.specific.permissions_for_user(actor).can_edit():
             return {
@@ -607,27 +1062,50 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
             }
         raise ImportServiceError("permission_denied", "当前账号已失去该草稿编辑权限。", status=403)
 
-    if job.expires_at <= timezone.now():
+    if html_embeds:
+        _check_asset_upload_status(job)
+    elif job.expires_at <= timezone.now():
         raise ImportServiceError("job_expired", "导入作业已过期，请重新预检创建。", status=409)
 
-    adapter = get_import_adapter(job.type_key)
     if not adapter:
         raise ImportServiceError("unknown_type_key", f"页面类型不可用: {job.type_key}", status=422)
 
+    if production_scope:
+        _reject_duplicate_production_draft(parent_page, production_scope)
+
     # 锁外预备资产替换与 MongoDB 写入
-    resolved_objs, link_replacements = _resolve_job_media_objects(actor, job)
-    payload = job.payload_json or {}
+    resolved_objs, link_replacements = _resolve_job_media_objects(actor, job, manifest if html_embeds else None)
     draft_spec, _ = _parse_and_normalize_spec(
         adapter=adapter,
-        raw_markdown=payload.get("markdown", ""),
-        source_name=job.source_name,
+        raw_markdown=raw_markdown,
+        source_name=payload.get("source_name", job.source_name) if html_embeds else job.source_name,
         edits=payload.get("edits") or {},
         frozen_today_iso=payload.get("frozen_today"),
         link_replacements=link_replacements,
+        html_embeds=html_embeds,
     )
+    if production_scope:
+        _validate_production_identity(draft_spec, production_scope)
 
     temp_page = adapter.build(draft_spec, resolved_objs)
     _stabilize_stream_block_ids(temp_page, job.job_id)
+    prepared_body = None
+    if html_embeds:
+        _validate_html_embed_refs(draft_spec, manifest.values(), require_complete=True)
+        if not callable(getattr(temp_page, "interactive_html_write_as", None)):
+            raise ImportServiceError("html_embed_unsupported", "目标页面未装配试导写入权限校验。")
+        # Wagtail can drop unrecognised StreamField types during to_python().
+        # Verify what will actually be stored, before even writing the intro.
+        body = getattr(temp_page, "body", None)
+        prepared_body = body.get_prep_value() if hasattr(body, "get_prep_value") else []
+        relevant = {"markdown", "interactive_html"} if manifest else {"interactive_html"}
+        expected = [(entry["type"], entry["value"]) for entry in draft_spec.stream_blocks if entry["type"] in relevant]
+        actual = [(entry["type"], entry["value"]) for entry in prepared_body if entry["type"] in relevant]
+        if actual != expected:
+            raise ImportServiceError("html_embed_unsupported", "目标页面未能完整保留试导正文积木。")
+        _verify_html_embed_job(actor=actor, job=job, adapter=adapter)
+        validate_import_target_parent(actor, job.parent_page_id, resolve_model_from_label(adapter.model_label), site)
+        _require_current_html_embed_writer(actor)
     mongo_pointers = []
     store = None
     try:
@@ -645,7 +1123,9 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
                     )
                 )
         if hasattr(temp_page, "body") and getattr(temp_page, "body", None):
-            body_val = temp_page.body.get_prep_value() if hasattr(temp_page.body, "get_prep_value") else list(temp_page.body)
+            body_val = prepared_body if html_embeds else (
+                temp_page.body.get_prep_value() if hasattr(temp_page.body, "get_prep_value") else list(temp_page.body)
+            )
             if body_val:
                 mongo_pointers.append(
                     store.save_field_version(
@@ -666,7 +1146,20 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
     with content_mutation_guard(timeout_seconds=5):
         with transaction.atomic():
             locked_job = ImportJob.objects.select_for_update().get(pk=job.pk)
+            if html_embeds:
+                _check_job_owner(locked_job, actor, site)
+                locked_embeds, locked_manifest = _verify_html_embed_job(actor=actor, job=locked_job, adapter=adapter)
+                if (
+                    not locked_embeds or locked_job.input_digest != job.input_digest
+                    or locked_job.payload_json != payload or locked_job.document_uuid != job.document_uuid
+                ):
+                    raise ImportServiceError("plan_input_changed", "冻结的导入内容已变化，请重新预检。", status=409)
+                _require_current_html_embed_writer(actor, lock=bool(production_scope))
+            if production_scope:
+                parent_page = validate_import_target_parent(actor, locked_job.parent_page_id, target_model, site)
             if locked_job.status == ImportJobStatus.DRAFT_CREATED and locked_job.result_page_id:
+                if production_scope:
+                    return _production_commit_replay(locked_job, actor, parent_page, production_scope)
                 return {
                     "job_id": str(locked_job.job_id),
                     "page_id": locked_job.result_page_id,
@@ -675,47 +1168,59 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
                     "status": "draft_created",
                 }
 
-            parent_page = validate_import_target_parent(actor, locked_job.parent_page_id, target_model, site)
-            resolved_objs_in_lock, _ = _resolve_job_media_objects(actor, locked_job)
+            if production_scope:
+                _reject_duplicate_production_draft(parent_page, production_scope)
+            else:
+                parent_page = validate_import_target_parent(actor, locked_job.parent_page_id, target_model, site)
+            if html_embeds:
+                _check_asset_upload_status(locked_job)
+            resolved_objs_in_lock, current_replacements = _resolve_job_media_objects(
+                actor, locked_job, locked_manifest if html_embeds else None,
+            )
+            if html_embeds and current_replacements != link_replacements:
+                raise ImportServiceError("plan_input_changed", "试导图片记录已变化，请重新检查作业。", status=409)
             page = adapter.build(draft_spec, resolved_objs_in_lock)
             _stabilize_stream_block_ids(page, locked_job.job_id)
             page.document_uuid = locked_job.document_uuid
             page.owner = actor
             page.live = False
             page.has_unpublished_changes = True
-            page.slug = _generate_unique_child_slug(parent_page, page.title, draft_spec.slug_hint)
+            if production_scope and page.title != production_scope["title"]:
+                _deny_production_scope()
+            page.slug = (production_scope["slug"] if production_scope
+                         else _generate_unique_child_slug(parent_page, page.title, draft_spec.slug_hint))
 
-            parent_page.add_child(instance=page)
-            # 仅当操作人属于受限作者时预填其绑定名片；超管/主编导入保留空署名（正式发布后投影归入佚名）
-            from content_lifecycle.permissions import user_is_restricted_author_for_page
-            bound_person = False
-            if user_is_restricted_author_for_page(actor, parent_page):
-                bound_person = bind_linked_person_for_page_owner(page)
-            has_tags = bool(draft_spec.tags and hasattr(page, "tags"))
-            if has_tags:
-                page.tags.set(list(draft_spec.tags))
-            if bound_person or has_tags:
-                page.save(clean=False)
+            # Grant production write access only to the validated Wagtail draft
+            # writes, not to preflight, uploads or any other admin save path.
+            with (interactive_html.production_interactive_html_import_scope() if production_scope else nullcontext()):
+                # add_child() saves the model before save_revision() can bind its user.
+                with page.interactive_html_write_as(actor) if html_embeds else nullcontext():
+                    parent_page.add_child(instance=page)
+                    # 受限作者预填绑定名片；超管/主编导入保留空署名。
+                    from content_lifecycle.permissions import user_is_restricted_author_for_page
+                    bound_person = False
+                    if user_is_restricted_author_for_page(actor, parent_page):
+                        bound_person = bind_linked_person_for_page_owner(page)
+                    has_tags = bool(draft_spec.tags and hasattr(page, "tags"))
+                    if has_tags:
+                        page.tags.set(list(draft_spec.tags))
+                    if bound_person or has_tags:
+                        page.save(clean=False)
 
-            page._prepared_external_pointers = mongo_pointers
-            try:
-                revision = page.save_revision(user=actor, log_action=True)
-            finally:
-                page._prepared_external_pointers = None
+                page._prepared_external_pointers = mongo_pointers
+                try:
+                    revision = page.save_revision(user=actor, log_action=True)
+                finally:
+                    page._prepared_external_pointers = None
 
-            ImportAsset.objects.filter(job=locked_job).update(is_staging=False)
+            if not html_embeds or manifest:
+                ImportAsset.objects.filter(job=locked_job).update(is_staging=False)
             locked_job.status = ImportJobStatus.DRAFT_CREATED
             locked_job.result_page_id = page.id
             locked_job.result_revision_id = revision.id
             locked_job.save(update_fields=["status", "result_page_id", "result_revision_id", "updated_at"])
 
-            result_payload = {
-                "job_id": str(locked_job.job_id),
-                "page_id": page.id,
-                "revision_id": revision.id,
-                "edit_url": reverse("wagtailadmin_pages:edit", args=[page.id]),
-                "status": "draft_created",
-            }
+            result_payload = _commit_result_payload(locked_job, preview=bool(production_scope))
             OperationResult.objects.get_or_create(
                 operation_id=f"markdown_import:{locked_job.job_id}",
                 defaults={

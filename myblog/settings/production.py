@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 
 from django.core.exceptions import ImproperlyConfigured
@@ -140,3 +141,16 @@ if not ALLOWED_HOSTS or any(host == "*" for host in ALLOWED_HOSTS):
     raise ImproperlyConfigured(
         "ALLOWED_HOSTS must list explicit hostnames/IPs (wildcard '*' is forbidden in production)."
     )
+
+# Persistent workers may enable protected preview without granting import scope.
+# Bind the exact import manifest only to the authorized one-off process.
+MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED = _parse_bool(
+    _prod_env("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED")
+)
+_draft_scope_raw = _prod_env("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE")
+try:
+    MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE = json.loads(_draft_scope_raw) if _draft_scope_raw else {}
+except ValueError:
+    raise ImproperlyConfigured("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE must be a JSON object.") from None
+if not isinstance(MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE, dict):
+    raise ImproperlyConfigured("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE must be a JSON object.")

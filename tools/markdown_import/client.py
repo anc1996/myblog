@@ -8,6 +8,7 @@ myblog 本地 Markdown 导入 HTTP 客户端（CLI 与桌面 GUI 共用）。
 4. 提交成功后返回后台草稿编辑网址，绝不自动发布或覆盖现有页面。
 """
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any, Callable
@@ -45,6 +46,8 @@ def save_session_checkpoint(md_path: Path, data: dict[str, Any]) -> None:
         "status": data.get("status"),
         "page_id": data.get("page_id"),
     }
+    if data.get("html_input_digest"):
+        safe_payload["html_input_digest"] = data["html_input_digest"]
     cp.write_text(json.dumps(safe_payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -194,6 +197,66 @@ class MarkdownImportClient:
             for asset in scanned.assets
         ]
 
+    def _build_import_payload(
+        self, type_key: str, parent_id: int, scanned: ScannedMarkdownSource, edits: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        return {
+            "type_key": type_key,
+            "parent_id": parent_id,
+            "source_name": scanned.source_name,
+            "markdown": scanned.raw_text,
+            "assets": self.build_assets_manifest(scanned),
+            "edits": edits or {},
+        }
+
+    @staticmethod
+    def _html_sources_for_import(scanned: ScannedMarkdownSource) -> dict[str, str]:
+        if scanned.html_embed_errors or not scanned.html_embeds:
+            raise RuntimeError("html-embed 离线扫描未通过，请在本地检查围栏和文件。")
+        # Ignore only the scanner's default offline-only marker, never an asset blocker.
+        first_line = scanned.html_embeds[0].line
+        offline_only = f"第 {first_line} 行 html-embed：现行导入暂不支持，只能离线检查。"
+        if scanned.blocked_paths and scanned.blocked_paths != (offline_only,):
+            raise RuntimeError("html-embed 导入存在被拦截的资源路径，请在本地检查。")
+
+        sources: dict[str, str] = {}
+        for embed in scanned.html_embeds:
+            if sources.setdefault(embed.source_path, embed.source) != embed.source:
+                raise RuntimeError("同名 html-embed 源码在扫描时已变化，请重新扫描。")
+        try:
+            for name in sources:
+                source_path = scanned.markdown_path.parent / name
+                if any(asset.local_path.samefile(source_path) for asset in scanned.assets):
+                    raise RuntimeError("html-embed 源码不可同时作为普通资源上传。")
+        except OSError:
+            pass
+        else:
+            return sources
+        raise RuntimeError("无法确认 html-embed 与普通资源文件是否分离，请重新扫描。")
+
+    def _post_import_step(self, endpoint: str, *, html_import: bool, **kwargs: Any) -> dict[str, Any]:
+        if not html_import:
+            return self._raise_for_api_error(requests.post(self._api(endpoint), **kwargs))
+
+        # Do not forward source through redirects or environment-configured proxies.
+        try:
+            resp = requests.post(
+                self._api(endpoint), allow_redirects=False, proxies={"no_proxy": "*"}, **kwargs,
+            )
+        except requests.RequestException:
+            pass
+        else:
+            if not 200 <= resp.status_code < 300:
+                raise RuntimeError(f"html-embed 导入请求失败（HTTP {resp.status_code}）。")
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = None
+            if not isinstance(payload, dict):
+                raise RuntimeError("html-embed 导入收到无效的 JSON 响应。")
+            return payload
+        raise RuntimeError("html-embed 导入请求未完成，请检查网络连接。")
+
     def preflight(
         self,
         *,
@@ -202,17 +265,12 @@ class MarkdownImportClient:
         scanned: ScannedMarkdownSource,
         edits: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if scanned.has_html_embeds:
+            raise RuntimeError("含有 html-embed 的 Markdown 只能离线检查，现行预检暂不支持。")
         resp = requests.post(
             self._api("preflight/"),
             headers=self._headers(),
-            json={
-                "type_key": type_key,
-                "parent_id": parent_id,
-                "source_name": scanned.source_name,
-                "markdown": scanned.raw_text,
-                "assets": self.build_assets_manifest(scanned),
-                "edits": edits or {},
-            },
+            json=self._build_import_payload(type_key, parent_id, scanned, edits),
             timeout=self.timeout,
         )
         return self._raise_for_api_error(resp)
@@ -226,35 +284,64 @@ class MarkdownImportClient:
         edits: dict[str, Any] | None = None,
         idempotency_key: str = "",
         progress_cb: Callable[[str, int, int], None] | None = None,
+        allow_html_embeds: bool = False,
+        resume_html_checkpoint: bool = True,
     ) -> dict[str, Any]:
+        """单条开发试导可显式启用已离线扫描的 html-embed；普通调用仍阻断。"""
+        html_import = allow_html_embeds is True
         if scanned.missing_assets:
+            if html_import:
+                raise RuntimeError("html-embed 导入存在缺失的本地资源，请重新扫描。")
             raise RuntimeError(f"存在缺失本地文件，无法导入: {', '.join(scanned.missing_assets)}")
-        if scanned.blocked_paths:
+        if scanned.blocked_paths and not html_import:
             raise RuntimeError(f"存在不安全的资源路径，已拦截: {'; '.join(scanned.blocked_paths)}")
 
-        pre = self.preflight(type_key=type_key, parent_id=parent_id, scanned=scanned, edits=edits)
-        if pre.get("errors"):
-            msgs = [e.get("message", "") for e in pre["errors"]]
-            raise RuntimeError("预检未通过: " + "；".join(msgs))
-        plan_token = pre["plan_token"]
+        idem = idempotency_key.strip()
+        checkpoint_fields: dict[str, str] = {}
+        if html_import:
+            if any(asset.media_type != "image" for asset in scanned.assets):
+                raise RuntimeError("html-embed 试导的本地资源仅支持图片，请先移除其他附件。")
+            payload = self._build_import_payload(type_key, parent_id, scanned, edits)
+            payload["html_sources"] = self._html_sources_for_import(scanned)
+            pre = self._post_import_step(
+                "preflight/", html_import=True, headers=self._headers(), json=payload, timeout=self.timeout,
+            )
+            if pre.get("errors"):
+                raise RuntimeError("html-embed 预检未通过，未创建导入任务。")
+            count = pre.get("html_embed_count")
+            if type(count) is not int or count <= 0 or count != len(scanned.html_embeds):
+                raise RuntimeError("html-embed 预检未确认匹配的 html_embed_count，未创建导入任务。")
+            plan_token = pre.get("plan_token")
+            if not isinstance(plan_token, str) or not plan_token.strip():
+                raise RuntimeError("html-embed 预检缺少有效 plan_token，未创建导入任务。")
+            if scanned.assets and pre.get("html_embed_media_supported") is not True:
+                raise RuntimeError("html-embed 预检未明确确认图片支持（html_embed_media_supported），未创建导入任务。")
 
-        idem = idempotency_key.strip() or f"mdimp-{uuid.uuid4().hex}"
-        manifest_assets = self.build_assets_manifest(scanned)
-        job_resp = requests.post(
-            self._api("jobs/"),
+            # Reuse a job only for the same destination and inputs, after a fresh preflight.
+            frozen_input = json.dumps([self.site_url, payload], sort_keys=True, ensure_ascii=False)
+            digest = hashlib.sha256(frozen_input.encode("utf-8")).hexdigest()
+            checkpoint_fields["html_input_digest"] = digest
+            if resume_html_checkpoint and not idem:
+                checkpoint = load_session_checkpoint(scanned.markdown_path) or {}
+                saved_key = checkpoint.get("idempotency_key")
+                if checkpoint.get("html_input_digest") == digest and isinstance(saved_key, str):
+                    idem = saved_key.strip()
+        else:
+            pre = self.preflight(type_key=type_key, parent_id=parent_id, scanned=scanned, edits=edits)
+            if pre.get("errors"):
+                msgs = [e.get("message", "") for e in pre["errors"]]
+                raise RuntimeError("预检未通过: " + "；".join(msgs))
+            plan_token = pre["plan_token"]
+            payload = self._build_import_payload(type_key, parent_id, scanned, edits)
+
+        idem = idem or f"mdimp-{uuid.uuid4().hex}"
+        job_data = self._post_import_step(
+            "jobs/",
+            html_import=html_import,
             headers=self._headers({"Idempotency-Key": idem}),
-            json={
-                "plan_token": plan_token,
-                "type_key": type_key,
-                "parent_id": parent_id,
-                "source_name": scanned.source_name,
-                "markdown": scanned.raw_text,
-                "assets": manifest_assets,
-                "edits": edits or {},
-            },
+            json={"plan_token": plan_token, **payload},
             timeout=self.timeout,
         )
-        job_data = self._raise_for_api_error(job_resp)
         job_id = job_data["job_id"]
         save_session_checkpoint(
             scanned.markdown_path,
@@ -264,6 +351,7 @@ class MarkdownImportClient:
                 "type_key": type_key,
                 "parent_id": parent_id,
                 "status": job_data.get("status"),
+                **checkpoint_fields,
             },
         )
 
@@ -275,23 +363,23 @@ class MarkdownImportClient:
                     progress_cb("skipped", idx, total)
                 continue
             with asset.local_path.open("rb") as fh:
-                up_resp = requests.post(
-                    self._api(f"jobs/{job_id}/assets/"),
+                self._post_import_step(
+                    f"jobs/{job_id}/assets/",
+                    html_import=html_import,
                     headers=self._headers(),
                     data={"asset_key": asset.asset_key},
                     files={"file": (asset.local_path.name, fh)},
                     timeout=max(self.timeout, 120.0),
                 )
-            self._raise_for_api_error(up_resp)
             if progress_cb:
                 progress_cb("uploaded", idx, total)
 
-        commit_resp = requests.post(
-            self._api(f"jobs/{job_id}/commit/"),
+        res = self._post_import_step(
+            f"jobs/{job_id}/commit/",
+            html_import=html_import,
             headers=self._headers(),
             timeout=max(self.timeout, 60.0),
         )
-        res = self._raise_for_api_error(commit_resp)
         save_session_checkpoint(
             scanned.markdown_path,
             {
@@ -301,6 +389,7 @@ class MarkdownImportClient:
                 "parent_id": parent_id,
                 "status": res.get("status"),
                 "page_id": res.get("page_id"),
+                **checkpoint_fields,
             },
         )
         res["publish_blockers"] = pre.get("publish_blockers", [])

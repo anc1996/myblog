@@ -12,7 +12,10 @@ BlogPage 与 BlogIndexPage 核心业务模型。
 8. 严密页面树层级约束 parent_page_types / subpage_types。
 """
 
-from django.db import models
+from contextlib import contextmanager
+
+from django.contrib.auth import get_user_model
+from django.db import models, transaction
 from django.utils import timezone
 from django.utils.safestring import mark_safe
 from modelcluster.fields import ParentalKey
@@ -23,6 +26,13 @@ from wagtail.fields import RichTextField, StreamField
 from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel
 
 from content_lifecycle.models import CustomBasePage
+from content_blocks.blocks.interactive_html import (
+    in_production_interactive_html_import_scope,
+    interactive_html_dev_trial_enabled,
+    interactive_html_trial_enabled,
+    is_interactive_html_superuser,
+    production_interactive_html_draft_enabled,
+)
 from content_blocks.blocks.rich_text import (
     DEFAULT_RICH_TEXT_FEATURES,
     extract_richtext_field_media_refs,
@@ -31,7 +41,15 @@ from content_blocks.blocks.rich_text import (
 from media_library.models import CustomImage
 from people.models import Person
 from discovery.listing import HierarchicalListingMixin, ListingPolicy
-from blog.blocks import BlogIntroBlocks, BlogBodyBlocks
+from blog.blocks import (
+    BlogIntroBlocks,
+    BlogBodyBlocks,
+    InteractiveHTMLUnavailable,
+    has_interactive_html,
+    interactive_html_values,
+    reject_interactive_html,
+)
+from blog.forms import BlogTrialPageAdminForm
 
 
 CONTRIBUTION_ROLE_CHOICES = [
@@ -194,6 +212,8 @@ class BlogPage(CustomBasePage):
     intro = StreamField(BlogIntroBlocks(), use_json_field=True, blank=True, verbose_name="文章简介")
     body = StreamField(BlogBodyBlocks(), use_json_field=True, blank=True, verbose_name="正文积木")
 
+    base_form_class = BlogTrialPageAdminForm
+
     # 页面树层级约束：可在首页、栏目页或作为子文章系列在其他文章下创建
     parent_page_types = [
         "home.HomePage",
@@ -218,6 +238,100 @@ class BlogPage(CustomBasePage):
         verbose_name = "博客文章"
         verbose_name_plural = "博客文章"
 
+    @contextmanager
+    def interactive_html_write_as(self, user):
+        """Bind the authenticated action, not the page's owner, to plain save()."""
+        previous = getattr(self, "_interactive_html_actor", None)
+        self._interactive_html_actor = user
+        try:
+            yield
+        finally:
+            self._interactive_html_actor = previous
+
+    def _revision_has_interactive_html(self, revision):
+        """Classify the selected snapshot, not the dehydrated page row."""
+        from json import loads
+
+        try:
+            content = revision.content if isinstance(revision.content, dict) else loads(revision.content)
+            if (content.get("_contains_interactive_html") is True
+                    or has_interactive_html(content.get("body"))
+                    or has_interactive_html(content.get("intro"))):
+                return True
+            if content.get("_contains_interactive_html") is False:
+                return False  # Written only together with the verified immutable pointers.
+            # Revisions created before the marker must be classified from MongoDB.
+            if "_external_field_pointers" in content:
+                return has_interactive_html(self.with_content_json(content).body)
+            return False
+        except Exception as exc:
+            raise InteractiveHTMLUnavailable("无法核对历史版本的交互式 HTML，已拒绝操作。") from exc
+
+    def has_protected_interactive_html(self, *, revision=None, include_history=False, include_live=False):
+        if revision is not None:
+            return self._revision_has_interactive_html(revision)
+        if has_interactive_html(self.body) or has_interactive_html(self.intro):
+            return True
+        if self._state.adding:
+            return False
+
+        from wagtail.models import Revision
+
+        revisions = Revision.objects.for_instance(self).only("id", "content")
+        if include_history:
+            return any(self._revision_has_interactive_html(item) for item in revisions.iterator())
+
+        # A stale Page instance must not be allowed to overwrite a newer protected draft.
+        state = Page.objects.filter(pk=self.pk).values_list("latest_revision_id", "live_revision_id").first()
+        if state is None:
+            raise InteractiveHTMLUnavailable("无法核对页面的当前版本，已拒绝操作。")
+        ids = {item for item in (state if include_live else state[:1]) if item is not None}
+        if not ids:
+            return False
+        selected = list(revisions.filter(pk__in=ids))
+        if len(selected) != len(ids):
+            raise InteractiveHTMLUnavailable("无法核对页面的当前版本，已拒绝操作。")
+        return any(self._revision_has_interactive_html(item) for item in selected)
+
+    def _guard_interactive_html_write(self, user, *, approved_go_live_at=None):
+        reject_interactive_html(self.intro)
+        values = list(interactive_html_values(self.body))
+        if not values and not self.has_protected_interactive_html():
+            return
+        if not (interactive_html_dev_trial_enabled() or (
+            production_interactive_html_draft_enabled() and in_production_interactive_html_import_scope()
+        )):
+            raise InteractiveHTMLUnavailable("只允许在已授权的导入中保存交互式 HTML 草稿。")
+        if not (
+            is_interactive_html_superuser(user)
+            and get_user_model()._default_manager.filter(
+                pk=user.pk, is_active=True, is_superuser=True,
+            ).exists()
+        ):
+            raise InteractiveHTMLUnavailable("只有已登录且仍有效的超级用户可以保存交互式 HTML 草稿。")
+        if self.live or self.live_revision_id or self.alias_of_id or self.go_live_at or approved_go_live_at:
+            raise InteractiveHTMLUnavailable("交互式 HTML 仅允许保存为独立、未排期的草稿。")
+        block = self._meta.get_field("body").stream_block.child_blocks["interactive_html"]
+        if any(not block.validate_value(value).is_valid for value in values):
+            raise InteractiveHTMLUnavailable("交互式 HTML 正文未通过审核。")
+
+    def guard_draft_trial_read(self, user, *, editing=False):
+        if (getattr(self, "_protected_interactive_html_revision", False)
+                or has_interactive_html(self.body) or has_interactive_html(self.intro)) and not (
+            (interactive_html_dev_trial_enabled() if editing else interactive_html_trial_enabled())
+            and is_interactive_html_superuser(user)
+        ):
+            raise InteractiveHTMLUnavailable("交互式 HTML 草稿仅允许有效的超级用户在开启预览时查看；生产仅可导入。")
+
+    def serve_preview(self, request, mode_name):
+        self.guard_draft_trial_read(getattr(request, "user", None))
+        return super().serve_preview(request, mode_name)
+
+    def validate_for_publish(self, user=None, revision=None):
+        if self.has_protected_interactive_html(revision=revision):
+            raise InteractiveHTMLUnavailable("含交互式 HTML 的版本禁止发布或排期。")
+        return super().validate_for_publish(user=user, revision=revision)
+
     def hydrate_from_mongo(self, access_context=None):
         """
         方案 A【彻底脱水模式】：从 MongoDB 按生效版本指针精准水合恢复 intro 与 body 积木。
@@ -237,6 +351,9 @@ class BlogPage(CustomBasePage):
                 if data.get("body"):
                     body_block = BlogBodyBlocks()
                     self.body = body_block.to_python(data["body"])
+        except InteractiveHTMLUnavailable:
+            # Do not let an editor save an empty replacement for an unsupported body.
+            raise
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("Failed to hydrate page %s from MongoDB: %s", self.id, exc)
@@ -263,18 +380,25 @@ class BlogPage(CustomBasePage):
         """
         raw_intro = self.intro
         raw_body = self.body
-        if clean:
-            if getattr(self, "live", False):
-                self.full_clean()
-            else:
-                self.minimal_clean()
-        try:
-            self.intro = []
-            self.body = []
-            return super().save(clean=False, *args, **kwargs)
-        finally:
-            self.intro = raw_intro
-            self.body = raw_body
+        actor = getattr(self, "_interactive_html_actor", None)
+        if self._state.adding:
+            self._guard_interactive_html_write(actor)
+        with transaction.atomic():
+            if not self._state.adding:
+                Page.objects.select_for_update().filter(pk=self.pk).exists()
+                self._guard_interactive_html_write(actor)
+            if clean:
+                if self.live:
+                    self.full_clean()
+                else:
+                    self.minimal_clean()
+            try:
+                self.intro = []
+                self.body = []
+                return super().save(clean=False, *args, **kwargs)
+            finally:
+                self.intro = raw_intro
+                self.body = raw_body
 
     def serializable_data(self):
         """Revision 序列化前即执行脱水，防止大正文进入 wagtailcore_revision.content 首次写入。"""
@@ -301,6 +425,9 @@ class BlogPage(CustomBasePage):
         obj = super().with_content_json(content)
 
         pointers_list = content_dict.get("_external_field_pointers", [])
+        reject_interactive_html(content_dict.get("intro"))
+        if not isinstance(pointers_list, list):
+            raise InteractiveHTMLUnavailable("交互式 HTML 保护检查：外置版本指针无效。")
         if pointers_list:
             store = None
             try:
@@ -317,6 +444,11 @@ class BlogPage(CustomBasePage):
                         version_id=version_id,
                         expected_hash=expected_hash,
                     )
+                    if field_name in {"intro", "body"}:
+                        if not isinstance(res.payload, list):
+                            raise InteractiveHTMLUnavailable("无法核对试导草稿的外置正文。")
+                        if field_name == "intro":
+                            reject_interactive_html(res.payload)
                     if field_name == "intro" and res.payload:
                         obj.intro = BlogIntroBlocks().to_python(res.payload)
                     elif field_name == "body" and res.payload:
@@ -325,6 +457,7 @@ class BlogPage(CustomBasePage):
                 if store:
                     store.close()
 
+        obj._protected_interactive_html_revision = content_dict.get("_contains_interactive_html") is True
         obj._hydrated_from_revision = True
         return obj
 
@@ -345,14 +478,23 @@ class BlogPage(CustomBasePage):
         """
         raw_intro = self.intro
         raw_body = self.body
+        contains_interactive_html = has_interactive_html(raw_body)
+        # Reject unauthorized unsaved objects before opening a database transaction.
+        if self._state.adding:
+            self._guard_interactive_html_write(user, approved_go_live_at=approved_go_live_at)
 
         # 安全防线：严禁原地覆写已上线的正式版本或排期发布版本
         if overwrite_revision:
-            if overwrite_revision.id == self.live_revision_id or getattr(overwrite_revision, "approved_go_live_at", None) is not None:
+            if (overwrite_revision.id == self.live_revision_id
+                    or overwrite_revision.approved_go_live_at is not None
+                    or self._revision_has_interactive_html(overwrite_revision)):
                 overwrite_revision = None
 
-        from django.db import transaction
         with transaction.atomic():
+            # Serialize the persisted protection check with latest_revision updates.
+            if not self._state.adding:
+                Page.objects.select_for_update().filter(pk=self.pk).exists()
+                self._guard_interactive_html_write(user, approved_go_live_at=approved_go_live_at)
             old_latest_rev = getattr(self, "latest_revision", None)
             old_latest_rev_id = getattr(self, "latest_revision_id", None)
             old_latest_rev_time = getattr(self, "latest_revision_created_at", None)
@@ -361,26 +503,59 @@ class BlogPage(CustomBasePage):
             store = None
 
             try:
-                revision = super().save_revision(
-                    user=user,
-                    approved_go_live_at=approved_go_live_at,
-                    changed=changed,
-                    log_action=log_action,
-                    previous_revision=previous_revision,
-                    clean=clean,
-                    overwrite_revision=overwrite_revision,
-                    **kwargs,
-                )
                 import json
                 import uuid
                 from external_content.store import MongoContentStore
                 from external_content.revision import bind_pointers_to_revision_content
 
-                store = MongoContentStore()
                 doc_uuid = self.document_uuid
                 pointers = []
                 prepared = getattr(self, "_prepared_external_pointers", None)
-                if prepared:
+                # An empty ETL list means no reusable snapshots. For protected drafts,
+                # an explicitly supplied list must still account for every nonempty field.
+                if not prepared and not contains_interactive_html:
+                    prepared = None
+                if prepared is not None:
+                    candidates = {"intro": raw_intro, "body": raw_body}
+                    if contains_interactive_html:
+                        expected_fields = sorted(name for name, body in candidates.items() if body)
+                        if sorted(ptr.field_name for ptr in prepared) != expected_fields:
+                            raise InteractiveHTMLUnavailable("准备好的外置字段与当前草稿不一致。")
+                    store = MongoContentStore()
+                    for ptr in prepared:
+                        if str(ptr.document_uuid) != str(doc_uuid):
+                            raise ValueError("Prepared pointer document_uuid mismatch for BlogPage")
+                        payload = store.get_field_version(
+                            document_uuid=doc_uuid,
+                            field_name=ptr.field_name,
+                            version_id=ptr.version_id,
+                            expected_hash=ptr.content_hash,
+                        ).payload
+                        if not isinstance(payload, list):
+                            raise InteractiveHTMLUnavailable("准备好的外置正文与当前草稿不一致。")
+                        if contains_interactive_html:
+                            # Compare before Wagtail expands defaults during revision validation.
+                            if payload != candidates[ptr.field_name].get_prep_value():
+                                raise InteractiveHTMLUnavailable("准备好的外置正文与当前草稿不一致。")
+                        else:
+                            # Legacy ETL snapshots need not match Wagtail's generated IDs/defaults,
+                            # but a prepared pointer must never hide HTML from the revision marker.
+                            reject_interactive_html(payload)
+
+                with self.interactive_html_write_as(user):
+                    revision = super().save_revision(
+                        user=user,
+                        approved_go_live_at=approved_go_live_at,
+                        changed=changed,
+                        log_action=log_action,
+                        previous_revision=previous_revision,
+                        clean=clean,
+                        overwrite_revision=overwrite_revision,
+                        **kwargs,
+                    )
+                if store is None:
+                    store = MongoContentStore()
+                if prepared is not None:
                     for ptr in prepared:
                         if str(ptr.document_uuid) != str(doc_uuid):
                             raise ValueError("Prepared pointer document_uuid mismatch for BlogPage")
@@ -418,6 +593,7 @@ class BlogPage(CustomBasePage):
                 # 彻底脱水：PostgreSQL Revision 仅存指针，不存大 JSON
                 content_dict["intro"] = []
                 content_dict["body"] = []
+                content_dict["_contains_interactive_html"] = contains_interactive_html
                 revision.content = content_dict
                 revision.save(update_fields=["content"])
 
@@ -455,6 +631,9 @@ class BlogPage(CustomBasePage):
             mode = AccessMode.PREVIEW_DRAFT if is_preview else AccessMode.PUBLIC
             ctx = AccessContext(user=getattr(request, "user", None), mode=mode)
             self.hydrate_from_mongo(access_context=ctx)
+
+        if getattr(request, "is_preview", False):
+            self.guard_draft_trial_read(getattr(request, "user", None))
 
         context = super().get_context(request, *args, **kwargs)
         # 1. 真实有效面包屑导航 (过滤回收节点与根节点)

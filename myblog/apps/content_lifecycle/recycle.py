@@ -22,7 +22,7 @@ from django.utils import timezone
 from wagtail.actions.unpublish_page import UnpublishPageAction
 from wagtail.models import Page, Revision
 
-from content_lifecycle.models import RecycleBatch, RecycleEntry
+from content_lifecycle.models import RecycleBatch, RecycleEntry, guard_draft_trial_action
 from content_lifecycle.guard import content_mutation_guard
 from content_lifecycle.permissions import is_page_or_ancestor_recycled, user_is_restricted_author_for_page
 from external_content.models import OutboxEvent
@@ -104,6 +104,9 @@ class RecycleService:
                 for node in all_nodes:
                     if node.live and not node.permissions_for_user(actor).can_unpublish():
                         raise PermissionDenied(f"当前用户无权下架待回收页面 '{node.title}'。")
+
+            for node in all_nodes:
+                guard_draft_trial_action(node, "recycle", include_live=True)
 
             # 创建回收操作批次
             batch = RecycleBatch.objects.create(
@@ -389,6 +392,7 @@ class RecycleService:
                     snapshot_rev = Revision.objects.filter(id=entry.snapshot_revision_id).first()
                     if not snapshot_rev:
                         raise ValidationError(f"页面 ID={entry.page_id} 核心回收快照已损坏或丢失，拒绝恢复！")
+                    guard_draft_trial_action(page, "restore", revision=snapshot_rev)
                     try:
                         snapshot_obj = snapshot_rev.as_object()
                     except Exception as exc:
@@ -410,6 +414,8 @@ class RecycleService:
                     page = Page.objects.get(id=entry.page_id).specific
                 else:
                     page.slug = resolved_slug
+
+                guard_draft_trial_action(page, "restore", include_live=True)
 
                 # 恢复为绝对安全的未发布草稿态
                 page.is_recycled = False
@@ -595,6 +601,8 @@ class RecycleService:
 
             descendants = list(page.get_descendants().select_related())
             all_nodes = [page] + [d.specific for d in descendants]
+            for node in all_nodes:
+                guard_draft_trial_action(node, "purge", include_history=True)
             purged_summaries = []
 
             from content_lifecycle.models import authorize_physical_purge

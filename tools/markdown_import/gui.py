@@ -808,6 +808,7 @@ class MarkdownImportWizardApp(tk.Tk):
             for b in self.scanned.blocked_paths:
                 self._log(f"  [路径拦截] {b}")
         except Exception as exc:
+            self.scanned = None
             messagebox.showerror("扫描失败", str(exc))
 
     def _collect_edits(self) -> dict[str, Any]:

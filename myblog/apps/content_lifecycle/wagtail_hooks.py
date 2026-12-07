@@ -21,7 +21,7 @@ from wagtail.admin import messages
 from wagtail.admin.viewsets.model import ModelViewSet
 from wagtail.models import Page
 from wagtail.signals import init_new_page
-from content_lifecycle.models import CustomBasePage, RecycleBatch, RecycleEntry
+from content_lifecycle.models import CustomBasePage, RecycleBatch, RecycleEntry, guard_draft_trial_action
 from content_lifecycle.permissions import (
     _exclude_recycled_subtrees_q,
     _get_recycled_path_prefixes,
@@ -403,6 +403,8 @@ def hydrate_source_before_convert_alias(request, page):
     if alias_of is None:
         return None
     source = alias_of.specific
+    guard_draft_trial_action(source, "convert_alias", include_live=True)
+    guard_draft_trial_action(page, "convert_alias", include_live=True)
     from content_lifecycle.views import _ensure_page_hydrated
 
     _ensure_page_hydrated(source, force_public=bool(getattr(source, "live", False)))
@@ -415,6 +417,9 @@ def hydrate_source_before_convert_alias(request, page):
 @hooks.register("before_copy_page")
 def guard_restricted_author_copy(request, page):
     """通用复制门禁：禁止受限作者创建 Alias 别名或直接复制上线。"""
+    guard_draft_trial_action(
+        page, "copy", recursive=request.method == "POST" and bool(request.POST.get("copy_subpages")),
+    )
     if user_is_restricted_author_for_page(request.user, page):
         if not page.permissions_for_user(request.user).can_copy():
             raise PermissionDenied("无权复制此页面。")

@@ -9,8 +9,10 @@
 
 import base64
 from dataclasses import asdict
+from functools import wraps
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -21,11 +23,12 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import DatabaseError
+from django.db import DatabaseError, transaction
 from django.http import Http404, HttpResponse, JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from taggit.models import Tag
 from wagtail.models import Site
@@ -38,7 +41,7 @@ from .auth import (
     exchange_pair_code,
     resolve_request_site,
 )
-from .models import ImportAsset, ImportJob
+from .models import ImportJob
 from .permissions import list_allowed_parents, resolve_model_from_label, validate_import_target_parent
 from .registry import get_import_adapter, list_import_adapters
 from .services import (
@@ -49,8 +52,13 @@ from .services import (
     build_preflight_payload,
     commit_import_job,
     create_or_get_import_job,
+    ensure_import_job_accepts_media,
+    get_import_asset_for_upload,
     upload_import_asset,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 def _error_response(code: str, message: str, *, status: int = 400, fields: dict[str, Any] | None = None, retryable: bool = False) -> JsonResponse:
@@ -65,15 +73,41 @@ def _error_response(code: str, message: str, *, status: int = 400, fields: dict[
     )
 
 
-def _enforce_auth_and_csrf(request, *, require_csrf_for_session: bool = True):
+def _check_session_csrf(request):
     has_auth_header = bool((request.META.get("HTTP_AUTHORIZATION") or "").strip())
-    if not has_auth_header and require_csrf_for_session and request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
+    if not has_auth_header and request.method not in ("GET", "HEAD", "OPTIONS", "TRACE"):
         csrf_check = CsrfViewMiddleware(lambda r: None).process_view(request, None, (), {})
         if csrf_check is not None:
             raise PermissionDenied("CSRF 校验未通过。")
+
+
+def _enforce_auth_and_csrf(request, *, require_csrf_for_session: bool = True):
+    if require_csrf_for_session:
+        _check_session_csrf(request)
     return authenticate_import_request(request)
 
 
+def _import_json_error_boundary(view):
+    @wraps(view)
+    @sensitive_post_parameters()
+    @sensitive_variables()
+    def wrapped(request, *args, **kwargs):
+        try:
+            return view(request, *args, **kwargs)
+        except Exception as exc:
+            return _unexpected_import_error(view.__name__, exc)
+
+    return wrapped
+
+
+def _unexpected_import_error(operation, exc):
+    # DEBUG ignores normal traceback redaction. Do not report raw JSON, DB
+    # error text (which can contain it), or locals.
+    logger.error("Markdown import operation %s failed (%s).", operation, type(exc).__name__)
+    return _error_response("import_failed", "导入暂未完成，请联系管理员确认作业状态。", status=500)
+
+
+@sensitive_variables()
 def _parse_json_body(request) -> dict[str, Any]:
     try:
         raw = (request.body or b"{}").decode("utf-8")
@@ -221,6 +255,8 @@ def userscript_public_view(request):
 @csrf_exempt
 @never_cache
 @require_POST
+@_import_json_error_boundary
+@sensitive_variables()
 def preflight_view(request):
     try:
         actor, site, _ = _enforce_auth_and_csrf(request)
@@ -236,6 +272,8 @@ def preflight_view(request):
 @csrf_exempt
 @never_cache
 @require_POST
+@_import_json_error_boundary
+@sensitive_variables()
 def jobs_create_view(request):
     try:
         actor, site, _ = _enforce_auth_and_csrf(request)
@@ -301,9 +339,17 @@ def job_detail_view(request, job_id: uuid.UUID):
 @csrf_exempt
 @never_cache
 @require_http_methods(["PUT", "POST"])
+@_import_json_error_boundary
+@sensitive_variables()
 def job_asset_upload_view(request, job_id: uuid.UUID):
     try:
-        actor, _, _ = _enforce_auth_and_csrf(request)
+        # Session CSRF checks can themselves parse multipart and spool a file.
+        # Check ownership and trial eligibility before reading the request body.
+        actor, site, _ = _enforce_auth_and_csrf(request, require_csrf_for_session=False)
+        job = ImportJob.objects.filter(job_id=job_id, actor=actor).first()
+        trial_manifest = ensure_import_job_accepts_media(actor=actor, site=site, job=job)
+        _check_session_csrf(request)
+
         content_type = (request.content_type or "").lower()
         if "application/json" in content_type:
             # 兼容 AdGuard 等既无法可靠序列化 FormData、单次 GM_xmlhttpRequest 又有约 64 KiB 负载上限的扩展环境：
@@ -335,50 +381,53 @@ def job_asset_upload_view(request, job_id: uuid.UUID):
                     return _error_response("invalid_chunk_index", "分片索引超出合法范围。", status=422)
                 if len(raw_bytes) > 64 * 1024:
                     return _error_response("chunk_too_large", "单个 Base64 分片大小超过 64 KiB 上限。", status=413)
-                job = ImportJob.objects.filter(job_id=job_id, actor=actor).first()
-                if not job:
-                    return _error_response("job_not_found", "导入作业不存在。", status=404)
-                asset_meta = ImportAsset.objects.filter(job=job, asset_key=asset_key).first()
-                if not asset_meta:
-                    return _error_response("asset_not_in_manifest", f"资源不在已确认清单中: {asset_key}", status=422)
-
-                chunk_dir = Path(tempfile.gettempdir()) / "myblog_md_import_chunks"
-                chunk_dir.mkdir(parents=True, exist_ok=True)
-                key_hash = hashlib.sha256(asset_key.encode("utf-8")).hexdigest()[:24]
-                part_path = chunk_dir / f"{job.job_id.hex}_{key_hash}.part"
-
-                if chunk_index == 0:
-                    if len(raw_bytes) > asset_meta.expected_size:
-                        return _error_response("asset_size_mismatch", f"文件大小超出预检声明: {asset_key}", status=422)
-                    part_path.write_bytes(raw_bytes)
-                    current_size = len(raw_bytes)
-                else:
-                    if not part_path.is_file():
-                        return _error_response("chunk_missing_prefix", "缺少前置分片，请重新上传该资源。", status=409)
-                    existing_size = part_path.stat().st_size
-                    if chunk_offset != existing_size:
-                        part_path.unlink(missing_ok=True)
-                        return _error_response("chunk_offset_mismatch", "分片偏移不一致，请重试上传。", status=409)
-                    if existing_size + len(raw_bytes) > asset_meta.expected_size:
-                        part_path.unlink(missing_ok=True)
-                        return _error_response("asset_size_mismatch", f"累计分片大小超出预检声明: {asset_key}", status=422)
-                    with part_path.open("ab") as fh:
-                        fh.write(raw_bytes)
-                    current_size = existing_size + len(raw_bytes)
-
-                if chunk_index + 1 < total_chunks:
-                    return JsonResponse(
-                        {
-                            "asset_key": asset_key,
-                            "chunk_received": chunk_index,
-                            "total_chunks": total_chunks,
-                            "bytes_received": current_size,
-                        }
+                # Trial parts also write to disk. Use the same job-first lock order as final upload.
+                with transaction.atomic():
+                    locked_job = ImportJob.objects.select_for_update().filter(job_id=job_id).first()
+                    locked_manifest = ensure_import_job_accepts_media(
+                        actor=actor, site=site, job=locked_job, before_write=True,
                     )
-                try:
-                    raw_bytes = part_path.read_bytes()
-                finally:
-                    part_path.unlink(missing_ok=True)
+                    if locked_manifest != trial_manifest:
+                        raise ImportServiceError("plan_input_changed", "冻结的导入内容已变化，请重新预检。", status=409)
+                    asset_meta = get_import_asset_for_upload(locked_job, asset_key, locked_manifest, filename=filename)
+                    if chunk_index == 0 and len(raw_bytes) > asset_meta.expected_size:
+                        return _error_response("asset_size_mismatch", f"文件大小超出预检声明: {asset_key}", status=422)
+
+                    chunk_dir = Path(tempfile.gettempdir()) / "myblog_md_import_chunks"
+                    chunk_dir.mkdir(parents=True, exist_ok=True)
+                    key_hash = hashlib.sha256(asset_key.encode("utf-8")).hexdigest()[:24]
+                    part_path = chunk_dir / f"{job.job_id.hex}_{key_hash}.part"
+
+                    if chunk_index == 0:
+                        part_path.write_bytes(raw_bytes)
+                        current_size = len(raw_bytes)
+                    else:
+                        if not part_path.is_file():
+                            return _error_response("chunk_missing_prefix", "缺少前置分片，请重新上传该资源。", status=409)
+                        existing_size = part_path.stat().st_size
+                        if chunk_offset != existing_size:
+                            part_path.unlink(missing_ok=True)
+                            return _error_response("chunk_offset_mismatch", "分片偏移不一致，请重试上传。", status=409)
+                        if existing_size + len(raw_bytes) > asset_meta.expected_size:
+                            part_path.unlink(missing_ok=True)
+                            return _error_response("asset_size_mismatch", f"累计分片大小超出预检声明: {asset_key}", status=422)
+                        with part_path.open("ab") as fh:
+                            fh.write(raw_bytes)
+                        current_size = existing_size + len(raw_bytes)
+
+                    if chunk_index + 1 < total_chunks:
+                        return JsonResponse(
+                            {
+                                "asset_key": asset_key,
+                                "chunk_received": chunk_index,
+                                "total_chunks": total_chunks,
+                                "bytes_received": current_size,
+                            }
+                        )
+                    try:
+                        raw_bytes = part_path.read_bytes()
+                    finally:
+                        part_path.unlink(missing_ok=True)
 
             uploaded_file = SimpleUploadedFile(filename, raw_bytes, content_type=file_ct)
         else:
@@ -388,6 +437,7 @@ def job_asset_upload_view(request, job_id: uuid.UUID):
             uploaded_file = request.FILES.get("file")
         asset_row = upload_import_asset(
             actor=actor,
+            site=site,
             job_id=job_id,
             asset_key=asset_key,
             uploaded_file=uploaded_file,
@@ -410,7 +460,10 @@ def job_asset_upload_view(request, job_id: uuid.UUID):
 @csrf_exempt
 @never_cache
 @require_POST
+@sensitive_post_parameters()
+@sensitive_variables()
 def job_commit_view(request, job_id: uuid.UUID):
+    actor = site = None
     try:
         actor, site, _ = _enforce_auth_and_csrf(request)
         res = commit_import_job(actor=actor, site=site, job_id=job_id)
@@ -419,6 +472,21 @@ def job_commit_view(request, job_id: uuid.UUID):
         return _error_response("permission_denied", str(exc), status=403)
     except ImportServiceError as exc:
         return _error_response(exc.code, exc.message, status=exc.status, fields=exc.fields)
+    except Exception as exc:
+        if actor is not None and site is not None:
+            # Only probe on failure. The frozen job marks HTML-embed imports
+            # without loading their source or trusting the commit request body.
+            try:
+                has_html_sources = ImportJob.objects.filter(
+                    job_id=job_id, actor_id=actor.pk, site_id=site.pk, payload_json__has_key="html_sources",
+                ).exists()
+            except Exception:
+                # If the lookup also fails, we cannot rule out sensitive HTML.
+                pass
+            else:
+                if not has_html_sources:
+                    raise
+        return _unexpected_import_error(job_commit_view.__name__, exc)
 
 
 @never_cache

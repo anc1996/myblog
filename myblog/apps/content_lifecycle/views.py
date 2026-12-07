@@ -10,6 +10,8 @@
 6. OwnershipPageViewSet: 替换 Wagtail 默认 PageViewSet，全站 Page 类型自动生效。
 """
 
+from contextlib import nullcontext
+
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.shortcuts import get_object_or_404, redirect
 from django.utils.translation import gettext as _
@@ -21,10 +23,11 @@ from wagtail.admin.views.pages.copy import CopyView
 from wagtail.admin.views.pages.create import AddSubpageView, CreateView
 from wagtail.admin.views.pages.edit import EditView
 from wagtail.admin.views.pages.preview import PreviewOnCreateView, PreviewOnEditView, ViewDraftView
-from wagtail.admin.views.pages.revisions import RevisionsCompareView
+from wagtail.admin.views.pages.revisions import RevisionsCompareView, RevisionsRevertView
 from wagtail.admin.viewsets.pages import PageViewSet
 from wagtail.models import Page
 
+from content_lifecycle.models import guard_draft_trial_action
 from content_lifecycle.permissions import (
     _exclude_recycled_subtrees_q,
     _get_recycled_path_prefixes,
@@ -49,6 +52,22 @@ def _ensure_page_hydrated(page, *, force_public: bool = False):
         page.hydrate_from_mongo(access_context=AccessContext(mode=mode))
         page._hydrated_from_revision = True
     return page
+
+
+def _guard_draft_trial_read(page, user, *, editing=False):
+    guard = getattr(page, "guard_draft_trial_read", None)
+    if guard:
+        guard(user, editing=editing)
+    return page
+
+
+class DraftTrialFormActionMixin:
+    def form_valid(self, form):
+        if self.action_name in {"publish", "submit", "restart_workflow", "perform_workflow_action"}:
+            guard_draft_trial_action(form.instance, self.action_name)
+        write_as = getattr(form.instance, "interactive_html_write_as", None)
+        with write_as(self.request.user) if write_as else nullcontext():
+            return super().form_valid(form)
 
 
 class OwnershipAddSubpageView(AddSubpageView):
@@ -90,7 +109,7 @@ class OwnershipAddSubpageView(AddSubpageView):
         return TemplateView.dispatch(self, request, parent_page_id, *args, **kwargs)
 
 
-class OwnershipCreateView(CreateView):
+class OwnershipCreateView(DraftTrialFormActionMixin, CreateView):
     """服务端创建固定绑定 owner = request.user，防止伪造提交。"""
 
     def _verify_parent_inside_guard(self):
@@ -264,12 +283,17 @@ class OwnershipCopyView(CopyView):
             return super().form_valid(form)
 
 
-class OwnershipEditView(EditView):
+class OwnershipEditView(DraftTrialFormActionMixin, EditView):
     """收口后台编辑视图：通过 specific 调用子类水合逻辑，避免无草稿已发布页打开编辑器正文为空。"""
 
     def get_object(self):
         page = self.real_page_record.specific.get_latest_revision_as_object()
-        return _ensure_page_hydrated(page)
+        return _guard_draft_trial_read(_ensure_page_hydrated(page), self.request.user, editing=True)
+
+
+class OwnershipRevisionsRevertView(DraftTrialFormActionMixin, RevisionsRevertView):
+    def get_object(self):
+        return _guard_draft_trial_read(super().get_object(), self.request.user, editing=True)
 
 
 class OwnershipPreviewOnEditView(PreviewOnEditView):
@@ -287,7 +311,7 @@ class OwnershipPreviewOnEditView(PreviewOnEditView):
         page_perms = page.permissions_for_user(self.request.user)
         if not page_perms.can_edit():
             raise PermissionDenied
-        return page
+        return _guard_draft_trial_read(page, self.request.user, editing=True)
 
 
 class OwnershipViewDraftView(ViewDraftView):
@@ -299,6 +323,7 @@ class OwnershipViewDraftView(ViewDraftView):
         perms = page.permissions_for_user(request.user)
         if not (perms.can_publish() or perms.can_edit()):
             raise PermissionDenied
+        _guard_draft_trial_read(page, request.user)
         try:
             preview_mode = request.GET.get("mode", page.default_preview_mode)
         except IndexError as exc:
@@ -315,8 +340,10 @@ class OwnershipRevisionsCompareView(RevisionsCompareView):
 
     def _get_revision_and_heading(self, revision_id):
         if revision_id == "live" and getattr(self.object, "live_revision", None):
-            return self.object.live_revision.as_object(), _("Live")
-        return super()._get_revision_and_heading(revision_id)
+            page, heading = self.object.live_revision.as_object(), _("Live")
+        else:
+            page, heading = super()._get_revision_and_heading(revision_id)
+        return _guard_draft_trial_read(page, self.request.user, editing=True), heading
 
 
 class OwnershipPageViewSet(PageViewSet):
@@ -331,6 +358,7 @@ class OwnershipPageViewSet(PageViewSet):
     preview_on_edit_view_class = OwnershipPreviewOnEditView
     view_draft_view_class = OwnershipViewDraftView
     revisions_compare_view_class = OwnershipRevisionsCompareView
+    revisions_revert_view_class = OwnershipRevisionsRevertView
 
 
 class RecycleBatchIndexView(generic.IndexView):

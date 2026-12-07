@@ -19,6 +19,9 @@ from discovery.contracts import (
 from people.attribution import extract_raw_author_refs_from_page
 
 
+_INTERACTIVE_HTML_NOTICE = "公开 API 不提供交互内容。"
+
+
 class BlogPageAdapter:
     type_key = "blog_page"
     model_label = "blog.BlogPage"
@@ -130,7 +133,10 @@ class BlogPageAdapter:
             for child in stream_value:
                 block = getattr(child, "block", None)
                 if block and hasattr(block, "extract_text"):
-                    ext = block.extract_text(child.value)
+                    try:
+                        ext = block.extract_text(child.value)
+                    except Exception:
+                        continue  # A broken block must not expose the raw stream or suppress later descriptions.
                     if ext and ext.plain_text:
                         parts.append(ext.plain_text)
                 else:
@@ -140,9 +146,8 @@ class BlogPageAdapter:
                     if clean:
                         parts.append(clean)
         except Exception:
-            v_str = str(stream_value)
-            clean = re.sub(r"<[^>]+>", " ", v_str)
-            parts.append(clean.strip())
+            # Stringifying a lazy stream can render an interactive block (including its srcdoc).
+            pass
         return " \n".join(parts)
 
     def get_api_list_queryset(self, model_cls: Any, request: Any):
@@ -167,6 +172,7 @@ class BlogPageAdapter:
         }
 
     def serialize_api_detail(self, page: Any, request: Any = None) -> dict[str, Any]:
+        from django.utils.html import format_html
         from django.utils.safestring import mark_safe
         from content_blocks.blocks.rich_text import sanitize_block_value_for_public
 
@@ -174,6 +180,11 @@ class BlogPageAdapter:
         blocks_data = []
         rendered_html_parts = []
         for b in page.body:
+            if b.block_type == "interactive_html":
+                # API consumers must not receive executable frames or staff-visible source.
+                blocks_data.append({"type": b.block_type, "value": {"message": _INTERACTIVE_HTML_NOTICE}})
+                rendered_html_parts.append(format_html("<p>{}</p>", _INTERACTIVE_HTML_NOTICE))
+                continue
             val = b.block.get_prep_value(b.value) if hasattr(b.block, "get_prep_value") else b.value
             val = sanitize_block_value_for_public(val, context=block_context)
             blocks_data.append({"type": b.block_type, "value": val})
@@ -187,7 +198,9 @@ class BlogPageAdapter:
         intro_html_parts = []
         if page.intro:
             for ib in page.intro:
-                if hasattr(ib.block, "render_clean"):
+                if ib.block_type == "interactive_html":
+                    ichunk = format_html("<p>{}</p>", _INTERACTIVE_HTML_NOTICE)
+                elif hasattr(ib.block, "render_clean"):
                     ichunk = ib.block.render_clean(ib.value, context=block_context).html
                 else:
                     ichunk = ib.render(context=block_context)
