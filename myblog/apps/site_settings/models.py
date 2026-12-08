@@ -42,7 +42,8 @@ logger = logging.getLogger(__name__)
 THEME_SETTINGS_CACHE_KEY = "site_theme_settings:v1"
 THEME_SETTINGS_CACHE_TTL = 300
 THEME_PALETTE_CHOICES = [
-    ("mist-blue", "雾蓝工程手册（默认）"),
+    ("botanical-editorial", "深林书桌（默认）"),
+    ("mist-blue", "雾蓝工程手册"),
     ("moss-lab", "苔青实验室"),
 ]
 THEME_APPEARANCE_CHOICES = [
@@ -236,7 +237,7 @@ class SiteThemeSettings(BaseGenericSetting):
     default_palette = models.CharField(
         max_length=32,
         choices=THEME_PALETTE_CHOICES,
-        default="mist-blue",
+        default="botanical-editorial",
         verbose_name="默认主题色板",
         help_text="控制全站前台的主题色板风格；每套色板均内置白天与黑夜两套高对比度配色。",
     )
@@ -268,13 +269,13 @@ class SiteThemeSettings(BaseGenericSetting):
     @classmethod
     def default_dict(cls) -> dict:
         return {
-            "default_palette": "mist-blue",
+            "default_palette": "botanical-editorial",
             "default_appearance_mode": "system",
             "version": 1,
         }
 
     def to_cache_dict(self) -> dict:
-        palette = self.default_palette if self.default_palette in ALLOWED_PALETTES else "mist-blue"
+        palette = self.default_palette if self.default_palette in ALLOWED_PALETTES else "botanical-editorial"
         mode = self.default_appearance_mode if self.default_appearance_mode in ALLOWED_APPEARANCE_MODES else "system"
         return {
             "default_palette": palette,
@@ -309,7 +310,7 @@ class SiteThemeSettings(BaseGenericSetting):
     def save(self, *args, **kwargs):
         self.singleton_key = 1
         if self.default_palette not in ALLOWED_PALETTES:
-            self.default_palette = "mist-blue"
+            self.default_palette = "botanical-editorial"
         if self.default_appearance_mode not in ALLOWED_APPEARANCE_MODES:
             self.default_appearance_mode = "system"
         if self.pk:

@@ -1,6 +1,6 @@
 /* ============================================================================
    全站会员身份前台页面公共样式 (login / register / force_password_change / profile)
-   全部使用 tokens.css 语义令牌，完整支持 mist-blue / moss-lab 及白天 / 黑夜模式。
+   全部使用 tokens.css 语义令牌，完整支持 botanical-editorial / mist-blue / moss-lab 及白天 / 黑夜模式。
    ============================================================================ */
 
 .identity-shell {
@@ -20,7 +20,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg, 12px);
   padding: 28px;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--shadow-sm);
 }
 
 .profile-card {
@@ -397,4 +397,21 @@ a.comment-page-link:hover {
   font-size: 0.9rem;
   color: var(--color-text-secondary);
   text-align: center;
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .identity-title,
+  .profile-name,
+  .profile-section-title
+) {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .identity-card,
+  .profile-card
+) {
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
 }

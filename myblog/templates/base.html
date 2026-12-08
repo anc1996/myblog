@@ -49,17 +49,24 @@
         {% endif %}
         {% endblock %}
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="light dark" />
+        <meta name="theme-color" content="#f3f5ef" data-theme-color-meta />
         <script>
             (function(){
                 var STORAGE_KEY="myblog_theme_preference";
                 var PREVIEW_KEY="myblog_preview_theme_mode";
                 var VALID_MODES={system:1,light:1,dark:1};
-                var VALID_PALETTES={"mist-blue":1,"moss-lab":1};
+                var VALID_PALETTES={"botanical-editorial":1,"mist-blue":1,"moss-lab":1};
+                var THEME_COLORS={
+                    "botanical-editorial":{light:"#f3f5ef",dark:"#0f1613"},
+                    "mist-blue":{light:"#eef2f7",dark:"#151b25"},
+                    "moss-lab":{light:"#f0f3ee",dark:"#151e1c"}
+                };
                 var root=document.documentElement;
                 var memPref=null;
                 var memPreview=null;
                 function isInPreview(){return root.getAttribute("data-in-preview")==="1";}
-                function getDefaultPalette(){var p=root.getAttribute("data-default-palette");return VALID_PALETTES[p]?p:"mist-blue";}
+                function getDefaultPalette(){var p=root.getAttribute("data-default-palette");return VALID_PALETTES[p]?p:"botanical-editorial";}
                 function getDefaultMode(){var m=root.getAttribute("data-default-mode");return VALID_MODES[m]?m:"system";}
                 function getSystemTheme(){return(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)?"dark":"light";}
                 function readStorage(storageObj,key){try{return storageObj?storageObj.getItem(key):null;}catch(_e){return null;}}
@@ -106,6 +113,11 @@
                     root.setAttribute("data-theme",st.theme);
                     root.setAttribute("data-theme-mode",st.mode);
                     root.style.colorScheme=st.theme;
+                    var themeColorMeta=document.querySelector("meta[data-theme-color-meta]");
+                    if(themeColorMeta){
+                        var paletteColors=THEME_COLORS[st.palette]||THEME_COLORS["botanical-editorial"];
+                        themeColorMeta.setAttribute("content",paletteColors[st.theme]||paletteColors.light);
+                    }
                     if(!silent&&typeof window.CustomEvent==="function"){
                         try{window.dispatchEvent(new CustomEvent("myblog:theme:change",{detail:st}));}catch(_e){}
                     }
@@ -145,7 +157,7 @@
                 }catch(_e){}
             })();
         </script>
-        <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231d4ed8'/><path d='M9 22V10l7 7 7-7v12' fill='none' stroke='%23ffffff' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+        <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='9' fill='%231d5f4b'/><g fill='none' stroke='%23fbfcf9' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round' transform='translate(5 5) scale(0.92)'><path d='M12 21V9'/><path d='M12 13C7 13 4 9.5 4 5c4.5 0 8 2.8 8 8Z'/><path d='M12 10c4.5 0 8-2.6 8-6-4 0-8 2-8 6Z'/></g></svg>" />
 
         {# Force all links in the live preview panel to be opened in a new tab #}
         {% if request.in_preview_panel %}
@@ -153,9 +165,9 @@
         {% endif %}
 
         {# Global stylesheets: Tokens -> Vendor -> Site CSS -> Page Extra CSS #}
-        <link rel="stylesheet" type="text/css" href="{% static 'css/themes/tokens.css' %}?v=20261126a">
+        <link rel="stylesheet" type="text/css" href="{% static 'css/themes/tokens.css' %}?v=20261208a">
         {% include "includes/_ui_assets_css.html" %}
-        <link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261204a">
+        <link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261208a">
 
         {% block extra_css %}
         {# Override this in templates to add extra stylesheets #}
@@ -187,6 +199,9 @@
                 <div class="site-brand-group">
                     {% include "includes/_site_directory_drawer.html" with directory_tree=site_nav_data.directory_tree %}
                     <a href="{{ site_nav_data.home_url|default:'/' }}" class="site-brand">
+                        <span class="site-brand-mark" aria-hidden="true">
+                            {% include "includes/_ui_icon.html" with name="brand-mark" %}
+                        </span>
                         <span class="site-title">{{ current_site.site_name|default:"myblog" }}</span>
                     </a>
                 </div>

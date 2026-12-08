@@ -47,6 +47,7 @@
   letter-spacing: -0.02em;
   line-height: 1.25;
   color: var(--color-text);
+  text-wrap: balance;
 }
 
 .tag-directory-title .ui-icon {
@@ -62,6 +63,7 @@
   font-size: var(--text-body);
   line-height: 1.65;
   color: var(--color-text-secondary);
+  text-wrap: pretty;
 }
 
 .tag-directory-stat {
@@ -910,4 +912,28 @@
   .tag-type-tab-link {
     transition: none;
   }
+}
+
+:root[data-palette="botanical-editorial"] .tag-directory-header {
+  border-bottom: 1.5px solid var(--color-border-strong);
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .tag-directory-title,
+  .tag-section-title,
+  .tag-missing-title
+) {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .tag-search-card,
+  .tag-alphabet-nav,
+  .tag-popular-section,
+  .tag-missing-shell
+) {
+  border-radius: var(--radius-lg);
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
 }

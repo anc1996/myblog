@@ -114,7 +114,7 @@ class ThemeSettingsModelAndCacheTests(TestCase):
         with CaptureQueriesContext(connection) as ctx:
             cfg = SiteThemeSettings.get_readonly_dict()
 
-        self.assertEqual(cfg["default_palette"], "mist-blue")
+        self.assertEqual(cfg["default_palette"], "botanical-editorial")
         self.assertEqual(cfg["default_appearance_mode"], "system")
         self.assertEqual(SiteThemeSettings.objects.count(), 0)
         for q in ctx.captured_queries:
@@ -162,7 +162,7 @@ class ThemeSettingsModelAndCacheTests(TestCase):
             default_palette="not-a-palette",
             default_appearance_mode="invalid",
         )
-        self.assertEqual(s.default_palette, "mist-blue")
+        self.assertEqual(s.default_palette, "botanical-editorial")
         self.assertEqual(s.default_appearance_mode, "system")
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
@@ -205,8 +205,8 @@ class BaseTemplateAndThemeScriptTests(TestCase):
                 )
 
         html = resp.content.decode("utf-8")
-        self.assertIn('data-palette="mist-blue"', html)
-        self.assertIn('data-default-palette="mist-blue"', html)
+        self.assertIn('data-palette="botanical-editorial"', html)
+        self.assertIn('data-default-palette="botanical-editorial"', html)
         self.assertIn('data-default-mode="system"', html)
         self.assertIn('data-in-preview="0"', html)
 
@@ -270,11 +270,23 @@ class BaseTemplateAndThemeScriptTests(TestCase):
 
 class TokensCssAndContrastTests(TestCase):
     def test_all_four_theme_variants_satisfy_wcag_aa_contrast(self):
-        """两套色板 x 昼夜共 4 种组合的语义前/背景配对均须达到 WCAG 2.2 AA (>= 4.5:1)"""
+        """三套色板 x 昼夜共 6 种组合的语义前/背景配对均须达到 WCAG 2.2 AA (>= 4.5:1)"""
         css_text = (PROJECT_ROOT / "myblog/static/css/themes/tokens.css").read_text(encoding="utf-8")
         blocks = _parse_tokens_css(css_text)
 
         variants = {
+            "botanical-editorial/light": {
+                ":root",
+                ':root[data-palette="mist-blue"]',
+                ':root[data-palette="botanical-editorial"]',
+                ':root[data-palette="botanical-editorial"][data-theme="light"]',
+            },
+            "botanical-editorial/dark": {
+                ":root",
+                ':root[data-palette="mist-blue"]',
+                ':root[data-theme="dark"]',
+                ':root[data-palette="botanical-editorial"][data-theme="dark"]',
+            },
             "mist-blue/light": {
                 ":root",
                 ':root[data-palette="mist-blue"]',

@@ -180,6 +180,21 @@
         {"src": "package/dist/panzoom.min.js", "dest": "panzoom.min.js"},
         {"src": "package/MIT-License.txt", "dest": "LICENSE"}
       ]
+    },
+    "noto-serif-sc": {
+      "npm_package": "@fontsource-variable/noto-serif-sc",
+      "version": "5.3.2",
+      "registry_url": "https://registry.npmjs.org/@fontsource-variable/noto-serif-sc/-/noto-serif-sc-5.3.2.tgz",
+      "integrity_sha512": "lyLl4QZBve6DaVWpw6kyynjzpZibuStPnBZ8ZTS7DzayI0gTChcFk9LTI3X+ptfELSfHaSd5LMeGUsLZ+kZGIA==",
+      "shasum_sha1": "0df7e0a12560f6fdc2ac3e9776d6feb2e42f72b7",
+      "license": "OFL-1.1",
+      "upstream": "https://github.com/fontsource/font-files",
+      "security_note": "Offline variable Noto Serif SC display font subset (unicode-range woff2 chunks, zero external CDN)",
+      "extract": [
+        {"src": "package/index.css", "dest": "index.css"},
+        {"src": "package/files/", "dest": "files/", "recursive": true},
+        {"src": "package/LICENSE", "dest": "LICENSE"}
+      ]
     }
   }
 }

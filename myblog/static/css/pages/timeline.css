@@ -43,6 +43,7 @@
   letter-spacing: -0.02em;
   line-height: 1.25;
   color: var(--color-text);
+  text-wrap: balance;
 }
 
 .timeline-header-title .ui-icon {
@@ -58,6 +59,7 @@
   font-size: var(--text-body);
   line-height: 1.65;
   color: var(--color-text-secondary);
+  text-wrap: pretty;
 }
 
 .timeline-header-stat {
@@ -453,4 +455,27 @@
   .timeline-cal-cell.has-posts {
     transition: none;
   }
+}
+
+:root[data-palette="botanical-editorial"] .timeline-header {
+  border-bottom: 1.5px solid var(--color-border-strong);
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .timeline-header-title,
+  .timeline-drill-title,
+  .timeline-empty-title
+) {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] :is(
+  .timeline-time-travel-bar,
+  .timeline-calendar-card,
+  .timeline-empty-state
+) {
+  border-radius: var(--radius-lg);
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
 }

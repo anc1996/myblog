@@ -5,7 +5,7 @@
      2. 语义令牌 (Semantic)：--color-*，强制前景色与背景色成对定义；
      3. 组件令牌 (Component)：代码块、表格、时间线热力日历等专用域令牌。
    协议属性：
-     - html[data-palette="mist-blue" | "moss-lab"]：控制品牌配色方案；
+     - html[data-palette="botanical-editorial" | "mist-blue" | "moss-lab"]：控制品牌配色方案；
      - html[data-theme="light" | "dark"]：控制当前实际明暗与 color-scheme。
    ============================================================================ */
 
@@ -48,6 +48,25 @@
   --palette-teal-800: #0b4f44;
   --palette-teal-900: #0b4239;
 
+  --palette-forest-50: #fbfcf9;
+  --palette-forest-100: #f3f5ef;
+  --palette-forest-200: #e8eee5;
+  --palette-forest-250: #dfe7dc;
+  --palette-forest-300: #d5dfd6;
+  --palette-forest-400: #b4c4b8;
+  --palette-forest-600: #5d7067;
+  --palette-forest-700: #3c4f46;
+  --palette-forest-800: #16201c;
+  --palette-forest-850: #1d2a25;
+  --palette-forest-900: #0f1613;
+  --palette-forest-950: #16211c;
+  --palette-pine-100: #dcebe3;
+  --palette-pine-300: #76d1b2;
+  --palette-pine-400: #5cc09e;
+  --palette-pine-700: #1d5f4b;
+  --palette-pine-800: #144838;
+  --palette-pine-900: #123b2e;
+
   /* 布局与排版标尺 */
   --space-1: 4px;
   --space-2: 8px;
@@ -63,6 +82,7 @@
   --radius-md: 8px;
   --radius-lg: 12px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-display: var(--font-sans);
 
   /* 统一正文与界面字号令牌 */
   --text-heading: 1.25rem;
@@ -346,6 +366,133 @@
 }
 
 /* ============================================================================
+   默认色板：botanical-editorial（深林书桌）- 白天（Light：晨雾林纸）
+   圆润圆角与离线衬线标题字体仅挂载于本色板作用域，不改变 mist-blue / moss-lab
+   ============================================================================ */
+:root[data-palette="botanical-editorial"],
+:root[data-palette="botanical-editorial"][data-theme="light"] {
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --font-display: "Noto Serif SC Variable", "Songti SC", "STSong", "Source Han Serif SC", Georgia, serif;
+
+  --color-bg: var(--palette-forest-100);
+  --color-surface: var(--palette-forest-50);
+  --color-surface-subtle: var(--palette-forest-200);
+  --color-surface-hover: var(--palette-forest-250);
+  --color-surface-raised: #ffffff;
+  --color-backdrop: rgba(15, 22, 19, 0.56);
+  --color-header-glass: rgba(243, 245, 239, 0.88);
+
+  --shadow-sm: 0 1px 2px rgba(22, 33, 28, 0.04), 0 1px 1px rgba(22, 33, 28, 0.02);
+  --shadow-md: 0 8px 24px rgba(22, 33, 28, 0.08), 0 2px 6px rgba(22, 33, 28, 0.04);
+  --shadow-drawer: 0 20px 44px rgba(15, 22, 19, 0.18);
+
+  --color-border: var(--palette-forest-300);
+  --color-border-strong: var(--palette-forest-400);
+
+  --color-text: var(--palette-forest-950);
+  --color-text-secondary: var(--palette-forest-700);
+  --color-muted: var(--palette-forest-600);
+
+  --color-link: var(--palette-pine-700);
+  --color-link-hover: var(--palette-pine-800);
+  --color-focus: var(--palette-pine-700);
+  --color-focus-ring: rgba(29, 95, 75, 0.18);
+
+  --color-primary: var(--palette-pine-700);
+  --color-on-primary: var(--palette-forest-50);
+  --color-primary-hover: var(--palette-pine-800);
+  --color-primary-soft: var(--palette-pine-100);
+  --color-on-primary-soft: var(--palette-pine-900);
+
+  --hero-bg: linear-gradient(135deg, #1d5f4b 0%, #14332a 100%);
+  --hero-text: #fbfcf9;
+  --hero-desc: #dcebe3;
+  --hero-outline-border: rgba(251, 252, 249, 0.42);
+
+  --code-bg: #edf2ec;
+  --code-header-bg: #e2eae1;
+  --code-border: #cdd8cf;
+  --code-text: #16211c;
+  --code-gutter: #4e5d56;
+  --code-fade-to: #edf2ec;
+
+  --table-head-bg: #e4ece3;
+  --table-head-text: #16211c;
+  --table-stripe-bg: rgba(232, 238, 229, 0.55);
+
+  --cal-heat-1: rgba(29, 95, 75, 0.14);
+  --cal-heat-2: rgba(29, 95, 75, 0.24);
+  --cal-heat-3: rgba(29, 95, 75, 0.36);
+  --cal-heat-4: rgba(29, 95, 75, 0.48);
+  --media-stage-bg: #0f1613;
+  --mermaid-dark-canvas: #16201c;
+
+  color-scheme: light;
+}
+
+/* ============================================================================
+   默认色板：botanical-editorial（深林书桌）- 黑夜（Dark：夜林台灯）
+   ============================================================================ */
+:root[data-palette="botanical-editorial"][data-theme="dark"] {
+  --color-bg: var(--palette-forest-900);
+  --color-surface: var(--palette-forest-800);
+  --color-surface-subtle: var(--palette-forest-850);
+  --color-surface-hover: #25352f;
+  --color-surface-raised: #1b2823;
+  --color-backdrop: rgba(6, 12, 9, 0.74);
+  --color-header-glass: rgba(15, 22, 19, 0.88);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), 0 1px 1px rgba(0, 0, 0, 0.18);
+  --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.26);
+  --shadow-drawer: 0 20px 44px rgba(0, 0, 0, 0.58);
+
+  --color-border: #273730;
+  --color-border-strong: #394e45;
+
+  --color-text: #e5ece8;
+  --color-text-secondary: #b6c6be;
+  --color-muted: #869c91;
+
+  --color-link: var(--palette-pine-400);
+  --color-link-hover: var(--palette-pine-300);
+  --color-focus: var(--palette-pine-400);
+  --color-focus-ring: rgba(92, 192, 158, 0.24);
+
+  --color-primary: var(--palette-pine-400);
+  --color-on-primary: var(--palette-forest-900);
+  --color-primary-hover: var(--palette-pine-300);
+  --color-primary-soft: rgba(92, 192, 158, 0.16);
+  --color-on-primary-soft: #a7f3d0;
+
+  --hero-bg: linear-gradient(135deg, #17332a 0%, #0f1613 100%);
+  --hero-text: #e5ece8;
+  --hero-desc: #b6c6be;
+  --hero-outline-border: rgba(182, 198, 190, 0.48);
+
+  --code-bg: #121a17;
+  --code-header-bg: #1a2520;
+  --code-border: #273730;
+  --code-text: #e5ece8;
+  --code-gutter: #869c91;
+  --code-fade-to: #121a17;
+
+  --table-head-bg: #1d2a25;
+  --table-head-text: #e5ece8;
+  --table-stripe-bg: rgba(29, 42, 37, 0.48);
+
+  --cal-heat-1: rgba(92, 192, 158, 0.16);
+  --cal-heat-2: rgba(92, 192, 158, 0.26);
+  --cal-heat-3: rgba(92, 192, 158, 0.37);
+  --cal-heat-4: rgba(92, 192, 158, 0.48);
+  --media-stage-bg: #0b110e;
+  --mermaid-dark-canvas: #16201c;
+
+  color-scheme: dark;
+}
+
+/* ============================================================================
    无 JavaScript 纯 CSS 系统夜间偏好兜底（仅当根节点未被强制设为 light）
    ============================================================================ */
 @media (prefers-color-scheme: dark) {
@@ -408,6 +555,42 @@
     --color-on-primary-soft: #a7f3d0;
     color-scheme: dark;
   }
+
+  :root[data-palette="botanical-editorial"]:not([data-theme="light"]) {
+    --color-bg: var(--palette-forest-900);
+    --color-surface: var(--palette-forest-800);
+    --color-surface-subtle: var(--palette-forest-850);
+    --color-surface-hover: #25352f;
+    --color-surface-raised: #1b2823;
+    --color-backdrop: rgba(6, 12, 9, 0.74);
+    --color-header-glass: rgba(15, 22, 19, 0.88);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), 0 1px 1px rgba(0, 0, 0, 0.18);
+    --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.26);
+    --shadow-drawer: 0 20px 44px rgba(0, 0, 0, 0.58);
+    --color-border: #273730;
+    --color-border-strong: #394e45;
+    --color-text: #e5ece8;
+    --color-text-secondary: #b6c6be;
+    --color-muted: #869c91;
+    --color-link: var(--palette-pine-400);
+    --color-link-hover: var(--palette-pine-300);
+    --color-focus: var(--palette-pine-400);
+    --color-focus-ring: rgba(92, 192, 158, 0.24);
+    --color-primary: var(--palette-pine-400);
+    --color-on-primary: var(--palette-forest-900);
+    --color-primary-hover: var(--palette-pine-300);
+    --color-primary-soft: rgba(92, 192, 158, 0.16);
+    --color-on-primary-soft: #a7f3d0;
+    --code-bg: #121a17;
+    --code-header-bg: #1a2520;
+    --code-border: #273730;
+    --code-text: #e5ece8;
+    --code-gutter: #869c91;
+    --code-fade-to: #121a17;
+    --table-head-bg: #1d2a25;
+    --table-head-text: #e5ece8;
+    color-scheme: dark;
+  }
 }
 
 /* ============================================================================
@@ -429,7 +612,8 @@
 @media print {
   :root,
   :root[data-theme="dark"],
-  :root[data-palette="moss-lab"][data-theme="dark"] {
+  :root[data-palette="moss-lab"][data-theme="dark"],
+  :root[data-palette="botanical-editorial"][data-theme="dark"] {
     --color-bg: #ffffff;
     --color-surface: #ffffff;
     --color-surface-subtle: #f8fafc;

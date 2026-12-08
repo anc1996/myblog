@@ -83,7 +83,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: 28px 32px 44px 32px;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  box-shadow: var(--shadow-sm);
 }
 
 .detail-main:focus:not(:focus-visible) {
@@ -223,12 +223,12 @@
   width: min(92vw, 380px);
   max-height: 82vh;
   padding: 0;
-  box-shadow: 0 20px 40px rgba(15, 23, 42, 0.25);
+  box-shadow: var(--shadow-drawer);
   overscroll-behavior: contain;
 }
 
 .detail-toc-dialog::backdrop {
-  background: rgba(15, 23, 42, 0.55);
+  background: var(--color-backdrop);
 }
 
 .detail-toc-dialog-inner {
@@ -800,8 +800,19 @@
 .detail-body-section h2,
 .detail-body-section h3,
 .detail-body-section h4,
+.detail-body-section h5,
+.detail-body-section h6,
 .detail-body-section .block-step {
   scroll-margin-top: var(--detail-anchor-offset);
+}
+
+.detail-title,
+.detail-body-section :is(h1, h2, h3, h4) {
+  text-wrap: balance;
+}
+
+.detail-body-section :is(p, blockquote) {
+  text-wrap: pretty;
 }
 
 .detail-body-section h1 {
@@ -1863,7 +1874,7 @@ html[data-vt-right="active"] .detail-edge-dock[data-dock-visible="true"] {
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
   padding: 28px 32px;
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  box-shadow: var(--shadow-sm);
 }
 
 @media (min-width: 1025px) and (max-width: 1279px) {
@@ -2054,8 +2065,8 @@ html[data-vt-right="active"] .detail-edge-dock[data-dock-visible="true"] {
 }
 
 :root[data-theme="dark"] .tutorial-lead-card {
-  background: rgba(14, 165, 233, 0.12);
-  border-color: rgba(56, 189, 248, 0.35);
+  background: var(--color-primary-soft);
+  border-color: var(--color-border-strong);
 }
 
 :root[data-theme="dark"] .tutorial-lead-card .lead-title {
@@ -2183,7 +2194,7 @@ html[data-vt-right="active"] .detail-edge-dock[data-dock-visible="true"] {
   border-radius: var(--radius-lg);
   padding: 24px;
   margin: 28px 0;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  box-shadow: var(--shadow-sm);
 }
 .guide-step-head {
   display: flex;
@@ -2805,4 +2816,86 @@ a.author-co-badge:hover {
   .detail-hero-header {
     padding: 20px 18px 18px 18px;
   }
+}
+
+/* ==========================================================================
+   深林书桌（botanical-editorial）三栏详情页专属精修
+   严格保持三栏 1800px 版心与内容宽度，仅优化纸感表面分层、圆角与衬线主标题
+   ========================================================================== */
+:root[data-palette="botanical-editorial"] :is(
+  .detail-title,
+  .detail-body-section h1,
+  .detail-body-section h2,
+  .detail-toc-heading,
+  .detail-side-heading,
+  .detail-pn-title,
+  .guide-step-title,
+  .detail-info-popover-title
+) {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] .detail-main,
+:root[data-palette="botanical-editorial"] .detail-comments-wrap {
+  border-color: color-mix(in srgb, var(--color-border) 78%, transparent);
+  box-shadow: none;
+}
+
+:root[data-palette="botanical-editorial"] .detail-header {
+  border-bottom: 1.5px solid var(--color-border-strong);
+  padding-bottom: 22px;
+  margin-bottom: 26px;
+}
+
+:root[data-palette="botanical-editorial"] .detail-toc-aside {
+  background: var(--color-surface-subtle);
+  border-color: transparent;
+  border-radius: var(--radius-lg);
+  padding: 18px 16px;
+  box-shadow: none;
+}
+
+:root[data-palette="botanical-editorial"] .detail-toc-link:hover,
+:root[data-palette="botanical-editorial"] .detail-toc-link.is-active,
+:root[data-palette="botanical-editorial"] .detail-toc-link[aria-current="location"] {
+  background: var(--color-surface);
+}
+
+:root[data-palette="botanical-editorial"] .detail-side-card {
+  background: var(--color-surface);
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: none;
+}
+
+:root[data-palette="botanical-editorial"] .author-heatmap-box {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+:root[data-palette="botanical-editorial"] .detail-pn-card {
+  background: var(--color-surface-subtle);
+  border-color: transparent;
+  transition: background-color var(--dur-fast) var(--ease-out-smooth),
+              border-color var(--dur-fast) var(--ease-out-smooth);
+}
+
+:root[data-palette="botanical-editorial"] .detail-pn-card:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+  transform: none;
+}
+
+:root[data-palette="botanical-editorial"] .detail-children-banner,
+:root[data-palette="botanical-editorial"] .detail-related-card,
+:root[data-palette="botanical-editorial"] .guide-faq-card {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+:root[data-palette="botanical-editorial"] .guide-step-card {
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
 }
