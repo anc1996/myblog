@@ -320,6 +320,30 @@ def _extract_single_block(block_type: str, value: Any, *, depth: int = 0) -> tup
         title = redact_sensitive_tokens(str(value.get("title") or value.get("caption") or "").strip())
         return (f"[嵌入媒体: {title}]" if title else ""), True
 
+    if btype == "interactive_html":
+        # 仅提取语义标题与图注，绝不把 html_source 原始 HTML/JS 源码送入大模型
+        if not isinstance(value, dict):
+            return "", True
+        title = redact_sensitive_tokens(str(value.get("title") or "").strip())
+        caption = redact_sensitive_tokens(str(value.get("caption") or "").strip())
+        detail = " — ".join(p for p in (title, caption) if p)
+        return (f"[交互式演示: {detail}]" if detail else "[交互式演示]"), True
+
+    if btype in {"gallery", "image_gallery"}:
+        if not isinstance(value, dict):
+            return "", True
+        parts = []
+        title = redact_sensitive_tokens(str(value.get("title") or "").strip())
+        if title:
+            parts.append(f"[图集: {title}]")
+        items = value.get("images") or value.get("items")
+        if isinstance(items, list):
+            for sub in items[:20]:
+                sub_txt, _ = _extract_single_block("image", sub, depth=depth + 1)
+                if sub_txt:
+                    parts.append(sub_txt)
+        return "\n".join(parts).strip(), True
+
     # 未知自定义积木：安全跳过
     return None, False
 

@@ -114,6 +114,15 @@
 
     function sanitizeCollectedBlockValue(blockType, rawValue) {
         var btype = String(blockType || "").toLowerCase();
+        if (btype === "interactive_html") {
+            if (rawValue && typeof rawValue === "object" && !Array.isArray(rawValue)) {
+                return {
+                    title: String(rawValue.title || "").replace(UPLOAD_TOKEN_RE, ""),
+                    caption: String(rawValue.caption || "").replace(UPLOAD_TOKEN_RE, "")
+                };
+            }
+            return { title: "", caption: "" };
+        }
         if (btype === "markdown" || btype === "markdown_block" || btype === "md") {
             return String(rawValue || "").replace(UPLOAD_TOKEN_RE, "");
         }
@@ -123,6 +132,10 @@
         if (rawValue && typeof rawValue === "object" && !Array.isArray(rawValue)) {
             var out = {};
             Object.keys(rawValue).forEach(function (k) {
+                var lk = String(k || "").toLowerCase();
+                if (lk === "html_source" || lk === "raw_html" || lk === "html_document") {
+                    return;
+                }
                 var v = rawValue[k];
                 if (RICH_TEXT_KEYS[k] && typeof v === "string") {
                     out[k] = draftailJsonToText(v);
@@ -135,6 +148,49 @@
             return out;
         }
         return rawValue;
+    }
+
+    /**
+     * 剥离 StreamField 中的重型运行时源码载荷（如 interactive_html 的 html_source），
+     * 仅保留语义标题与静态说明发往后端 AI 接口，避免多 3D 交互文章触发请求体上限。
+     */
+    function stripHeavyRuntimePayloads(blocks) {
+        if (!Array.isArray(blocks)) return [];
+        return blocks.map(function (blk) {
+            if (!blk || typeof blk !== "object") return blk;
+            var btype = String(blk.type || "").toLowerCase();
+            if (btype === "interactive_html") {
+                var rawVal = blk.value;
+                if (rawVal && typeof rawVal === "object" && !Array.isArray(rawVal)) {
+                    return {
+                        type: blk.type,
+                        value: {
+                            title: String(rawVal.title || "").replace(UPLOAD_TOKEN_RE, ""),
+                            caption: String(rawVal.caption || "").replace(UPLOAD_TOKEN_RE, "")
+                        }
+                    };
+                }
+                return {
+                    type: blk.type,
+                    value: { title: "", caption: "" }
+                };
+            }
+            if (blk.value && typeof blk.value === "object" && !Array.isArray(blk.value)) {
+                var cleaned = {};
+                Object.keys(blk.value).forEach(function (k) {
+                    var lk = String(k || "").toLowerCase();
+                    if (lk === "html_source" || lk === "raw_html" || lk === "html_document") {
+                        return;
+                    }
+                    cleaned[k] = blk.value[k];
+                });
+                return {
+                    type: blk.type,
+                    value: cleaned
+                };
+            }
+            return blk;
+        });
     }
 
     function getStreamFieldRootBlock(fieldName) {
@@ -427,7 +483,7 @@
                 collected = collected.concat(collectStreamFieldBlocksFromDom(fieldName));
             }
         });
-        return collected;
+        return stripHeavyRuntimePayloads(collected);
     }
 
     function isStreamFieldEmpty(fieldName) {
@@ -2030,7 +2086,7 @@
                     var copySfBtn = document.createElement("button");
                     copySfBtn.type = "button";
                     copySfBtn.className = "button button-small button-secondary";
-                    copySfBtn.textContent = "一键复制";
+                    copySfBtn.textContent = "复制";
                     copySfBtn.addEventListener("click", function () {
                         copyTextToClipboard(String(val || ""), copySfBtn);
                     });
@@ -2041,7 +2097,7 @@
                     policyHint.className = isEmpty ? "cai-note" : "cai-banner cai-banner--warn";
                     policyHint.textContent = isEmpty
                         ? "当前简介为空，勾选采纳后将自动新增 Markdown 简介块。"
-                        : "简介非空，为防误删原块一期仅提供对比预览与一键复制。";
+                        : "文章简介已有内容，为防误覆盖不会自动替换，可点击「复制」按钮手动粘贴。";
                     card.appendChild(policyHint);
 
                     var sfPre = document.createElement("pre");
@@ -2127,10 +2183,32 @@
             var targetFields = adapter.target_fields || [];
             var snapshotItems = [];
             var appliedCount = 0;
+            var skippedNonEmptyStreamFields = [];
 
             targetFields.forEach(function (spec) {
                 var fname = spec.field_name;
                 var adoptCb = resultsBox.querySelector('input[data-cai-adopt-field="' + fname + '"]');
+                var isInsertWhenEmptyStreamField =
+                    spec.kind === "streamfield_single_markdown" &&
+                    spec.overwrite_policy === "insert_when_empty_else_preview";
+                var rawSuggestedVal = suggestions[fname];
+                var hasNonEmptySuggestion =
+                    rawSuggestedVal !== undefined &&
+                    rawSuggestedVal !== null &&
+                    String(rawSuggestedVal).trim() !== "";
+
+                if (isInsertWhenEmptyStreamField && hasNonEmptySuggestion && !isStreamFieldEmpty(fname)) {
+                    // 非空简介块绝不静默跳过：记录跳过项以便在反馈条中明确引导手动复制粘贴
+                    if (adoptCb) {
+                        adoptCb.checked = false;
+                        adoptCb.disabled = true;
+                    }
+                    skippedNonEmptyStreamFields.push({
+                        fieldName: fname,
+                        label: spec.label || fname
+                    });
+                    return;
+                }
                 if (!adoptCb || !adoptCb.checked || adoptCb.disabled) return;
 
                 if (fname === "tags" || spec.kind === "tags") {
@@ -2161,7 +2239,13 @@
                 }
 
                 if (spec.kind === "streamfield_single_markdown") {
-                    if (!isStreamFieldEmpty(fname)) return;
+                    if (!isStreamFieldEmpty(fname)) {
+                        skippedNonEmptyStreamFields.push({
+                            fieldName: fname,
+                            label: spec.label || fname
+                        });
+                        return;
+                    }
                     var rootBlock = getStreamFieldRootBlock(fname);
                     var mdText = String(suggestions[fname] || "").trim();
                     if (!rootBlock || !mdText) return;
@@ -2218,10 +2302,26 @@
                 appliedCount += 1;
             });
 
+            var skipMessages = skippedNonEmptyStreamFields.map(function (item) {
+                if (item.fieldName === "intro") {
+                    return "文章简介已有内容，为防误覆盖未自动替换，可点击上方「复制」按钮手动粘贴。";
+                }
+                return (item.label || item.fieldName) + "已有内容，为防误覆盖未自动替换，可点击上方「复制」按钮手动粘贴。";
+            });
+
             if (appliedCount > 0) {
                 lastSnapshot = snapshotItems;
                 undoBtn.disabled = false;
-                setFeedback("已回填 " + appliedCount + " 个字段到当前编辑界面（尚未保存，请核对后手动保存草稿或发布）。", "ok");
+                if (skipMessages.length > 0) {
+                    setFeedback(
+                        "已回填 " + appliedCount + " 个字段到当前编辑界面（尚未保存，请核对后手动保存草稿或发布）。另外：" + skipMessages.join(" "),
+                        "warn"
+                    );
+                } else {
+                    setFeedback("已回填 " + appliedCount + " 个字段到当前编辑界面（尚未保存，请核对后手动保存草稿或发布）。", "ok");
+                }
+            } else if (skipMessages.length > 0) {
+                setFeedback(skipMessages.join(" "), "warn");
             } else {
                 setFeedback("未勾选任何可回填的字段。", "warn");
             }

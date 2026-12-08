@@ -3179,3 +3179,38 @@ class ContentAIPhase3ImageAnnotationTests(TestCase):
                 llm_client_override=mock.Mock(),
             )
             self.assertEqual(res_rl["source"], "local")
+
+    def test_text_extractor_handles_interactive_html_and_gallery_without_leaking_source(self):
+        """interactive_html 仅提取 title/caption 语义，绝不泄漏 html_source；gallery 提取标题与子图说明"""
+        from content_ai.text_extractor import extract_text_from_blocks
+
+        blocks = [
+            {"type": "markdown", "value": "## 空间立体几何\n\n观察正方体斜截面规律。"},
+            {
+                "type": "interactive_html",
+                "value": {
+                    "title": "例题 10 正方体斜截面 3D 演示",
+                    "caption": "拖动旋转查看六边形截面",
+                    "html_source": "<!doctype html><html><body><script>const SECRET_JS_TOKEN=12345;</script></body></html>",
+                },
+            },
+            {
+                "type": "gallery",
+                "value": {
+                    "title": "常见截面对比图集",
+                    "images": [
+                        {"caption": "等腰梯形截面", "alt_text": "正方体斜切"},
+                        {"caption": "正六边形截面", "alt_text": ""},
+                    ],
+                },
+            },
+        ]
+        res = extract_text_from_blocks(blocks)
+        self.assertEqual(res.extracted_blocks, 3)
+        self.assertEqual(res.skipped_blocks, 0)
+        self.assertIn("例题 10 正方体斜截面 3D 演示", res.markdown_text)
+        self.assertIn("拖动旋转查看六边形截面", res.markdown_text)
+        self.assertNotIn("SECRET_JS_TOKEN", res.markdown_text)
+        self.assertNotIn("<!doctype html>", res.markdown_text)
+        self.assertIn("常见截面对比图集", res.markdown_text)
+        self.assertIn("等腰梯形截面", res.markdown_text)

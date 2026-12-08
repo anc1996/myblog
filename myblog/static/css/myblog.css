@@ -39,7 +39,9 @@ h3,
 .listing-header-title,
 .listing-card-title,
 .error-page-title {
-  text-wrap: balance;
+  text-wrap: pretty;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .listing-card-summary,

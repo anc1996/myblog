@@ -13,7 +13,9 @@
     {% if page.star_count %}<span class="detail-badge">⭐ {{ page.star_count }}</span>{% endif %}
 </div>
 
-<h1 class="detail-title">{{ page.title }}</h1>
+{% with title_length=page.title|length %}
+<h1 class="detail-title {% if title_length > 36 %}detail-title--long{% elif title_length > 22 %}detail-title--medium{% else %}detail-title--short{% endif %}">{{ page.title }}</h1>
+{% endwith %}
 
 <div class="detail-meta">
     <time datetime="{{ page.authored_on|date:'Y-m-d' }}">公开日期：{{ page.authored_on|date:"Y年m月d日" }}</time>

@@ -11,7 +11,9 @@
 {% block detail_article_attrs %}itemscope itemtype="https://schema.org/BlogPosting"{% endblock %}
 
 {% block detail_header %}
-<h1 class="detail-title blog-title" itemprop="headline">{{ page.title }}</h1>
+{% with title_length=page.title|length %}
+<h1 class="detail-title blog-title {% if title_length > 36 %}detail-title--long{% elif title_length > 22 %}detail-title--medium{% else %}detail-title--short{% endif %}" itemprop="headline">{{ page.title }}</h1>
+{% endwith %}
 <div class="detail-meta blog-meta">
     <time datetime="{{ page.authored_on|date:'Y-m-d' }}" itemprop="datePublished">
         成文于 {{ page.authored_on|date:"Y年m月d日" }}
