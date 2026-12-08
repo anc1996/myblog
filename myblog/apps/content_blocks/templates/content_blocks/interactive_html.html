@@ -2,40 +2,53 @@
 {% if frame_document and frame_document.strip %}
 <div class="cb-ih-widget" data-cb-ih-block data-cb-ih-has-source="{% if source and source.strip %}1{% else %}0{% endif %}">
     <figure class="cb-ih-card">
-        <div class="cb-ih-bar">
-            <div class="cb-ih-ident">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
-                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
-                    <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
-                    <line x1="12" y1="22.08" x2="12" y2="12"/>
-                </svg>
-                <span class="cb-ih-title">{{ resolved_title }}</span>
+        <details class="cb-ih-details" data-cb-ih-details>
+            <summary class="cb-ih-bar cb-ih-summary">
+                <span class="cb-ih-ident">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-ih-ident-icon">
+                        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+                        <polyline points="3.27 6.96 12 12.01 20.73 6.96"/>
+                        <line x1="12" y1="22.08" x2="12" y2="12"/>
+                    </svg>
+                    <span class="cb-ih-title">{{ resolved_title }}</span>
+                </span>
+                <span class="cb-ih-bar-actions">
+                    <span class="cb-ih-toggle-hint">
+                        <span class="cb-ih-toggle-text cb-ih-toggle-text--closed">展开演示</span>
+                        <span class="cb-ih-toggle-text cb-ih-toggle-text--open">收起演示</span>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-ih-chevron">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                    </span>
+                    <button type="button" class="cb-ih-expand-btn" data-cb-ih-open>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                            <polyline points="15 3 21 3 21 9"/>
+                            <polyline points="9 21 3 21 3 15"/>
+                            <line x1="21" y1="3" x2="14" y2="10"/>
+                            <line x1="3" y1="21" x2="10" y2="14"/>
+                        </svg>
+                        <span>放大查看</span>
+                    </button>
+                </span>
+            </summary>
+
+            <div class="cb-ih-panel" data-cb-ih-panel>
+                <iframe
+                    class="cb-ih-frame"
+                    data-cb-ih-inline-frame
+                    title="{{ resolved_title }}"
+                    sandbox="allow-scripts"
+                    referrerpolicy="no-referrer"
+                    loading="lazy"
+                    data-cb-ih-srcdoc="{{ frame_document }}"
+                ></iframe>
+                {% if resolved_caption %}
+                <figcaption class="cb-ih-caption">{{ resolved_caption }}</figcaption>
+                {% endif %}
             </div>
-            <button type="button" class="cb-ih-expand-btn" data-cb-ih-open>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
-                    <polyline points="15 3 21 3 21 9"/>
-                    <polyline points="9 21 3 21 3 15"/>
-                    <line x1="21" y1="3" x2="14" y2="10"/>
-                    <line x1="3" y1="21" x2="10" y2="14"/>
-                </svg>
-                <span>放大查看</span>
-            </button>
-        </div>
-
-        <iframe
-            class="cb-ih-frame"
-            data-cb-ih-inline-frame
-            title="{{ resolved_title }}"
-            sandbox="allow-scripts"
-            referrerpolicy="no-referrer"
-            loading="lazy"
-            srcdoc="{{ frame_document }}"
-        ></iframe>
-
-        {% if resolved_caption %}
-        <figcaption class="cb-ih-caption">{{ resolved_caption }}</figcaption>
-        {% endif %}
+        </details>
     </figure>
+    <div class="sr-only" data-cb-ih-inline-status aria-live="polite"></div>
 
     <dialog
         class="cb-ih-dialog"

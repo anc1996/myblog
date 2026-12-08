@@ -2,13 +2,15 @@
  * 交互 HTML 沙盒块交互控制 (interactive-html.js)
  *
  * 职责与安全边界：
- * 1. 仅从同一块内受信任的阅读态 iframe 读取 DOM 属性 `srcdoc`，在首次放大时
- *    复制到已固定声明 `sandbox="allow-scripts"` 与 `referrerpolicy="no-referrer"`
- *    的 dialog iframe 中，后续切换视图模式只切样式/显隐，绝不重载该 iframe；
- * 2. 不建立跨框 postMessage 通道，不做阅读态与放大态之间的状态同步；
- * 3. 只读源码严格以纯文本（textContent + createElement）渲染，零 innerHTML 注入；
- * 4. 原生 <dialog> 放大层：默认只看效果；若启用源码，桌面支持效果/源码/并排，
- *    窄屏（<= 959px）自动隐藏并排并回退至效果；关闭后焦点返回入口按钮。
+ * 1. 全站默认折叠、按需挂载：初始化时仅从受信任阅读态 iframe 读取一次
+ *    `data-cb-ih-srcdoc`（兼容回退 `srcdoc`）存入闭包 `trustedDoc` 并移除 DOM 属性；
+ *    所有挂载前均核验固定 `sandbox="allow-scripts"` 与 `referrerpolicy="no-referrer"`；
+ * 2. 多实例 3D 资源生命周期管理：页面级 LRU 并发上限 `MAX_ACTIVE_INLINE = 2`，
+ *    收起或被回收时主动卸载 iframe（移除 `srcdoc` 并跳转 `about:blank`）释放 WebGL/动画；
+ * 3. 内嵌与原生 <dialog> 放大态严格互斥（绝不双跑 3D）：放大前卸载内嵌帧、关闭时
+ *    立即卸载弹窗帧并按 `<details>.open` 状态决定是否恢复内嵌帧；弹窗内切换视图
+ *    模式只切显隐，绝不重载运行中的弹窗帧；
+ * 4. 不建立跨框 postMessage 通道，只读源码严格纯文本渲染（零 innerHTML 注入）。
  */
 
 (function () {
@@ -17,7 +19,9 @@
     var SPLIT_MEDIA_QUERY = "(min-width: 960px)";
     var REQUIRED_SANDBOX = "allow-scripts";
     var REQUIRED_REFERRER_POLICY = "no-referrer";
+    var MAX_ACTIVE_INLINE = 2;
     var instanceCounter = 0;
+    var activeInlineControllers = [];
 
     function isPointerOutsideDialog(event, dialog) {
         var rect = dialog.getBoundingClientRect();
@@ -81,13 +85,60 @@
         );
     }
 
+    function mountFrame(frame, doc) {
+        if (!hasLockedIframeAttributes(frame)) {
+            return false;
+        }
+        if (typeof doc !== "string" || doc.length === 0) {
+            return false;
+        }
+        frame.removeAttribute("src");
+        frame.srcdoc = doc;
+        return true;
+    }
+
+    function unmountFrame(frame) {
+        if (!(frame instanceof HTMLIFrameElement)) {
+            return;
+        }
+        frame.removeAttribute("srcdoc");
+        frame.src = "about:blank";
+    }
+
+    function removeActiveInline(controller) {
+        var idx = activeInlineControllers.indexOf(controller);
+        if (idx !== -1) {
+            activeInlineControllers.splice(idx, 1);
+        }
+    }
+
+    function registerActiveInline(controller) {
+        removeActiveInline(controller);
+        activeInlineControllers.push(controller);
+
+        var evictedTitles = [];
+        while (activeInlineControllers.length > MAX_ACTIVE_INLINE) {
+            var oldest = activeInlineControllers.shift();
+            if (oldest && oldest !== controller) {
+                oldest.collapseAndRelease();
+                if (oldest.title) {
+                    evictedTitles.push(oldest.title);
+                }
+            }
+        }
+        return evictedTitles;
+    }
+
     function bindInteractiveHtmlBlock(block) {
         if (!block || block.getAttribute("data-cb-ih-bound") === "1") {
             return;
         }
 
+        var details = block.querySelector("[data-cb-ih-details]");
         var openBtn = block.querySelector("[data-cb-ih-open]");
         var inlineFrame = block.querySelector("[data-cb-ih-inline-frame]");
+        var inlineStatusEl = block.querySelector("[data-cb-ih-inline-status]");
+        var titleEl = block.querySelector(".cb-ih-title");
         var dialog = block.querySelector("[data-cb-ih-dialog]");
         var modalFrame = dialog ? dialog.querySelector("[data-cb-ih-modal-frame]") : null;
         var dialogTitle = dialog ? dialog.querySelector("[data-cb-ih-dialog-title]") : null;
@@ -100,6 +151,8 @@
 
         block.setAttribute("data-cb-ih-bound", "1");
         instanceCounter += 1;
+        var hasDetails = details instanceof HTMLDetailsElement;
+        var blockTitle = (titleEl && titleEl.textContent ? titleEl.textContent.trim() : "") || "交互 HTML 演示";
 
         // 为多实例页面动态绑定唯一 aria-labelledby，避免模板写死重复 id
         if (dialogTitle) {
@@ -128,13 +181,90 @@
 
         var rawSource = sourceCodeEl ? sourceCodeEl.textContent : "";
         var sourceTableRendered = false;
-        var modalFrameMounted = false;
+        var inlineMounted = false;
+        var modalMounted = false;
         var savedScrollY = 0;
         var lastInvoker = null;
         var copyTimer = null;
         var preferredMode = "preview";
         var lastEffectiveMode = "preview";
         var splitMedia = typeof window.matchMedia === "function" ? window.matchMedia(SPLIT_MEDIA_QUERY) : null;
+
+        // 仅在初始化时从受信任内嵌 iframe 提取一次文档并移出 DOM 属性，避免大文本常驻属性节点
+        var trustedDoc = "";
+        if (hasLockedIframeAttributes(inlineFrame)) {
+            var deferredDoc = inlineFrame.getAttribute("data-cb-ih-srcdoc");
+            if (typeof deferredDoc === "string" && deferredDoc.length > 0) {
+                trustedDoc = deferredDoc;
+            } else {
+                var legacyDoc = inlineFrame.getAttribute("srcdoc");
+                if (typeof legacyDoc === "string" && legacyDoc.length > 0) {
+                    trustedDoc = legacyDoc;
+                }
+            }
+        }
+        inlineFrame.removeAttribute("data-cb-ih-srcdoc");
+        if (inlineFrame.hasAttribute("srcdoc")) {
+            if (hasDetails && !details.open) {
+                unmountFrame(inlineFrame);
+            } else {
+                inlineMounted = true;
+            }
+        }
+
+        var controller = {
+            title: blockTitle,
+            collapseAndRelease: collapseAndRelease
+        };
+
+        function mountInline() {
+            if (dialog.open) {
+                return false;
+            }
+            if (inlineMounted) {
+                return true;
+            }
+            if (mountFrame(inlineFrame, trustedDoc)) {
+                inlineMounted = true;
+                return true;
+            }
+            return false;
+        }
+
+        function unmountInline() {
+            if (inlineMounted || inlineFrame.hasAttribute("srcdoc")) {
+                unmountFrame(inlineFrame);
+                inlineMounted = false;
+            }
+            removeActiveInline(controller);
+        }
+
+        function unmountModal() {
+            if (modalMounted || modalFrame.hasAttribute("srcdoc")) {
+                unmountFrame(modalFrame);
+                modalMounted = false;
+            }
+        }
+
+        function activateInline() {
+            if (dialog.open) {
+                return;
+            }
+            if (!mountInline()) {
+                return;
+            }
+            var evictedTitles = registerActiveInline(controller);
+            if (evictedTitles.length > 0 && inlineStatusEl) {
+                inlineStatusEl.textContent = "已自动收起较早展开的「" + evictedTitles.join("」「") + "」以释放 3D 资源";
+            }
+        }
+
+        function collapseAndRelease() {
+            unmountInline();
+            if (hasDetails && details.open) {
+                details.open = false;
+            }
+        }
 
         function isWideViewport() {
             if (splitMedia) {
@@ -333,29 +463,72 @@
         // 初始化默认视图状态（始终先以「效果」视图打开）
         applyLayoutMode({ announce: false });
 
-        openBtn.addEventListener("click", function () {
-            if (typeof dialog.showModal !== "function") {
+        if (hasDetails) {
+            details.addEventListener("toggle", function () {
+                if (details.open) {
+                    if (dialog.open) {
+                        return;
+                    }
+                    activateInline();
+                } else {
+                    unmountInline();
+                }
+            });
+
+            // 若用户在 defer 脚本就绪前已点击展开，初始化时补齐挂载与 LRU 管控
+            if (details.open) {
+                activateInline();
+            }
+        } else {
+            activateInline();
+        }
+
+        // 按钮位于 <summary> 内，阻断键盘空格/回车冒泡以免误触折叠切换
+        openBtn.addEventListener("keydown", function (event) {
+            if (event.key === "Enter" || event.key === " ") {
+                event.stopPropagation();
+            }
+        });
+        openBtn.addEventListener("keyup", function (event) {
+            if (event.key === " ") {
+                event.stopPropagation();
+            }
+        });
+
+        openBtn.addEventListener("click", function (event) {
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (typeof dialog.showModal !== "function" || dialog.open) {
                 return;
             }
             lastInvoker = openBtn;
             savedScrollY = window.scrollY;
             applyLayoutMode({ announce: false });
 
-            // 仅首次打开时从受信任阅读态 iframe DOM 属性复制 srcdoc，且核验固定沙盒属性
-            if (!modalFrameMounted && hasLockedIframeAttributes(inlineFrame) && hasLockedIframeAttributes(modalFrame)) {
-                var trustedDoc = inlineFrame.srcdoc;
-                if (typeof trustedDoc === "string" && trustedDoc.length > 0) {
-                    modalFrame.srcdoc = trustedDoc;
-                    modalFrameMounted = true;
+            // 与内嵌演示严格互斥：放大前先释放内嵌 3D，但不改变 details.open 状态
+            unmountInline();
+            modalMounted = mountFrame(modalFrame, trustedDoc);
+
+            try {
+                dialog.showModal();
+            } catch (_err) {
+                unmountModal();
+                if (!hasDetails || details.open) {
+                    activateInline();
                 }
             }
-
-            dialog.showModal();
         });
 
         dialog.addEventListener("close", function () {
             // 读取并清空 returnValue，避免跨次打开残留（Modern Web Guidance）
             dialog.returnValue = "";
+
+            // 立即释放弹窗内的 3D 实例；仅当块本身处于展开态时恢复内嵌实例
+            unmountModal();
+            if (!hasDetails || details.open) {
+                activateInline();
+            }
 
             if (Math.abs(window.scrollY - savedScrollY) > 2) {
                 try {
