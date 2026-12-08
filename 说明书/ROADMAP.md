@@ -47,7 +47,7 @@
   - [ ] 待在真实多日访问流量与批量告警/排行快照数据下观察后台 `/admin/analytics/alerts/`、`/admin/analytics/rankings/` 及 `discovery/query.py` 检索排序耗时。
 - [ ] **2. 跨设备真机与手工交互补测（原第 7 步）**
   - 真实 iPhone / iPad Safari 与桌面 Firefox 实测站内 MP3/MP4 音视频播放、进度条拖动、视频 CC 字幕切换与音频同步字幕/歌词面板；
-  - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；
+  - 后台手工测试 StreamField 积木复制/拖动排序、栏目 `header_layout` 与首页 `masthead_layout` 切换；已预览首页 `visual_banner` 的桌面和 390px 手机明暗样式，后台切换仍待补测。
   - 临时在测试文章开启受控访客评论，走一遍“游客昵称 + 图形验证码 + 禁外链 + 日配额”。
 - [x] **3. 原生备份脚本适配与生产每周定时备份（2026-12-02 已完成）**
   - `scripts/backup_restore_drill.py` 已支持 `--backend auto|native|docker`、`--backup-root` + `--keep-last` 轮转与恢复演练管理员覆写；已完成首次 `myblog_prod` 原生备份 + 隔离恢复演练（`passed=true`）并启用 `myblog-backup.timer`（每周日 `03:15`，新备份成功后自动清理旧备份，仅保留最近 1 份）。

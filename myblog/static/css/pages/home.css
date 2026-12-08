@@ -52,6 +52,7 @@
 
 /* 阶段 2 出版物刊头（后台可配主标题与导语 + 站内快速搜索） */
 .home-masthead {
+  --masthead-scrim-rgb: 15, 23, 42;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
@@ -60,6 +61,14 @@
   padding: 20px 0 24px 0;
   margin-bottom: 28px;
   border-bottom: 1px solid var(--color-border);
+}
+
+:root[data-palette="moss-lab"] .home-masthead {
+  --masthead-scrim-rgb: 13, 28, 23;
+}
+
+:root[data-palette="botanical-editorial"] .home-masthead {
+  --masthead-scrim-rgb: 14, 24, 20;
 }
 
 .home-masthead-inner {
@@ -74,15 +83,39 @@
   min-width: 0;
 }
 
-.home-masthead--visual_banner {
+.home-masthead.home-masthead--visual_banner {
   position: relative;
   overflow: hidden;
-  min-height: 220px;
-  padding: 36px 32px;
-  border: 1px solid var(--color-border);
+  isolation: isolate;
+  min-height: clamp(240px, 26vw, 300px);
+  padding: clamp(28px, 3.6vw, 44px) clamp(28px, 4vw, 48px);
+  border: 1px solid color-mix(in oklab, var(--color-border) 68%, transparent);
   border-radius: var(--radius-lg);
   background: var(--hero-bg);
+  box-shadow: var(--shadow-md);
   align-items: flex-end;
+}
+
+/* 细腻内描边收口，增强视觉横幅在明暗主题下的杂志画框质感 */
+.home-masthead.home-masthead--visual_banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.home-masthead--visual_banner .home-masthead-inner {
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px 36px;
+}
+
+.home-masthead--visual_banner .home-masthead-copy {
+  flex: 1 1 340px;
+  max-width: 560px;
 }
 
 .home-masthead-bg-img {
@@ -96,34 +129,149 @@
   z-index: 0;
 }
 
+/* 多段电影感暗角：左下角深邃护字，右上方保留背景日出/光影通透感 */
 .home-masthead-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(
-    180deg,
-    rgba(15, 23, 42, 0.28) 0%,
-    rgba(15, 23, 42, 0.62) 55%,
-    rgba(15, 23, 42, 0.82) 100%
-  );
+  background:
+    radial-gradient(
+      ellipse 84% 92% at 14% 92%,
+      rgba(var(--masthead-scrim-rgb), 0.78) 0%,
+      rgba(var(--masthead-scrim-rgb), 0.42) 48%,
+      rgba(var(--masthead-scrim-rgb), 0.06) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(var(--masthead-scrim-rgb), 0.08) 0%,
+      rgba(var(--masthead-scrim-rgb), 0.22) 46%,
+      rgba(var(--masthead-scrim-rgb), 0.74) 100%
+    );
   z-index: 1;
   pointer-events: none;
 }
 
 .home-masthead--visual_banner .home-masthead-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.85rem, 3.1vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  margin: 0 0 10px 0;
   color: var(--hero-text);
-  text-shadow: 0 2px 12px rgba(15, 23, 42, 0.45);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.36);
 }
 
 .home-masthead--visual_banner .home-masthead-desc {
-  color: var(--hero-desc);
+  max-width: 44ch;
+  line-height: 1.65;
+  color: color-mix(in oklab, var(--hero-text) 88%, transparent);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.30);
 }
 
-.home-masthead--editorial_split {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 360px);
+/* 视觉横幅专属：一体化磨砂玻璃搜索控件 */
+.home-masthead--visual_banner .home-masthead-search {
+  flex: 0 1 420px;
+  min-width: 280px;
+  width: 100%;
+}
+
+.home-masthead--visual_banner .home-masthead-search-box {
+  display: flex;
   align-items: center;
-  gap: 24px 32px;
-  padding: 24px 28px;
+  gap: 8px;
+  padding: 5px 5px 5px 14px;
+  border-radius: calc(var(--radius-md) + 4px);
+  background: rgba(var(--masthead-scrim-rgb), 0.48);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  transition: border-color var(--dur-fast) var(--ease-out-smooth),
+              background-color var(--dur-fast) var(--ease-out-smooth),
+              box-shadow var(--dur-fast) var(--ease-out-smooth);
+}
+
+.home-masthead--visual_banner .home-masthead-search-box:hover {
+  border-color: rgba(255, 255, 255, 0.36);
+  background: rgba(var(--masthead-scrim-rgb), 0.54);
+}
+
+.home-masthead--visual_banner .home-masthead-search-box:focus-within {
+  background: rgba(var(--masthead-scrim-rgb), 0.64);
+  border-color: rgba(255, 255, 255, 0.56);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28),
+              0 0 0 3px rgba(255, 255, 255, 0.22),
+              inset 0 1px 0 rgba(255, 255, 255, 0.20);
+}
+
+.home-masthead--visual_banner .home-masthead-search-icon {
+  position: static;
+  flex-shrink: 0;
+  color: rgba(255, 255, 255, 0.76);
+  transition: color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.home-masthead--visual_banner .home-masthead-search-box:focus-within .home-masthead-search-icon {
+  color: var(--hero-text);
+}
+
+.home-masthead--visual_banner .home-masthead-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  min-height: 38px;
+  padding: 6px 8px 6px 0;
+  background-color: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--hero-text);
+  caret-color: var(--hero-text);
+}
+
+.home-masthead--visual_banner .home-masthead-search-input::placeholder {
+  color: rgba(255, 255, 255, 0.72);
+  opacity: 1;
+}
+
+.home-masthead--visual_banner .home-masthead-search-input:focus {
+  border: none;
+  box-shadow: none;
+  outline: none;
+}
+
+.home-masthead--visual_banner .home-masthead-search-input:-webkit-autofill,
+.home-masthead--visual_banner .home-masthead-search-input:-webkit-autofill:hover,
+.home-masthead--visual_banner .home-masthead-search-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--hero-text);
+  caret-color: var(--hero-text);
+  box-shadow: 0 0 0 1000px rgba(var(--masthead-scrim-rgb), 0.72) inset;
+  transition: background-color 9999s ease-out 0s;
+}
+
+.home-masthead--visual_banner .home-masthead-search-btn {
+  min-height: 38px;
+  padding: 6px 18px;
+  border-radius: calc(var(--radius-md) - 1px);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+
+.home-masthead--visual_banner .home-masthead-search-btn:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+}
+
+.home-masthead--visual_banner .home-masthead-search-btn:focus-visible {
+  outline: 2px solid var(--hero-text);
+  outline-offset: 2px;
+}
+
+.home-masthead.home-masthead--editorial_split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(260px, 380px);
+  align-items: center;
+  gap: 24px 36px;
+  padding: clamp(24px, 3vw, 34px) clamp(24px, 3.4vw, 40px);
   background: var(--color-surface);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -133,6 +281,10 @@
   flex-direction: column;
   align-items: stretch;
   gap: 16px;
+}
+
+.home-masthead--editorial_split .home-masthead-copy {
+  flex: none;
 }
 
 .home-masthead--editorial_split .home-masthead-search {
@@ -182,13 +334,17 @@
 }
 
 @media (max-width: 900px) {
-  .home-masthead--editorial_split {
+  .home-masthead.home-masthead--editorial_split {
     grid-template-columns: 1fr;
-    padding: 20px;
+    padding: 24px 22px;
+    gap: 20px;
   }
-  .home-masthead--visual_banner {
-    min-height: 200px;
-    padding: 24px 20px;
+  .home-masthead.home-masthead--visual_banner {
+    min-height: clamp(228px, 30vw, 260px);
+    padding: 28px 24px;
+  }
+  .home-masthead--visual_banner .home-masthead-inner {
+    gap: 18px 24px;
   }
 }
 .home-masthead-copy {
@@ -655,11 +811,26 @@
   .home-hero-banner {
     padding: 24px 18px;
   }
-  .home-masthead {
+  .home-masthead:not(.home-masthead--visual_banner):not(.home-masthead--editorial_split) {
     padding: 14px 0 18px 0;
     gap: 14px;
   }
+  .home-masthead.home-masthead--visual_banner {
+    min-height: 220px;
+    padding: 24px 20px;
+  }
+  .home-masthead--visual_banner .home-masthead-inner {
+    gap: 16px;
+  }
+  .home-masthead.home-masthead--editorial_split {
+    padding: 20px 18px;
+    gap: 16px;
+  }
   .home-masthead-search {
+    min-width: 0;
+    flex-basis: 100%;
+  }
+  .home-masthead--visual_banner .home-masthead-search {
     min-width: 0;
     flex-basis: 100%;
   }
@@ -678,15 +849,21 @@
    深林书桌（botanical-editorial）首页视觉精修
    保留全部后台可配区块，赋予温润纸感分层、圆润低棱角卡片与衬线主标题
    ======================================================== */
-:root[data-palette="botanical-editorial"] .home-masthead {
+:root[data-palette="botanical-editorial"] .home-masthead:not(.home-masthead--visual_banner):not(.home-masthead--editorial_split) {
   padding: 24px 0 26px 0;
   margin-bottom: 30px;
   border-bottom: 1.5px solid var(--color-border-strong);
 }
 
-:root[data-palette="botanical-editorial"] .home-masthead--editorial_split {
-  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
-  padding: 28px 32px;
+:root[data-palette="botanical-editorial"] .home-masthead.home-masthead--visual_banner {
+  margin-bottom: 30px;
+  border-color: color-mix(in oklab, var(--color-border) 55%, transparent);
+  box-shadow: var(--shadow-md);
+}
+
+:root[data-palette="botanical-editorial"] .home-masthead.home-masthead--editorial_split {
+  margin-bottom: 30px;
+  border-color: color-mix(in oklab, var(--color-border) 75%, transparent);
 }
 
 :root[data-palette="botanical-editorial"] .home-masthead-side-media {
@@ -750,7 +927,19 @@
   :root[data-palette="botanical-editorial"] .home-article-card {
     padding: 18px 16px;
   }
-  :root[data-palette="botanical-editorial"] .home-masthead--editorial_split {
-    padding: 20px 18px;
+  :root[data-palette="botanical-editorial"] .home-masthead:not(.home-masthead--visual_banner):not(.home-masthead--editorial_split) {
+    padding: 16px 0 20px 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .home-article-card,
+  .home-article-media img,
+  .home-masthead--visual_banner .home-masthead-search-box,
+  .home-masthead--visual_banner .home-masthead-search-icon {
+    transition: none;
+  }
+  .home-article-card.has-cover:hover .home-article-media img {
+    transform: none;
   }
 }
