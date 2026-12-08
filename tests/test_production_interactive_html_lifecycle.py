@@ -247,6 +247,16 @@ class ProductionDraftLifecycleTests(fixtures.InteractiveHTMLFixture, TestCase):
         self.assertIn("interactive-html.css", html)
         self.assertIn("interactive-html.js", html)
 
+        # Admin edit form keeps interactive_html in body widget for superuser (no block truncation),
+        # while still excluding it for non-superusers.
+        form_cls = type(page).get_edit_handler().get_form_class()
+        admin_form = form_cls(instance=page, for_user=self.admin)
+        self.assertTrue(admin_form.allow_trial_body)
+        self.assertIn("interactive_html", admin_form.fields["body"].widget.block_def.child_blocks)
+        editor_form = form_cls(instance=page, for_user=self.editor)
+        self.assertFalse(editor_form.allow_trial_body)
+        self.assertNotIn("interactive_html", editor_form.fields["body"].widget.block_def.child_blocks)
+
     @override_settings(MYBLOG_HTML_EMBED_PUBLIC_ENABLED=True)
     def test_public_enabled_still_rejects_unapproved_html_source(self):
         bad_block = {
