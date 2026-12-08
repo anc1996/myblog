@@ -65,6 +65,7 @@
   - 根据服务端 `/api/markdown-import/catalog/` 动态下发的 `fields` 自动渲染各详情页专属表单（日期、跨目录本地封面选图、指南主题下拉、项目仓库等，新增页面类型客户端零改动）；
   - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
   - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
+  - 桌面端的 `html-embed` 导入需手动开启，默认不保存此开关；开启后禁用 AI 补全，封面从 Front Matter 读取。客户端预检与导入继续复用现有 API，不能绕过服务端权限、源码摘要和生产试导范围限制。
   - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
 - **浏览器扩展脚本（`tools/userscript/`，当前 `v1.0.5`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
   - 采用「声明式规则 `rules/sites.json`（34 组站点 / 46 条 `@match` 涵盖技术社区与党政政务媒体 + 多版式 `variants`）+ 模块化 `src/core/`（纯 JS SHA-256 兜底 / 三层抗改版提取与公式·代码块·复杂表格·人民网 `table.pci_c` 排版表拆解 / `GM_xmlhttpRequest`+`GM.xmlHttpRequest` 兼容客户端 / 闭模式 Shadow DOM 弹窗）+ 零依赖纯 Python 拼装脚本 `scripts/build_userscript.py`」架构，成品单文件输出至 `tools/userscript/myblog_markdown_importer.user.js`；

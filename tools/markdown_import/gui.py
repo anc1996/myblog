@@ -26,6 +26,25 @@ CONFIG_PATH = Path.home() / ".myblog-markdown-importer.json"
 AUTO_TEMPLATE_LABEL = "自动继承（按栏目 / 页面类型默认）"
 
 
+def validate_gui_html_embed_guardrails(
+    *,
+    allow_html_embeds: bool,
+    no_resume: bool = False,
+    use_ai: bool = False,
+    has_cover_override: bool = False,
+) -> str | None:
+    """校验桌面 GUI 启用 html-embed 受控导入时的安全护栏（与 CLI 保持一致）。"""
+    if no_resume and not allow_html_embeds:
+        return "“重建作业（不续用断点）”仅可与“允许 html-embed 受控导入”同时使用。"
+    if not allow_html_embeds:
+        return None
+    if use_ai:
+        return "启用 html-embed 受控导入时不可同时调用 AI 自动补全。"
+    if has_cover_override:
+        return "html-embed 受控导入不接受手工覆盖封面；请在 Markdown 的 Front Matter 中用 cover 指定相对图片路径。"
+    return None
+
+
 def load_non_sensitive_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]:
     """读取本地非敏感界面记忆配置（绝不读取或存储 Token/配对码）。"""
     if not config_path.exists():
@@ -186,11 +205,12 @@ class MarkdownImportWizardApp(tk.Tk):
         ttk.Button(src_row2, text="全选", width=6, command=lambda: self._set_all_batch_checked(True)).pack(side="right", padx=(4, 0))
         ttk.Button(src_row2, text="全不选", width=7, command=lambda: self._set_all_batch_checked(False)).pack(side="right", padx=(4, 0))
         self.batch_ai_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
+        self.chk_batch_ai = ttk.Checkbutton(
             src_row2,
             text="批量导入时自动调用 AI 补全",
             variable=self.batch_ai_var,
-        ).pack(side="right", padx=(0, 8))
+        )
+        self.chk_batch_ai.pack(side="right", padx=(0, 8))
 
         tree_frame = ttk.Frame(src)
         tree_frame.pack(fill="x", pady=(4, 0))
@@ -270,6 +290,24 @@ class MarkdownImportWizardApp(tk.Tk):
             variable=self.allow_new_tags_var,
         ).pack(side="left")
 
+        # html-embed 受控导入选项（默认关闭且不持久化，防止误用于普通导入）
+        self.allow_html_embeds_var = tk.BooleanVar(value=False)
+        self.chk_html_embeds = ttk.Checkbutton(
+            footer_meta,
+            text="允许 html-embed 受控导入",
+            variable=self.allow_html_embeds_var,
+            command=self._on_html_embed_mode_toggled,
+        )
+        self.chk_html_embeds.pack(side="left", padx=(10, 0))
+        self.no_resume_var = tk.BooleanVar(value=False)
+        self.chk_no_resume = ttk.Checkbutton(
+            footer_meta,
+            text="重建作业(不续用断点)",
+            variable=self.no_resume_var,
+            state="disabled",
+        )
+        self.chk_no_resume.pack(side="left", padx=(8, 0))
+
         self.btn_batch_import = ttk.Button(footer_meta, text="3) 批量导入已勾选篇目", command=self.run_batch_import)
         self.btn_batch_import.pack(side="right", padx=(6, 0))
         self.btn_import = ttk.Button(footer_meta, text="2) 导入当前草稿", command=self.run_import)
@@ -316,8 +354,32 @@ class MarkdownImportWizardApp(tk.Tk):
                 btn.configure(state=state)
             except Exception:
                 pass
+        if not busy and bool(self.allow_html_embeds_var.get()):
+            try:
+                self.btn_ai.configure(state="disabled")
+            except Exception:
+                pass
         if status_text:
             self.status_var.set(status_text)
+
+    def _on_html_embed_mode_toggled(self) -> None:
+        enabled = bool(self.allow_html_embeds_var.get())
+        if enabled:
+            self.chk_no_resume.configure(state="normal")
+            self.batch_ai_var.set(False)
+            self.chk_batch_ai.configure(state="disabled")
+            self.btn_ai.configure(state="disabled")
+            if self.cover_override_path is not None:
+                self.cover_override_path = None
+                self._log("[提醒] 已启用 html-embed 受控导入：自动清除手工封面覆盖，请在 Front Matter 中使用 cover 字段。")
+        else:
+            self.no_resume_var.set(False)
+            self.chk_no_resume.configure(state="disabled")
+            self.chk_batch_ai.configure(state="normal")
+            if not self._is_busy:
+                self.btn_ai.configure(state="normal")
+        if self.scanned:
+            self._scan(self.scanned.markdown_path, self.scanned.root_dir, keep_edits=True)
 
     def _log(self, msg: str) -> None:
         self.log_text.insert("end", msg + "\n")
@@ -494,6 +556,12 @@ class MarkdownImportWizardApp(tk.Tk):
                 self._set_field_value(fname, raw)
 
     def _pick_cover_image(self, fname: str) -> None:
+        if bool(self.allow_html_embeds_var.get()):
+            messagebox.showwarning(
+                "提示",
+                "html-embed 受控导入不接受手工覆盖封面；请在 Markdown 的 Front Matter 中用 cover 指定相对图片路径。",
+            )
+            return
         path = filedialog.askopenfilename(
             title="选择封面图片",
             filetypes=[("图片文件", "*.png *.jpg *.jpeg *.webp *.gif *.bmp *.avif"), ("所有文件", "*.*")],
@@ -783,11 +851,14 @@ class MarkdownImportWizardApp(tk.Tk):
         self._scan(chosen, root)
 
     def _scan(self, md_path: Path, root_dir: Path, *, keep_edits: bool = False) -> None:
+        html_var = getattr(self, "allow_html_embeds_var", None)
+        allow_html = bool(html_var.get()) if html_var is not None else False
         try:
             self.scanned = scan_markdown_source(
                 md_path,
                 root_dir=root_dir,
-                cover_override_path=self.cover_override_path,
+                cover_override_path=None if allow_html else self.cover_override_path,
+                offline_html_embeds=allow_html,
             )
             if not keep_edits:
                 self._populate_fields_from_front_matter(self.scanned.front_matter)
@@ -795,12 +866,17 @@ class MarkdownImportWizardApp(tk.Tk):
                 f"资源 {len(self.scanned.assets)} | 缺失 {len(self.scanned.missing_assets)}"
                 f" | 告警 {len(self.scanned.warnings)}"
             )
+            if allow_html or self.scanned.has_html_embeds:
+                summary_status += f" | HTML块 {len(self.scanned.html_embeds)}"
             self._set_tree_status(md_path, summary_status)
             self._log(
                 f"扫描完成: {self.scanned.source_name} | 本地资源 {len(self.scanned.assets)} 个"
+                f" | html-embed {len(self.scanned.html_embeds)} 个"
                 f" | 缺失 {len(self.scanned.missing_assets)} | 拦截 {len(self.scanned.blocked_paths)}"
                 f" | 提醒 {len(self.scanned.warnings)}"
             )
+            for he in self.scanned.html_embed_errors:
+                self._log(f"  [html-embed 错误] {he}")
             for w in self.scanned.warnings:
                 self._log(f"  [提醒] {w}")
             for m in self.scanned.missing_assets:
@@ -833,6 +909,15 @@ class MarkdownImportWizardApp(tk.Tk):
     def run_ai_suggest(self) -> None:
         if not self.client or not self.scanned:
             messagebox.showwarning("提示", "请先连接站点并选择 Markdown 文件。")
+            return
+        guard_err = validate_gui_html_embed_guardrails(
+            allow_html_embeds=bool(self.allow_html_embeds_var.get()),
+            no_resume=bool(self.no_resume_var.get()),
+            use_ai=True,
+            has_cover_override=self.cover_override_path is not None,
+        )
+        if guard_err:
+            messagebox.showwarning("提示", guard_err)
             return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
@@ -904,6 +989,15 @@ class MarkdownImportWizardApp(tk.Tk):
         if not self.client or not self.scanned:
             messagebox.showwarning("提示", "请先连接站点并选择 Markdown 文件。")
             return
+        allow_html = bool(self.allow_html_embeds_var.get())
+        guard_err = validate_gui_html_embed_guardrails(
+            allow_html_embeds=allow_html,
+            no_resume=bool(self.no_resume_var.get()),
+            has_cover_override=self.cover_override_path is not None,
+        )
+        if guard_err:
+            messagebox.showwarning("提示", guard_err)
+            return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
         if pid <= 0:
@@ -921,6 +1015,7 @@ class MarkdownImportWizardApp(tk.Tk):
                     parent_id=pid,
                     scanned=scanned,
                     edits=edits,
+                    allow_html_embeds=allow_html,
                 )
                 self.after(0, self._on_preflight_done, scanned.markdown_path, pre)
             except Exception as exc:
@@ -955,6 +1050,16 @@ class MarkdownImportWizardApp(tk.Tk):
         if not self.client or not self.scanned:
             messagebox.showwarning("提示", "请先连接站点并选择 Markdown 文件。")
             return
+        allow_html = bool(self.allow_html_embeds_var.get())
+        no_resume = bool(self.no_resume_var.get())
+        guard_err = validate_gui_html_embed_guardrails(
+            allow_html_embeds=allow_html,
+            no_resume=no_resume,
+            has_cover_override=self.cover_override_path is not None,
+        )
+        if guard_err:
+            messagebox.showwarning("提示", guard_err)
+            return
         tkey = self._selected_type_key()
         pid = self._selected_parent_id()
         if pid <= 0:
@@ -973,6 +1078,8 @@ class MarkdownImportWizardApp(tk.Tk):
                     scanned=scanned,
                     edits=edits,
                     progress_cb=lambda st, i, n: self.after(0, self._log, f"上传媒体 ({i}/{n}): {st}"),
+                    allow_html_embeds=allow_html,
+                    resume_html_checkpoint=not no_resume,
                 )
                 self.after(0, self._on_import_success, scanned.markdown_path, res)
             except Exception as exc:
@@ -1012,6 +1119,17 @@ class MarkdownImportWizardApp(tk.Tk):
         folder_root = self.folder_root
         allow_new_tags = bool(self.allow_new_tags_var.get())
         use_ai = bool(self.batch_ai_var.get())
+        allow_html = bool(self.allow_html_embeds_var.get())
+        no_resume = bool(self.no_resume_var.get())
+        guard_err = validate_gui_html_embed_guardrails(
+            allow_html_embeds=allow_html,
+            no_resume=no_resume,
+            use_ai=use_ai,
+            has_cover_override=self.cover_override_path is not None,
+        )
+        if guard_err:
+            messagebox.showwarning("提示", guard_err)
+            return
         template_key = self._selected_ai_template_key()
         user_instruction = self.ai_instruction_var.get().strip()
         # 收集除 title/intro/summary/tags/cover/authored_on 外的共享页面级字段（如 GuidePage.topic/difficulty）
@@ -1034,10 +1152,12 @@ class MarkdownImportWizardApp(tk.Tk):
                 self.after(0, self.status_var.set, f"批量导入进度 ({idx}/{total}): {md_path.name}")
                 self.after(0, self._set_tree_status, md_path, f"处理中 ({idx}/{total})...")
                 try:
-                    sc = scan_markdown_source(md_path, root_dir=folder_root)
+                    sc = scan_markdown_source(md_path, root_dir=folder_root, offline_html_embeds=allow_html)
                     for w in sc.warnings:
                         self.after(0, self._log, f"[{md_path.name} 提醒] {w}")
                     edits = dict(shared_defaults)
+                    if sc.cover_asset_key:
+                        edits["cover"] = sc.cover_asset_key
                     if use_ai:
                         sug = client.ai_suggest(
                             type_key=tkey,
@@ -1063,6 +1183,8 @@ class MarkdownImportWizardApp(tk.Tk):
                         parent_id=pid,
                         scanned=sc,
                         edits=edits,
+                        allow_html_embeds=allow_html,
+                        resume_html_checkpoint=not no_resume,
                     )
                     edit_url = res.get("edit_full_url") or res.get("edit_url") or ""
                     ok_items.append((md_path.name, int(res["page_id"]), edit_url))

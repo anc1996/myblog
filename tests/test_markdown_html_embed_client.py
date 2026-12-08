@@ -10,6 +10,7 @@ from requests import ConnectionError, Response
 
 from tools.markdown_import.cli import main
 from tools.markdown_import.client import MarkdownImportClient
+from tools.markdown_import.gui import validate_gui_html_embed_guardrails
 from tools.markdown_import.scanner import scan_markdown_source
 
 
@@ -410,3 +411,29 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         checkpoint = (self.root / ".note.md.markdown-import-session.json").read_text(encoding="utf-8")
         for secret in ("私有演示源码", "html_sources", "test-token"):
             self.assertNotIn(secret, failed_out + failed_err + out + err + checkpoint)
+
+    def test_preflight_opt_in_sends_html_sources_and_default_still_refuses(self):
+        self.markdown.write_text(FENCE, encoding="utf-8")
+        scanned = scan_markdown_source(self.markdown, offline_html_embeds=True)
+        with self.assertRaisesRegex(RuntimeError, "html-embed"):
+            self.client.preflight(type_key="blog_page", parent_id=1, scanned=scanned)
+        self.post.assert_not_called()
+
+        self.post.return_value = response({"errors": [], "html_embed_count": 1, "plan_token": "plan"})
+        pre = self.client.preflight(type_key="blog_page", parent_id=1, scanned=scanned, allow_html_embeds=True)
+        self.assertEqual(pre["html_embed_count"], 1)
+        self.post.assert_called_once()
+        call = self.post.call_args
+        self.assertTrue(call.args[0].endswith("/preflight/"))
+        self.assertFalse(call.kwargs["allow_redirects"])
+        self.assertEqual(call.kwargs["proxies"], {"no_proxy": "*"})
+        self.assertEqual(call.kwargs["json"]["html_sources"], {"demo.html": HTML_SOURCE})
+
+    def test_gui_html_embed_guardrails_and_spec_hiddenimport(self):
+        self.assertIsNone(validate_gui_html_embed_guardrails(allow_html_embeds=False, use_ai=True, has_cover_override=True))
+        self.assertIsNotNone(validate_gui_html_embed_guardrails(allow_html_embeds=False, no_resume=True))
+        self.assertIsNotNone(validate_gui_html_embed_guardrails(allow_html_embeds=True, use_ai=True))
+        self.assertIsNotNone(validate_gui_html_embed_guardrails(allow_html_embeds=True, has_cover_override=True))
+        self.assertIsNone(validate_gui_html_embed_guardrails(allow_html_embeds=True, no_resume=True))
+        spec_text = Path("tools/markdown_import_gui.spec").read_text(encoding="utf-8")
+        self.assertIn('"markdown_import.html_embed"', spec_text)

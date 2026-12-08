@@ -53,8 +53,8 @@ cover: "./images/cover.png"
 
 | 客户端 | 适用场景 | `html-embed` 支持 | 备注 |
 | :--- | :--- | :--- | :--- |
-| **桌面 GUI（`myblog-markdown-importer.exe`）** | 日常普通 Markdown + 本地图片导入 | 暂未接入（规划在下一轮升级） | 可视化选栏目、预览与断点续传 |
-| **CLI 命令行（`tools/markdown_import/cli.py`）** | 批量导入及含 `html-embed` 的受控导入 | **已支持**（`--allow-html-embeds`） | 不可与 `--ai` 同用，默认自动复用断点 |
+| **桌面 GUI（`myblog-markdown-importer.exe`）** | 日常普通 Markdown 及含 `html-embed` 的受控导入 | **已支持**（勾选“允许 html-embed 受控导入”） | 默认关闭且不持久化；启用后自动禁用 AI 与手工封面覆盖，可选“重建作业(不续用断点)” |
+| **CLI 命令行（`tools/markdown_import/cli.py`）** | 脚本批量导入及含 `html-embed` 的受控导入 | **已支持**（`--allow-html-embeds`） | 不可与 `--ai` 同用，默认自动复用断点 |
 | **浏览器油猴脚本** | 采集外部网页正文转 Markdown | 不支持 | 仅用于网页剪藏，不处理本地 HTML 文件 |
 
 ---
@@ -164,6 +164,6 @@ DELIMITER ;
 1. **围栏语法**：围栏语言固定为 `html-embed`，内部**只写一行**同目录 `.html` 文件名（裸名、`./`、`.\` 均按当前 `.md` 同目录解析）。普通 `html` 代码围栏仍只做源码高亮展示。
 2. **离线与安全要求**：被嵌入的 `.html` 必须为单文件完全离线版本（零外部 CDN/网络请求、无外链脚本/字体），体积受限（单文件 ≤ 128 KiB），且须通过沙盒安全核验并在服务端登记精确 SHA-256 白名单。
 3. **导入与权限约束**：
-   - 仅支持 `BlogPage` 正文，由有效超级用户通过 CLI `--allow-html-embeds` 显式导入（不可与 `--ai` 同用，封面须写在 Front Matter）；
+   - 仅支持 `BlogPage` 正文，由有效超级用户通过桌面 GUI（勾选“允许 html-embed 受控导入”）或 CLI `--allow-html-embeds` 显式导入（不可与 AI 补全同用，封面须写在 Front Matter）；
    - 开发试导需开启 `MYBLOG_HTML_EMBED_IMPORT_ENABLED=True`；生产受控导入须使用一次性进程并通过 `MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE` 绑定站点、栏目、标题、slug、Markdown 与资源摘要，公开渲染由 `MYBLOG_HTML_EMBED_PUBLIC_ENABLED=1` 显式放行；
    - 前台展示默认采用 `<details>` 折叠与按需加载，收起或关闭弹窗自动置 `about:blank` 释放 3D/Canvas 资源，同页最多保留 2 个活跃内嵌实例（LRU 自动回收）。

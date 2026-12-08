@@ -14,6 +14,7 @@ hiddenimports = [
     "markdown_import",
     "markdown_import.contracts",
     "markdown_import.parser",
+    "markdown_import.html_embed",
     "html.parser",
     "yaml",
     "markdown_it",

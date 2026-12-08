@@ -264,7 +264,22 @@ class MarkdownImportClient:
         parent_id: int,
         scanned: ScannedMarkdownSource,
         edits: dict[str, Any] | None = None,
+        allow_html_embeds: bool = False,
     ) -> dict[str, Any]:
+        if allow_html_embeds is True:
+            if scanned.missing_assets:
+                raise RuntimeError("html-embed 导入存在缺失的本地资源，请重新扫描。")
+            if any(asset.media_type != "image" for asset in scanned.assets):
+                raise RuntimeError("html-embed 试导的本地资源仅支持图片，请先移除其他附件。")
+            payload = self._build_import_payload(type_key, parent_id, scanned, edits)
+            payload["html_sources"] = self._html_sources_for_import(scanned)
+            return self._post_import_step(
+                "preflight/",
+                html_import=True,
+                headers=self._headers(),
+                json=payload,
+                timeout=self.timeout,
+            )
         if scanned.has_html_embeds:
             raise RuntimeError("含有 html-embed 的 Markdown 只能离线检查，现行预检暂不支持。")
         resp = requests.post(
