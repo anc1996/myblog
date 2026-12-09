@@ -53,6 +53,7 @@ from content_ai.engine.errors import LLMProviderError
 from content_ai.engine.httpx_provider import HttpxProvider
 from content_ai.engine.openai_provider import OpenAISDKProvider
 from content_ai.engine.network_guard import normalize_base_url, validate_outbound_url
+from content_ai.metadata_input import _truncate_raw_block, extract_metadata_input
 from content_ai.models import AIChannel, AIPromptBinding, AIPromptTemplate, AIServiceSettings
 from content_ai.presets import PRESET_TEMPLATES
 from content_ai.ratelimit import acquire_rate_limit, release_inflight_lock
@@ -1472,6 +1473,85 @@ class ContentAIBlogMetadataTests(TestCase):
                 self.assertEqual(result["extraction_stats"]["extracted_blocks"], kept_count)
                 self.assertEqual(bool(result["warnings"]), has_warning)
 
+    def test_oversize_single_line_rich_bodies_keep_only_complete_html_blocks(self):
+        prefix = "<h2>第一编 总则</h2><p>第一条 生态环境保护核心正文。</p><ul><li>完整列表条目</li></ul>"
+        for partial in (
+            '<p>未闭合段落<!-- </p>',
+            "<blockquote><p>答案与解析</p><p>未闭合引用的题解</p><p>",
+            '<p>未闭合段落<a title="</p>',
+            '<div title="未闭合属性>后缀"/><p>',
+        ):
+            body = prefix + partial + "延" * 200_000 + "超限尾巴"
+            for kind, value in (("rich_text", body), ("media_text", {"body": body, "caption": "图注不发"})):
+                with self.subTest(kind=kind, partial=partial):
+                    result, req = self.generate([
+                        {"type": "markdown", "value": "独立正文。"},
+                        {"type": kind, "value": value},
+                    ])
+                    self.assertIn("第一条 生态环境保护核心正文。", req.digest_text)
+                    self.assertIn("完整列表条目", req.digest_text)
+                    for marker in ("未闭合", "答案与解析", "延", "超限尾巴", "图注不发"):
+                        self.assertNotIn(marker, req.digest_text)
+                    self.assertTrue(result["digest_stats"]["input_incomplete"])
+                    self.assertTrue(any("上限" in w for w in result["warnings"]))
+
+    def test_oversize_rich_body_keeps_complete_blocks_inside_content_wrappers(self):
+        body = (
+            "<div><section><article><h2>章节标题</h2><p>第一个完整段落。</p><p>最后一个完整段落。</p>"
+            + "<p>未闭合段落" + "延" * 200_000 + "</p></article></section></div>"
+        )
+        for kind, value in (("rich_text", body), ("media_text", {"body": body})):
+            with self.subTest(kind=kind):
+                result, req = self.generate([
+                    {"type": "markdown", "value": "独立正文。"},
+                    {"type": kind, "value": value},
+                ])
+                for marker in ("章节标题", "第一个完整段落。", "最后一个完整段落。"):
+                    self.assertIn(marker, req.digest_text)
+                self.assertNotIn("未闭合段落", req.digest_text)
+                self.assertTrue(result["digest_stats"]["input_incomplete"])
+                self.assertTrue(any("上限" in w for w in result["warnings"]))
+
+    def test_rich_html_boundary_never_advances_inside_unfinished_nonprose(self):
+        # The projection drops these containers anyway; check the cut itself so
+        # that later filtering cannot mask an unsafe boundary.
+        prefix = "<article>\n<p>完整段落。</p>"
+        for partial in ("<table><tr><td><p>单元格</p>", "<pre><p>代码</p>",
+                        "<figure><div><p>媒体说明</p></div>"):
+            with self.subTest(partial=partial):
+                head = prefix + partial + "延" * 200_000
+                self.assertEqual(_truncate_raw_block(head, max_chars=200_000, kind="rich_text"), prefix)
+
+    def test_oversize_rich_body_keeps_preceding_prose_but_abandons_malformed_answer_close(self):
+        prefix = "<p>第一段保留。</p><p>第二段也保留。</P >"
+        quote = '<blockquote><p>答案与解析</p><p>未闭合引用的题解。</p></blockquote title="内>外">'
+        for following in ("", "<p>不应越过坏边界。</p>", "<p>不应越过坏边界。</p></blockquote>"):
+            with self.subTest(following=following):
+                body = prefix + quote + following + "<p>" + "延" * 200_000
+                result, req = self.generate([{"type": "rich_text", "value": body}])
+                self.assertIn("第一段保留。", req.digest_text)
+                self.assertIn("第二段也保留。", req.digest_text)
+                for marker in ("答案与解析", "未闭合引用的题解", "不应越过坏边界"):
+                    self.assertNotIn(marker, req.digest_text)
+                self.assertTrue(result["digest_stats"]["input_incomplete"])
+
+    def test_oversize_markdown_and_code_discard_incomplete_lines(self):
+        first = "完整的首行。"
+        single_line = "句号不构成截断边界。" + "延" * 500_000
+        for raw, retained in (
+            (single_line, ""),
+            (first + "\n" + single_line, first),
+        ):
+            with self.subTest(retained=retained):
+                editor = extract_metadata_input([{"type": "markdown", "value": raw}], policy={"markdown": None})
+                imported = extract_metadata_input([], policy={"markdown": None}, raw_markdown=raw)
+                code = extract_metadata_input([{"type": "code", "value": {"code": raw}}],
+                                              policy={"code": ["code"]})
+                self.assertEqual(editor.markdown_text, retained)
+                self.assertEqual(imported.markdown_text, retained)
+                self.assertEqual([(p.kind, p.text) for p in code.pieces], [("code", first)] if retained else [])
+                self.assertTrue(all(projected.input_incomplete for projected in (editor, imported, code)))
+
     @staticmethod
     def table(kind, rows, row_headers=False):
         if kind == "standalone":
@@ -1788,6 +1868,40 @@ class ContentAIBlogMetadataTests(TestCase):
         for name in ("背景图类", "分割图类", "汉字类"):
             self.assertIn(name, req.instructions)
 
+    def test_numeric_section_heading_recovers_tag_only_with_sent_prose(self):
+        for marker in ("3. ", "3、", "(3) ", "（3）"):
+            with self.subTest(marker=marker):
+                body = (
+                    f"## {marker}最短路径\n\n本章归纳最短路径的对称镜像解法。\n\n"
+                    f"## {marker}计算几何\n\n下文演示作图方法。"
+                )
+                tags = [
+                    {"label": "最短路径", "evidence": "原理：两点之间线段最短。"},
+                    {"label": "计算几何", "evidence": "这里讲解计算几何。"},
+                ]
+                result, req = self.generate([{"type": "markdown", "value": body}],
+                                            llm=self.model(tags=tags), allow_new_tags=True)
+                self.assertIn(f"## {marker}最短路径", req.digest_text)
+                self.assertIn("本章归纳最短路径的对称镜像解法。", req.digest_text)
+                self.assertEqual(result["suggestions"]["tags"], ["最短路径"])
+
+    def test_decimal_and_unnumbered_headings_do_not_allow_tag_recovery(self):
+        body = (
+            "## 3.14 圆周率测算\n\n"
+            "本文交代 14 圆周率测算的记录方式。\n\n"
+            "## 相关报道 — 专项报告\n\n"
+            "后文提到相关报道及专项报告的内容。"
+        )
+        llm = self.model(tags=[
+            {"label": "14 圆周率测算", "evidence": "未引用正文的证据。"},
+            {"label": "相关报道", "evidence": "未引用正文的证据。"},
+            {"label": "专项报告", "evidence": "相关报道 — 专项报告"},
+        ])
+        result, req = self.generate([{"type": "markdown", "value": body}], llm=llm, allow_new_tags=True)
+        self.assertIn("## 3.14 圆周率测算", req.digest_text)
+        self.assertIn("## 相关报道 — 专项报告", req.digest_text)
+        self.assertEqual(result["suggestions"]["tags"], [])
+
     def test_chapter_returns_only_three_grounded_tags_and_keeps_intro(self):
         evidence = ("看到特殊外观时，快速从大框架切入对应小专题："
                     "背景图类、分割图类、对称图类、汉字类、六提示、立体图形。")
@@ -1919,6 +2033,7 @@ class ContentAIBlogMetadataTests(TestCase):
         self.assertEqual(result["suggestions"]["tags"], ["政治建军"])
         self.assertEqual(len(llm.seen_requests), 2)
         self.assertEqual(req.json_schema["required"], ["summary"])
+        self.assertRegex(llm.seen_requests[0].instructions, r"(?m)^1\. title: .*标题必须保持讲话体裁")
         for request in llm.seen_requests:
             self.assertIn("这是讲话主文", request.instructions)
             self.assertIn("以“讲话……”切入", request.instructions)
@@ -1952,6 +2067,7 @@ class ContentAIBlogMetadataTests(TestCase):
                 self.assertEqual(result["suggestions"]["intro"], intro)
                 self.assertEqual(len(llm.seen_requests), 1)
                 self.assertEqual("这是讲话主文" in req.instructions, speech)
+                self.assertEqual("标题必须保持讲话体裁" in req.instructions, speech)
 
     def test_speech_rejects_broad_tag_and_material_outside_prose(self):
         # The public page had a related article about 巡视, not part of the speech.

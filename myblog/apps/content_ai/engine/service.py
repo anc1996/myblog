@@ -34,7 +34,11 @@ _GENERIC_TAGS = {"技术", "博客", "文章", "教程", "笔记", "分享", "�
 _BLOG_GENERIC_TAGS = _GENERIC_TAGS | {"政治"}
 _TAG_SPLIT_RE = re.compile(r"[,，、;；]+")
 _ASCII_TAG_RE = re.compile(r"^[A-Za-z0-9_+#.-]+$")
-_NUMBERED_SECTION_RE = re.compile(r"^#{2,6} +(?:[^\w\s]+ +)?第[〇零一二三四五六七八九十百两0-9]+节\s*(.+)$")
+# A period must be a list separator, not the decimal point in e.g. "3.14 圆周率".
+_NUMBERED_SECTION_RE = re.compile(
+    r"^#{2,6} +(?:[^\w\s]+ +)?"
+    r"(?:第[〇零一二三四五六七八九十百两0-9]+节|[0-9]+\.[ \t]+|[0-9]+、|\([0-9]+\)|（[0-9]+）)\s*(.+)$"
+)
 _FILENAME_PREFIX_RE = re.compile(r"^(?:(?:\d{4}[-_.]\d{1,2}[-_.]\d{1,2}[-_. ]+)|(?:\d{1,4}[-_. ]+))+")
 _HAS_WORD_CHAR_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
 _NOISY_PREFIX_HEX_RE = re.compile(r"^(?:tag|pg|test|qa|tmp|demo|item|slug|post|doc)[-_]?[0-9a-f]{4,}$", re.IGNORECASE)
@@ -298,6 +302,11 @@ def _build_instructions(
     if summary_limit:
         # Shared templates are not rewritten in the database; explicit bounds here
         # take precedence over any wording from an older template.
+        if speech:
+            title_rule = (
+                f"{title_rule}（这是讲话主文，标题必须保持讲话体裁如“在……上的讲话”，"
+                "禁止改写成“……在京举行”或会议新闻报道标题）"
+            )
         summary_rule = (
             f"写成完整的纯文本学习导读，最多 {summary_limit} 字，句末必须完整；"
             "只依据已给正文，不凑字、不提前透露习题答案。"

@@ -35,6 +35,8 @@ _ENCODED_MEDIA = re.compile(
 _HEADING = re.compile(r"^(#{1,6})[ \t]+(.+)$")
 _LANGUAGE = re.compile(r"[\w+#.-]{1,32}")
 _PIPE_DELIMITER = re.compile(r"(?=[\s|:-]*-)[\s|:-]+")
+_HTML_MARKUP_START = re.compile(r"<(?:/?[a-zA-Z]|!)")
+_HTML_PLAIN_END_TAG = re.compile(r"</([a-zA-Z][\w.:-]*)[ \t\r\n\f]*>")
 _MEDIA_TAGS = {
     "script", "style", "iframe", "object", "picture", "video", "audio", "svg", "math",
     "figure", "figcaption", "canvas", "noscript", "template", "textarea",
@@ -42,6 +44,8 @@ _MEDIA_TAGS = {
 _VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
               "param", "source", "track", "wbr"}
 _BREAK_TAGS = {"p", "div", "ul", "ol", "li", "blockquote", "section", "article", "hr", "details", "summary"}
+_HTML_BLOCK_TAGS = _BREAK_TAGS | {"table", "pre", "h1", "h2", "h3", "h4", "h5", "h6"}
+_HTML_CONTENT_WRAPPERS = {"div", "section", "article"}
 _DECODER = json.JSONDecoder()
 
 
@@ -417,6 +421,59 @@ def clean_metadata_instruction(raw):
     return " ".join(p.text for p in _parse_text(raw[:300], markdown=True) if p.kind == "text")
 
 
+class _CompleteHTMLBlocks(HTMLParser):
+    """Find a complete block outside containers that need their closing tag."""
+
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+        self.line_starts = [0] + [m.end() for m in re.finditer("\n", source)]
+        self.open_tags = []
+        self.non_wrapper_depth = 0
+        self.end = 0
+        self.abandoned = False
+
+    def handle_starttag(self, tag, attrs):
+        if not self.abandoned and tag not in _VOID_TAGS:
+            self.open_tags.append(tag)
+            self.non_wrapper_depth += tag not in _HTML_CONTENT_WRAPPERS
+
+    def handle_startendtag(self, tag, attrs):
+        # Empty elements do not nest or provide a prose boundary.
+        pass
+
+    def handle_endtag(self, tag):
+        if self.abandoned:
+            return
+        line, column = self.getpos()
+        closing = _HTML_PLAIN_END_TAG.match(self.source, self.line_starts[line - 1] + column)
+        if not closing or closing[1].lower() != tag:
+            # HTMLParser tolerates malformed closing tags. Keep the prior cut:
+            # a later boundary would still send this ambiguous fragment for reparsing.
+            self.abandoned = True
+            return
+        if not self.open_tags or self.open_tags[-1] != tag:
+            return
+        self.open_tags.pop()
+        self.non_wrapper_depth -= tag not in _HTML_CONTENT_WRAPPERS
+        # The prose parser treats div/section/article only as separators,
+        # unlike a table, code block, media element or answer quote.
+        if not self.non_wrapper_depth and tag in _HTML_BLOCK_TAGS:
+            self.end = closing.end()
+
+
+def _truncate_raw_block(raw, *, max_chars, kind):
+    head = raw[:max_chars]
+    if kind in {"rich_text", "media_text"} and _HTML_MARKUP_START.search(head):
+        # Draftail can serialize the entire body on one line. Do not close the
+        # parser: it would process the unfinished tag/comment at the input cap.
+        parser = _CompleteHTMLBlocks(head)
+        parser.feed(head)
+        return head[:parser.end]
+    # Retain only complete lines in Markdown, code, and legacy plain text.
+    return head.rpartition("\n")[0]
+
+
 def _plain_cell(value):
     if not isinstance(value, str):
         return ""
@@ -498,8 +555,7 @@ def extract_metadata_input(blocks, *, policy, raw_markdown=None):
             max_chars = MAX_INPUT_CHARS if is_import else MAX_BLOCK_CHARS
             if len(raw) > max_chars:
                 incomplete = True
-                # Drop the partial final line; a cut URL/tag must not become prose.
-                raw = raw[:max_chars].rpartition("\n")[0]
+                raw = _truncate_raw_block(raw, max_chars=max_chars, kind=kind)
             if kind == "code":
                 code_piece = _code(raw, title=value.get("title") or "", language=str(value.get("language") or ""))
                 group = [code_piece] if code_piece else []
