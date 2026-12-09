@@ -1,6 +1,6 @@
 # 02 · 旧站数据迁入（ETL）实操手册
 
-> **适用范围**：将旧生产站 `wagtailblog3`（`192.168.20.2:/home/source/Django/wagtail/wagtailblog3`）数据幂等迁入新站 `myblog`。
+> **适用范围**：经单独授权，从旧生产站 `wagtailblog3` 只读导出，再将数据幂等迁入指定的 `myblog` 目标。旧演练中的主机、路径和 `.env.staging` 不是当前默认目标。
 > **工具入口**：`scripts/migrate_from_wagtailblog3.py` 与 `scripts/etl_wagtailblog3/`（`remote_export.py`、`transformer.py`、`loader.py`）。
 
 ---
@@ -19,28 +19,30 @@
 
 ---
 
-## 二、 标准 4 步搬家命令
+## 二、 导出、预检、导入和对账
+
+**历史暂存环境已下线。** 新一轮迁入先核对源主机、快照目录和获批的 PostgreSQL、MongoDB、RustFS 三个目标。不要重建旧 `.env.staging` 来照抄历史命令，也不要用 `myblog_dev` 作为正式导入目标。
 
 ```bash
-# 1. 从旧站只读导出 v2 快照（需提前在 known_hosts 注册 192.168.20.2 指纹）
-python scripts/migrate_from_wagtailblog3.py --export --output-dir <快照目录>
+cd /mnt/f/openclaw/workspace/wagtail/myblog
+PY=/root/anaconda3/envs/wagtailblog-test/bin/python
+SNAPSHOT_DIR=/path/to/approved/v2-snapshot
 
-# 2. 零写入预检（检查格式、缺失图片、父子树与权限映射）
-MYBLOG_ENV_FILE=.env.staging python scripts/migrate_from_wagtailblog3.py --dry-run --snapshot <快照目录>
+# 1. 只读导出：先显式配置并核对 WB3_SSH_HOST、WB3_REMOTE_DIR 和 known_hosts 指纹。
+: "${WB3_SSH_HOST:?请确认旧站主机}" "${WB3_REMOTE_DIR:?请确认旧站项目目录}"
+"$PY" -B scripts/migrate_from_wagtailblog3.py --export --snapshot-dir "$SNAPSHOT_DIR"
 
-# 3. 幂等导入至目标库（绝不指向 myblog_dev）
-MYBLOG_ENV_FILE=.env.staging python scripts/migrate_from_wagtailblog3.py --apply --snapshot <快照目录>
-
-# 4. 全量数量、Mongo SHA-256 哈希、断链与受限资产对账
-MYBLOG_ENV_FILE=.env.staging python scripts/migrate_from_wagtailblog3.py --reconcile --snapshot <快照目录>
+# 2. 开发环境预检：不写入目标库，报告写入快照目录。
+MYBLOG_ENV_FILE=.env.test DJANGO_SETTINGS_MODULE=myblog.settings.dev \
+  "$PY" -B scripts/migrate_from_wagtailblog3.py --dry-run --snapshot-dir "$SNAPSHOT_DIR"
 ```
+
+3. **正式导入**：查看预检报告并备份获批目标后，再在该目标的明确配置下用 `--apply --snapshot-dir "$SNAPSHOT_DIR" --batch-id "$BATCH_ID"`。同一快照重复执行时使用同一已确认的批次号；预检不等于授权落库。
+4. **对账**：用同一目标配置及相同快照、批次，改用 `--reconcile`，核对页面、MongoDB 哈希、断链与受限资产。`--apply` 和 `--reconcile` 不沿用上面开发预检的配置。
 
 ---
 
 ## 三、 已知暂存数据记录与验证测试
 
-- 暂存演练（`.env.staging`）对账已通过：`2,434` 条 Mongo 指针零缺失/零哈希错误/零断链；
-- 已知 2 条旧站历史数据记录：
-  1. 《二十大：在中国共产党第二十次全国代表大会上的报告》（旧 `page_id=448` / 暂存 `page_id=328`）正文含 1 条旧站 Typora 未上传本地截图路径 `20大报告.assets/image-20240313230657968.png`（上线前按需决定忽略或手工补图）；
-  2. 旧评论 `25` 因父评论已删除而被自动折叠挂入根评论 `23`（属预期保护）。
-- 回归测试：`MYBLOG_ENV_FILE=.env.test python -B manage.py test tests.test_phase2_etl_migration --noinput`。
+- 历史暂存演练曾验证 `2,434` 条 Mongo 指针无缺失、无哈希错误、无断链。这是历史快照结果，不代表当前生产状态；历史异常见[原推进计划](../archive/myblog_上线前待办梳理与分步推进计划_2026-11-27.md)。
+- 回归测试：沿用[总入口第二节](../README.md)的 PostgreSQL 和 MongoDB 双库隔离命令，仅把测试目标 `tests` 换成 `tests.test_phase2_etl_migration`。不要直接用指向 `myblog_dev` 的 MongoDB 配置运行此模块。

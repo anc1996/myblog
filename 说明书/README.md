@@ -1,7 +1,7 @@
 # myblog 项目工程与技术说明书总入口
 
-> **更新日期**：2026-12-08
-> **当前规模**：**20 个业务子应用**（收拢于 `myblog/myblog/apps/*`）、**84 份自动化测试文件**（`tests/test_*.py`）、Django 6.1 + Wagtail 8.1 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。
+> **更新日期**：2026-12-09
+> **当前规模**：**20 个业务子应用**（仓库内 `myblog/apps/`）、**84 份自动化测试文件**（`tests/test_*.py`）、Django 6.1 + Wagtail 8.1 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。
 > **文档管理原则**：主目录仅保留反映当前最新代码的**活文档（As-Built）**、**实操手册（Runbook）**与**唯一待办清单（`ROADMAP.md`）**；已完成的历史过程 RFC 统一收进 `archive/` 只读留底，每次改动代码后直接同步更新对应活文档。
 
 ---
@@ -35,6 +35,16 @@
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog
 MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py check
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py makemigrations --check --dry-run
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests --noinput
 ```
+
+全量测试包含旧站迁入（ETL）的隔离检查。仅设置 `.env.test` 不够：当前该配置的 MongoDB 仍是 `myblog_dev`，ETL 会拒绝在这个库上测试。首次运行使用全新的 PostgreSQL 和 MongoDB 测试库名，且只为本次进程设置，不改 `.env.test`：
+
+```bash
+cd /mnt/f/openclaw/workspace/wagtail/myblog
+test_db="test_myblog_full_$(date +%Y%m%d%H%M%S)_$$"
+MYBLOG_ENV_FILE=.env.test DJANGO_SETTINGS_MODULE=myblog.settings.dev \
+  POSTGRES_TEST_DB="$test_db" MONGO_NAME="$test_db" \
+  /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests --keepdb --noinput
+```
+
+`--keepdb` 保留 Django 的 PostgreSQL 测试库；MongoDB 测试数据也不会由 Django 自动清理。记录本次库名，后续另行确认清理，不删除共享开发库或生产库。提交 `ac876d0` 曾按上述隔离方式全量验证 **742 项通过**。若需检查模型定义是否缺少迁移，在获得授权后再运行 `makemigrations --check --dry-run`；这不等于对生产执行迁移。
