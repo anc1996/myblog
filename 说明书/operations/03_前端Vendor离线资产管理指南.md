@@ -14,13 +14,13 @@
 |---|---|---|
 | `myblog/static/vendor.lock.json` | **提交** | 第三方库版本锁文件，记录包名、`npm_package` 映射、版本、官方 npm 下载地址、SHA-512/SHA-1 校验值与精确提取路径 |
 | `scripts/sync_vendor_assets.py` | **提交** | 同步、校验与升级脚本（纯 Python 实现，自带路径穿越防护和压缩包校验） |
-| `myblog/static/vendor/` | **不提交（已忽略）** | 实际运行时的第三方静态产物目录（包含下方锁定的全部 11 个包目录，以及自动生成的 `UPSTREAM.md`、`.vendor-manifest.json`） |
+| `myblog/static/vendor/` | **不提交（已忽略）** | 实际运行时的第三方静态产物目录（包含下方锁定的全部 14 个包目录，以及自动生成的 `UPSTREAM.md`、`.vendor-manifest.json`） |
 | `myblog/templates/includes/_ui_assets_css.html`<br>`myblog/templates/includes/_ui_assets_js.html` | **提交** | 全站基础 UI 资产引入片段（`htmx`、`tomselect`、`flatpickr`、`splide`、`alpinejs` 与 `ui-components.js`），由 `base.html` 统一加载 |
 | `myblog/static/js/ui-components.js` | **提交** | 全站公共 UI 统一桥接器（`MyblogUI`），负责三态昼夜主题联动、Tom Select、Flatpickr、Splide 挂载及 HTMX CSRF/局部刷新重挂 |
-| `myblog/apps/content_blocks/static/content_blocks/` | **提交** | 我们自己编写的公共积木交互层（`stage-viewer.js`、`mermaid-renderer.js`、`mermaid-block.js`、`math-render.js`、`code-highlighting.js`、`code-copy.js`、`media-player.js`、`admin-vditor-markdown.js`、`admin-media-split.js`、`admin-mermaid-split.js`、`admin-table-split.js`、`content-images.js`、`embed-render.js`、`table-block.js` 及对应 CSS），负责对接调用 `vendor/` |
+| `myblog/apps/content_blocks/static/content_blocks/` | **提交** | 我们自己编写的公共积木交互层（`stage-viewer.js`、`mermaid-renderer.js`、`mermaid-block.js`、`math-render.js`、`code-highlighting.js`、`code-copy.js`、`code-runner-engine.js`、`code-runner-ui.js`、`admin-code-runner.js`、`media-player.js`、`admin-vditor-markdown.js`、`admin-media-split.js`、`admin-mermaid-split.js`、`admin-table-split.js`、`content-images.js`、`embed-render.js`、`table-block.js` 及对应 CSS），负责对接调用 `vendor/` |
 | `myblog/apps/content_blocks/templates/content_blocks/includes/` | **提交** | 正文积木资源引入片段（`_block_assets_css.html`、`_block_assets_js.html`），供 `BlogPage`、`GuidePage`、`ProjectPage` 统一复用 |
 
-### 当前已锁定的 12 个公共 Vendor 包（以 `myblog/static/vendor.lock.json` 为准）
+### 当前已锁定的 14 个公共 Vendor 包（以 `myblog/static/vendor.lock.json` 为准）
 
 | 本地键名 (`vendor/<键名>/`) | 真实 npm 包名 (`npm_package`) | 锁定版本 | 主要用途与对接入口 |
 |---|---|---|---|
@@ -36,6 +36,8 @@
 | `splide` | `@splidejs/splide` | `4.1.4` | 首页与专题页响应式轮播组件（`_ui_assets_*`、`ui-components.js`） |
 | `panzoom` | `@panzoom/panzoom` | `4.6.2` | 公共沉浸式画布缩放与拖拽内核，统一供 `stage-viewer.js`（Mermaid 复杂流程图全屏与图片灯箱）按需懒加载调用 |
 | `noto-serif-sc` | `@fontsource-variable/noto-serif-sc` | `5.3.2` | 离线可变思源宋体（按 `unicode-range` 自动分片按需加载），供「深林书桌（`botanical-editorial`）」主题大标题与品牌 Wordmark 使用 |
+| `ace` | `ace-builds` | `1.45.2` | 公共代码演练场前后台按需懒加载代码编辑器（`src-min-noconflict` 9 文件精简子集，`useWorker: false`，加载失败无感回退增强文本域） |
+| `pyodide` | `pyodide` | `314.0.8` | 离线浏览器 Python 3.14 标准库 WASM 运行时（6 个核心文件共约 13.2 MiB）；开发态由 Django 白名单视图按 `/embed-runtime/pyodide/314.0.8/` 托管，生产态同步到服务器 `/var/lib/myblog/embed-runtime/pyodide/314.0.8/` 由 Nginx 附带 `CORS/CORP` 头直出 |
 
 ---
 
@@ -126,4 +128,5 @@ MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B ma
 ## 六、 还没解决 / 注意事项
 
 - **历史包清理**：如果从 `vendor.lock.json` 中彻底删掉了某个不再使用的旧库，`sync` 只会更新清单里还在的包，需要手动删除 `myblog/static/vendor/<已废弃包名>`。
+- **Pyodide 生产部署同步**：`pyodide` 的 6 个运行时文件位于 `myblog/static/vendor/pyodide/`，不会直接经 `/static/` 向不透明源 Worker 暴露；生产上线或升级 Pyodide 版本时，除执行 `sync_vendor_assets.py sync` 与 `collectstatic` 外，还需将这 6 个文件复制到 Nginx `/embed-runtime/` 对应目录 `/var/lib/myblog/embed-runtime/pyodide/314.0.8/`（参考 `infra/deploy/nginx-myblog.conf.example` 的 `Access-Control-Allow-Origin: *` 与 `Cross-Origin-Resource-Policy: cross-origin` 配置）。
 - **生产环境缓存哈希注意**：`myblog/settings/production.py` 开启了 `ManifestStaticFilesStorage`。像 `math-render.js`、`mermaid-renderer.js` 与 `code-highlighting.js` 里通过字符串 `/static/vendor/...` 动态拼接加载脚本时，生产发布运行 `collectstatic` 会同时保留原文件名；对于有相对分块或需严格走带哈希清单路径的库（如 `media-player.js` 通过 `_block_assets_js.html` 的 `data-videojs-*-url` 传入 `{% static %}` 地址），应在模板层由 `{% static %}` 注入实际 URL。

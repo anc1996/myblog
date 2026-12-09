@@ -158,7 +158,7 @@ class S3BlocksTests(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", res_display.html)
         self.assertIn("&lt;script&gt;", res_display.html)
 
-        # 2. 运行模式：严格遵守 AC-13，仅展示原型界面与提示，绝不执行未受信代码
+        # 2. 运行模式：纯浏览器沙箱演练场契约（服务端绝不执行不受信代码，严格遵守 AC-13）
         runner_value = {
             "title": "demo.py",
             "language": "python",
@@ -167,8 +167,19 @@ class S3BlocksTests(unittest.TestCase):
         }
         res_runner = block.render_clean(runner_value)
         self.assertIn("code-block-runner", res_runner.html)
-        self.assertIn("代码在线执行沙箱将在后续阶段开放", res_runner.html)
-        self.assertIn("disabled", res_runner.html)
+        self.assertIn('data-mode="runner"', res_runner.html)
+        self.assertIn('data-language="python"', res_runner.html)
+        self.assertIn('data-cb-cr-runnable="1"', res_runner.html)
+        self.assertIn("/code-runner/sandbox/py/", res_runner.html)
+        # 不支持的语言选 runner 时自动安全降级，不开放运行入口
+        sql_runner = block.render_clean({
+            "title": "query.sql",
+            "language": "sql",
+            "code": "SELECT 1;",
+            "mode": "runner",
+        })
+        self.assertIn("code-block-runner", sql_runner.html)
+        self.assertIn('data-cb-cr-runnable="0"', sql_runner.html)
 
         # 3. 文本提取
         extracted = block.extract_text(display_value)

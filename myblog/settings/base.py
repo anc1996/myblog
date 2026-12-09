@@ -433,3 +433,9 @@ ANALYTICS_SAFE_SEARCH_TERMS = (
     "Git",
     "SQL",
 )
+
+# 公共代码演练场离线 Pyodide 运行时前缀（开发由 DEBUG 路由托管，生产由 Nginx /embed-runtime/ 托管）
+MYBLOG_CODE_RUNNER_PYODIDE_URL = os.environ.get(
+    "MYBLOG_CODE_RUNNER_PYODIDE_URL",
+    "/embed-runtime/pyodide/314.0.8/",
+)

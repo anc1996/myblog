@@ -151,6 +151,9 @@ MYBLOG_HTML_EMBED_PUBLIC_ENABLED = _parse_bool(
     _prod_env("MYBLOG_HTML_EMBED_PUBLIC_ENABLED")
 )
 MYBLOG_HTML_EMBED_RUNTIME_URL = _prod_env("MYBLOG_HTML_EMBED_RUNTIME_URL").strip()
+_code_runner_pyodide_url = _prod_env("MYBLOG_CODE_RUNNER_PYODIDE_URL").strip()
+if _code_runner_pyodide_url:
+    MYBLOG_CODE_RUNNER_PYODIDE_URL = _code_runner_pyodide_url
 _draft_scope_raw = _prod_env("MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE")
 try:
     MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_SCOPE = json.loads(_draft_scope_raw) if _draft_scope_raw else {}

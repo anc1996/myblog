@@ -10,6 +10,7 @@ from wagtail.admin.telepath.widgets import WidgetAdapter
 from wagtail.blocks.struct_block import StructBlockAdapter
 
 from .blocks.media import CustomAudioBlock, CustomVideoBlock
+from .blocks.code import CustomCodeBlock
 from .widgets import (
     MermaidSplitWidget,
     TableJsonSplitWidget,
@@ -50,8 +51,29 @@ class MediaSplitStructBlockAdapter(StructBlockAdapter):
         return super().media + extra
 
 
+class CodeSplitStructBlockAdapter(StructBlockAdapter):
+    """为 CustomCodeBlock 注入共享沙箱执行引擎与后台试运行控制器（兼顾 Wagtail 8.0 / 8.1）。"""
+
+    @cached_property
+    def media(self):
+        extra = forms.Media(
+            css={
+                "all": (
+                    cb_admin_static("content_blocks/css/code-runner.css"),
+                    cb_admin_static("content_blocks/css/admin-split-editors.css"),
+                )
+            },
+            js=(
+                cb_admin_static("content_blocks/js/code-runner-engine.js"),
+                cb_admin_static("content_blocks/js/admin-code-runner.js"),
+            ),
+        )
+        return super().media + extra
+
+
 register(VditorMarkdownWidgetAdapter(), VditorMarkdownWidget)
 register(MermaidSplitWidgetAdapter(), MermaidSplitWidget)
 register(TableJsonSplitWidgetAdapter(), TableJsonSplitWidget)
 register(MediaSplitStructBlockAdapter(), CustomAudioBlock)
 register(MediaSplitStructBlockAdapter(), CustomVideoBlock)
+register(CodeSplitStructBlockAdapter(), CustomCodeBlock)

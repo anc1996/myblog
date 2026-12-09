@@ -276,3 +276,19 @@ class AdminSplitEditorsTests(TestCase):
         body_err = resp_err.json()
         self.assertFalse(body_err["ok"])
         self.assertTrue(len(body_err["errors"]) > 0)
+
+    def test_vditor_fullscreen_css_matches_same_element_and_respects_wagtail_chrome(self):
+        """回归测试：Vditor 全屏贴合 #main 主工作区，不遮挡 Wagtail 左侧栏与顶部栏，且隐藏右侧小地图。"""
+        from pathlib import Path
+
+        css_path = (
+            Path(__file__).resolve().parents[1]
+            / "myblog/apps/content_blocks/static/content_blocks/css/admin-split-editors.css"
+        )
+        css = css_path.read_text(encoding="utf-8")
+        self.assertIn(".cb-vditor-editor.vditor--fullscreen", css)
+        self.assertIn("z-index: 98 !important;", css)
+        self.assertIn("var(--cb-vditor-fullscreen-top, 0px)", css)
+        self.assertIn("var(--cb-vditor-fullscreen-left, 0px)", css)
+        self.assertIn("body.cb-vditor-fullscreen-active .w-minimap", css)
+        self.assertIn("body.cb-vditor-fullscreen-active", css)

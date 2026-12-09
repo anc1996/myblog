@@ -25,9 +25,31 @@ server {
     # collectstatic 收集后的生产静态文件（ManifestStaticFilesStorage）
     location /static/ {
         alias /mnt/f/openclaw/workspace/wagtail/myblog/staticfiles/;
+        include mime.types;
+        types {
+            application/javascript mjs;
+            application/wasm wasm;
+            text/vtt vtt;
+        }
         access_log off;
         expires 30d;
         add_header Cache-Control "public, immutable";
+    }
+
+    # 公共只读前端运行时目录（脱离 Git 仓库，供不透明源沙盒跨源加载 Pyodide / 3D 引擎等）
+    location ^~ /embed-runtime/ {
+        alias /var/lib/myblog/embed-runtime/;
+        include mime.types;
+        types {
+            application/javascript mjs;
+            application/wasm wasm;
+        }
+        access_log off;
+        expires 30d;
+        add_header Cache-Control "public, max-age=2592000";
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cross-Origin-Resource-Policy "cross-origin" always;
+        add_header X-Content-Type-Options "nosniff" always;
     }
 
     # Django 鉴权后通过 X-Accel-Redirect: /internal-rustfs/<key> 内部转发给 RustFS

@@ -1,0 +1,141 @@
+<div
+    class="cb-admin-split-field cb-code-split-editor {{ classname }}"
+    data-cb-admin-code-split
+    data-sandbox-js-url="{{ sandbox_js_url }}"
+    data-sandbox-py-url="{{ sandbox_py_url }}"
+    data-ace-base-url="{{ ace_base_url }}"
+    data-runnable-languages="{{ runnable_languages }}"
+    data-max-code-bytes="{{ max_code_bytes }}"
+>
+    <div class="cb-code-meta-bar">
+        <div class="cb-code-meta-grid">
+            <div class="cb-code-field-group" data-contentpath="title">
+                <label class="w-field__label">代码标题 / 文件名</label>
+                {{ children.title.render_form }}
+            </div>
+
+            <div class="cb-code-field-group" data-contentpath="language">
+                <label class="w-field__label">编程语言</label>
+                {{ children.language.render_form }}
+            </div>
+
+            <div class="cb-code-field-group" data-contentpath="mode">
+                <label class="w-field__label">运行模式</label>
+                {{ children.mode.render_form }}
+            </div>
+        </div>
+
+        <p class="cb-code-mode-hint">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                <circle cx="12" cy="12" r="10"/>
+                <line x1="12" y1="16" x2="12" y2="12"/>
+                <line x1="12" y1="8" x2="12.01" y2="8"/>
+            </svg>
+            <span>选择“运行模式”且语言为 Python / JavaScript / HTML 时，前后台均可直接沙箱试运行；切回展示模式或其他语言不会清空已写代码。</span>
+        </p>
+    </div>
+
+    <div class="cb-code-split-grid" data-cb-acr-grid>
+        <div class="cb-code-split-left">
+            <div class="cb-cr-admin-pane-head">
+                <div class="cb-cr-pane-title-wrap">
+                    <span class="cb-cr-pane-title">
+                        代码内容 <span class="w-required-mark">*</span>
+                    </span>
+                    <span class="cb-cr-editor-badge" data-cb-acr-editor-badge>原生文本域</span>
+                </div>
+                <div class="cb-cr-pane-tools">
+                    <button
+                        type="button"
+                        class="cb-cr-tool-btn"
+                        data-cb-acr-ace-toggle
+                        aria-pressed="false"
+                        title="在原生文本域与 Ace 语法高亮编辑器之间切换（输入实时同步回原生表单）"
+                    >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                            <polyline points="16 18 22 12 16 6"/>
+                            <polyline points="8 6 2 12 8 18"/>
+                        </svg>
+                        <span data-cb-acr-ace-label>开启 Ace 增强</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="cb-code-field-body" data-contentpath="code" data-cb-acr-code-wrap>
+                {{ children.code.render_form }}
+                <div class="cb-cr-admin-ace-host" data-cb-acr-ace-host hidden></div>
+            </div>
+        </div>
+
+        <div class="cb-code-split-right" data-cb-acr-runner-pane>
+            <div class="cb-cr-admin-pane-head">
+                <div class="cb-cr-pane-title-wrap">
+                    <span class="cb-cr-pane-title">后台沙箱试运行</span>
+                    <span class="cb-cr-status" data-cb-acr-status data-state="idle">待运行</span>
+                </div>
+                <div class="cb-cr-pane-tools">
+                    <button type="button" class="cb-cr-btn cb-cr-btn--sm cb-cr-btn--primary" data-cb-acr-run title="试运行当前代码 (Ctrl/⌘ + Enter)">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                            <polygon points="6 4 20 12 6 20 6 4"/>
+                        </svg>
+                        <span>运行</span>
+                    </button>
+
+                    <button type="button" class="cb-cr-btn cb-cr-btn--sm cb-cr-btn--danger" data-cb-acr-stop hidden>
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                            <rect x="6" y="6" width="12" height="12" rx="1.5"/>
+                        </svg>
+                        <span>停止</span>
+                    </button>
+
+                    <button type="button" class="cb-cr-btn cb-cr-btn--sm" data-cb-acr-clear>清空</button>
+
+                    <button type="button" class="cb-cr-btn cb-cr-btn--sm" data-cb-acr-restore disabled title="恢复打开此代码块时的代码内容">恢复初始</button>
+                </div>
+            </div>
+
+            <div class="cb-cr-admin-notice" data-cb-acr-notice hidden role="note"></div>
+
+            <div class="cb-cr-admin-runner-body" data-cb-acr-runner-body>
+                <details class="cb-cr-details cb-cr-stdin-details" data-cb-acr-stdin-details>
+                    <summary class="cb-cr-summary cb-cr-stdin-summary">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-cr-chevron">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                        <span>标准输入（stdin，可选）</span>
+                    </summary>
+                    <div class="cb-cr-stdin-body">
+                        <textarea
+                            class="cb-cr-stdin-input"
+                            data-cb-acr-stdin
+                            rows="3"
+                            spellcheck="false"
+                            placeholder="每行对应一次 input() / readline()…"
+                            aria-label="后台试运行标准输入 stdin"
+                        ></textarea>
+                    </div>
+                </details>
+
+                <div class="cb-cr-admin-html-section" data-cb-acr-html-section hidden>
+                    <div class="cb-cr-pane-bar">
+                        <span class="cb-cr-pane-title">HTML 预览画布</span>
+                        <span class="cb-cr-pane-meta" data-cb-acr-html-meta></span>
+                    </div>
+                    <div class="cb-cr-html-preview cb-cr-html-preview--admin" data-cb-acr-html-preview>
+                        <div class="cb-cr-empty-state">点击「运行」或按 Ctrl/⌘ + Enter 预览 HTML 沙箱效果。</div>
+                    </div>
+                </div>
+
+                <div class="cb-cr-admin-console-section" data-cb-acr-console-section>
+                    <div class="cb-cr-pane-bar">
+                        <span class="cb-cr-pane-title" data-cb-acr-console-title>控制台输出</span>
+                        <span class="cb-cr-pane-meta" data-cb-acr-run-meta></span>
+                    </div>
+                    <div class="cb-cr-console-log cb-cr-console-log--admin" data-cb-acr-console role="log" aria-live="polite" tabindex="0">
+                        <div class="cb-cr-log-line cb-cr-log-line--placeholder">点击「运行」或按 Ctrl/⌘ + Enter 在纯浏览器隔离沙箱中验证代码。</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

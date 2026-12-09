@@ -1,0 +1,325 @@
+<div
+    class="code-block code-block-runner{% if not is_runnable %} code-block-runner--degraded{% endif %}"
+    data-mode="runner"
+    data-language="{{ language }}"
+    data-cb-code-runner
+    data-cb-cr-runnable="{% if is_runnable %}1{% else %}0{% endif %}"
+    data-cb-cr-sandbox-js="{{ sandbox_js_url }}"
+    data-cb-cr-sandbox-py="{{ sandbox_py_url }}"
+    data-cb-cr-ace-base="{{ ace_base_url }}"
+    data-cb-cr-title="{{ display_title }}"
+>
+    <div class="code-header cb-cr-header">
+        <div class="cb-cr-ident">
+            <span class="cb-cr-ident-icon" aria-hidden="true">
+                {% include "includes/_ui_icon.html" with name="code" %}
+            </span>
+            <span class="code-title cb-cr-title">{{ display_title }}</span>
+            <span class="cb-cr-lang-tag">{{ language_label }}</span>
+            {% if is_runnable %}
+            <span class="cb-cr-status" data-cb-cr-status data-state="idle">待运行</span>
+            {% endif %}
+        </div>
+
+        <div class="cb-cr-actions">
+            {% if is_runnable %}
+            <button type="button" class="cb-cr-btn cb-cr-btn--primary" data-cb-cr-run title="运行代码 (Ctrl/⌘ + Enter)">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                <span>运行</span>
+            </button>
+
+            <button type="button" class="cb-cr-btn cb-cr-btn--danger" data-cb-cr-stop hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                    <rect x="6" y="6" width="12" height="12" rx="1.5"/>
+                </svg>
+                <span>停止</span>
+            </button>
+
+            <button type="button" class="cb-cr-btn" data-cb-cr-edit-toggle aria-expanded="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                    <path d="M12 20h9"/>
+                    <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>
+                </svg>
+                <span data-cb-cr-edit-label>编辑</span>
+            </button>
+
+            <button type="button" class="cb-cr-btn" data-cb-cr-reset disabled hidden>
+                {% include "includes/_ui_icon.html" with name="reset" %}
+                <span>重置原文</span>
+            </button>
+
+            <button type="button" class="cb-cr-btn" data-cb-cr-copy>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span data-cb-cr-copy-label>复制</span>
+            </button>
+
+            <button type="button" class="cb-cr-btn" data-cb-cr-expand aria-label="放大并排运行">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                    <polyline points="15 3 21 3 21 9"/>
+                    <polyline points="9 21 3 21 3 15"/>
+                    <line x1="21" y1="3" x2="14" y2="10"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                </svg>
+                <span class="cb-cr-btn-label-wide">放大并排</span>
+            </button>
+            {% else %}
+            <button type="button" class="copy-code-btn" data-clipboard-text="{{ encoded_code }}">复制</button>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="code-body cb-cr-static-view" data-cb-cr-static-view>{{ static_preview_html }}</div>
+
+    <textarea class="cb-cr-source-textarea" data-cb-cr-textarea hidden aria-hidden="true" tabindex="-1">
+{{ raw_code }}</textarea>
+
+    {% if is_runnable %}
+    <div class="cb-cr-editor-panel" data-cb-cr-editor-panel hidden>
+        <div class="cb-cr-subbar">
+            <div class="cb-cr-subbar-group">
+                <span class="cb-cr-subbar-title">在线编辑（仅当前浏览器生效，不修改原文）</span>
+                <span class="cb-cr-shortcut-hint">Ctrl/⌘ + Enter 运行</span>
+            </div>
+            <span class="cb-cr-editor-badge" data-cb-cr-editor-mode>编辑器</span>
+        </div>
+
+        <div class="cb-cr-editor-stage" data-cb-cr-editor-stage>
+            <div class="cb-cr-ace-host" data-cb-cr-ace-host hidden></div>
+            <div class="cb-cr-fallback-editor" data-cb-cr-fallback-wrap hidden>
+                <div class="cb-cr-gutter" data-cb-cr-gutter aria-hidden="true">1</div>
+                <textarea
+                    class="cb-cr-fallback-textarea"
+                    data-cb-cr-fallback-input
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    autocorrect="off"
+                    aria-label="编辑 {{ display_title }} 代码"
+                ></textarea>
+            </div>
+        </div>
+    </div>
+
+    {% if language != "html" %}
+    <details class="cb-cr-details cb-cr-stdin-details" data-cb-cr-stdin-details>
+        <summary class="cb-cr-summary cb-cr-stdin-summary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-cr-chevron">
+                <polyline points="6 9 12 15 18 9"/>
+            </svg>
+            <span>标准输入（stdin，可选）</span>
+            <span class="cb-cr-summary-hint">每行对应一次 input() / readline()</span>
+        </summary>
+        <div class="cb-cr-stdin-body">
+            <textarea
+                class="cb-cr-stdin-input"
+                data-cb-cr-stdin
+                rows="3"
+                spellcheck="false"
+                placeholder="在此填写标准输入测试数据，每行一条…"
+                aria-label="标准输入 stdin"
+            ></textarea>
+        </div>
+    </details>
+    {% endif %}
+
+    <div class="cb-cr-output-panel" data-cb-cr-output-panel hidden>
+        {% if language == "html" %}
+        <div class="cb-cr-preview-section">
+            <div class="cb-cr-pane-bar">
+                <div class="cb-cr-pane-title-wrap">
+                    <span class="cb-cr-pane-title">HTML 沙箱预览</span>
+                    <span class="cb-cr-pane-meta" data-cb-cr-run-meta></span>
+                </div>
+                <div class="cb-cr-pane-tools">
+                    <button type="button" class="cb-cr-tool-btn" data-cb-cr-clear>清空预览</button>
+                </div>
+            </div>
+            <div class="cb-cr-html-preview" data-cb-cr-html-preview></div>
+        </div>
+
+        <details class="cb-cr-details cb-cr-console-details" data-cb-cr-html-console-details>
+            <summary class="cb-cr-summary cb-cr-console-summary">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-cr-chevron">
+                    <polyline points="6 9 12 15 18 9"/>
+                </svg>
+                <span>控制台输出</span>
+                <span class="cb-cr-console-count" data-cb-cr-console-count>0</span>
+            </summary>
+            <div class="cb-cr-console-log" data-cb-cr-console role="log" aria-live="polite" tabindex="0"></div>
+        </details>
+        {% else %}
+        <div class="cb-cr-pane-bar">
+            <div class="cb-cr-pane-title-wrap">
+                <span class="cb-cr-pane-title">运行输出</span>
+                <span class="cb-cr-pane-meta" data-cb-cr-run-meta></span>
+            </div>
+            <div class="cb-cr-pane-tools">
+                <button type="button" class="cb-cr-tool-btn" data-cb-cr-clear>清空</button>
+            </div>
+        </div>
+        <div class="cb-cr-console-log" data-cb-cr-console role="log" aria-live="polite" tabindex="0"></div>
+        {% endif %}
+    </div>
+
+    <div class="sr-only" data-cb-cr-live aria-live="polite"></div>
+
+    <dialog
+        class="cb-cr-dialog"
+        data-cb-cr-dialog
+        closedby="any"
+        aria-label="{{ display_title }}"
+    >
+        <header class="cb-cr-dialog-header">
+            <div class="cb-cr-dialog-title-group">
+                <span class="cb-cr-ident-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="code" %}
+                </span>
+                <div class="cb-cr-dialog-title" data-cb-cr-dialog-title role="heading" aria-level="2">{{ display_title }}</div>
+                <span class="cb-cr-lang-tag">{{ language_label }}</span>
+                <span class="cb-cr-status" data-cb-cr-modal-status data-state="idle">待运行</span>
+            </div>
+
+            <div class="cb-cr-dialog-actions">
+                <button type="button" class="cb-cr-btn cb-cr-btn--primary" data-cb-cr-modal-run title="运行代码 (Ctrl/⌘ + Enter)">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                        <polygon points="6 4 20 12 6 20 6 4"/>
+                    </svg>
+                    <span>运行</span>
+                </button>
+
+                <button type="button" class="cb-cr-btn cb-cr-btn--danger" data-cb-cr-modal-stop hidden>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                        <rect x="6" y="6" width="12" height="12" rx="1.5"/>
+                    </svg>
+                    <span>停止</span>
+                </button>
+
+                <button type="button" class="cb-cr-btn" data-cb-cr-modal-reset disabled hidden>
+                    {% include "includes/_ui_icon.html" with name="reset" %}
+                    <span>重置原文</span>
+                </button>
+
+                <button type="button" class="cb-cr-btn" data-cb-cr-modal-copy>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">
+                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                    </svg>
+                    <span data-cb-cr-modal-copy-label>复制</span>
+                </button>
+
+                <form method="dialog" class="cb-cr-close-form">
+                    <button type="submit" value="close" class="cb-cr-dialog-close-btn" autofocus aria-label="关闭演练场放大视图">
+                        {% include "includes/_ui_icon.html" with name="close" %}
+                        <span>关闭</span>
+                    </button>
+                </form>
+            </div>
+        </header>
+
+        <div class="cb-cr-dialog-body">
+            <section class="cb-cr-dialog-pane cb-cr-dialog-editor-pane" aria-label="代码编辑区">
+                <div class="cb-cr-pane-bar">
+                    <div class="cb-cr-pane-title-wrap">
+                        <span class="cb-cr-pane-title">源码编辑</span>
+                        <span class="cb-cr-shortcut-hint">Ctrl/⌘ + Enter 运行</span>
+                    </div>
+                    <span class="cb-cr-editor-badge" data-cb-cr-modal-editor-mode>编辑器</span>
+                </div>
+
+                <div class="cb-cr-editor-stage cb-cr-editor-stage--modal" data-cb-cr-modal-editor-stage>
+                    <div class="cb-cr-ace-host" data-cb-cr-modal-ace-host hidden></div>
+                    <div class="cb-cr-fallback-editor" data-cb-cr-modal-fallback-wrap hidden>
+                        <div class="cb-cr-gutter" data-cb-cr-modal-gutter aria-hidden="true">1</div>
+                        <textarea
+                            class="cb-cr-fallback-textarea"
+                            data-cb-cr-modal-fallback-input
+                            spellcheck="false"
+                            autocapitalize="off"
+                            autocomplete="off"
+                            autocorrect="off"
+                            aria-label="放大编辑 {{ display_title }} 代码"
+                        ></textarea>
+                    </div>
+                </div>
+
+                {% if language != "html" %}
+                <details class="cb-cr-details cb-cr-stdin-details cb-cr-stdin-details--modal" data-cb-cr-modal-stdin-details>
+                    <summary class="cb-cr-summary cb-cr-stdin-summary">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-cr-chevron">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                        <span>标准输入（stdin，可选）</span>
+                    </summary>
+                    <div class="cb-cr-stdin-body">
+                        <textarea
+                            class="cb-cr-stdin-input"
+                            data-cb-cr-modal-stdin
+                            rows="3"
+                            spellcheck="false"
+                            placeholder="每行对应一次 input() / readline()…"
+                            aria-label="放大视图标准输入 stdin"
+                        ></textarea>
+                    </div>
+                </details>
+                {% endif %}
+            </section>
+
+            <section class="cb-cr-dialog-pane cb-cr-dialog-output-pane" aria-label="运行结果区">
+                {% if language == "html" %}
+                <div class="cb-cr-pane-bar">
+                    <div class="cb-cr-pane-title-wrap">
+                        <span class="cb-cr-pane-title">HTML 沙箱预览</span>
+                        <span class="cb-cr-pane-meta" data-cb-cr-modal-run-meta></span>
+                    </div>
+                    <div class="cb-cr-pane-tools">
+                        <button type="button" class="cb-cr-tool-btn" data-cb-cr-modal-clear>清空预览</button>
+                    </div>
+                </div>
+                <div class="cb-cr-html-preview cb-cr-html-preview--modal" data-cb-cr-modal-html-preview>
+                    <div class="cb-cr-empty-state">点击上方「运行」或按 Ctrl/⌘ + Enter 在隔离沙箱中预览 HTML 效果。</div>
+                </div>
+                <details class="cb-cr-details cb-cr-console-details" data-cb-cr-modal-html-console-details>
+                    <summary class="cb-cr-summary cb-cr-console-summary">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon cb-cr-chevron">
+                            <polyline points="6 9 12 15 18 9"/>
+                        </svg>
+                        <span>控制台输出</span>
+                        <span class="cb-cr-console-count" data-cb-cr-modal-console-count>0</span>
+                    </summary>
+                    <div class="cb-cr-console-log cb-cr-console-log--modal-sub" data-cb-cr-modal-console role="log" aria-live="polite" tabindex="0"></div>
+                </details>
+                {% else %}
+                <div class="cb-cr-pane-bar">
+                    <div class="cb-cr-pane-title-wrap">
+                        <span class="cb-cr-pane-title">运行输出</span>
+                        <span class="cb-cr-pane-meta" data-cb-cr-modal-run-meta></span>
+                    </div>
+                    <div class="cb-cr-pane-tools">
+                        <button type="button" class="cb-cr-tool-btn" data-cb-cr-modal-clear>清空</button>
+                    </div>
+                </div>
+                <div class="cb-cr-console-log cb-cr-console-log--modal" data-cb-cr-modal-console role="log" aria-live="polite" tabindex="0">
+                    <div class="cb-cr-log-line cb-cr-log-line--placeholder">点击上方「运行」或按 Ctrl/⌘ + Enter 开始在浏览器沙箱中执行。</div>
+                </div>
+                {% endif %}
+            </section>
+        </div>
+    </dialog>
+    {% else %}
+    <div class="code-runner-panel cb-cr-degraded-bar" role="note">
+        <span class="cb-cr-degraded-text">
+            {% include "includes/_ui_icon.html" with name="lock" %}
+            {% if exceeds_limit %}
+            <span>当前代码体积超过 128 KiB 运行上限，已降级为静态代码展示。</span>
+            {% else %}
+            <span>当前语言（{{ language_label }}）仅支持展示；仅 Python / JavaScript / HTML 支持浏览器在线运行。</span>
+            {% endif %}
+        </span>
+    </div>
+    {% endif %}
+</div>

@@ -195,6 +195,49 @@
         {"src": "package/files/", "dest": "files/", "recursive": true},
         {"src": "package/LICENSE", "dest": "LICENSE"}
       ]
+    },
+    "ace": {
+      "npm_package": "ace-builds",
+      "version": "1.45.2",
+      "registry_url": "https://registry.npmjs.org/ace-builds/-/ace-builds-1.45.2.tgz",
+      "integrity_sha512": "a0IADaETGBnBW5CIkniUJn7F+NyTuHWKqlv1A8FXaMmFflJsMGnU3TzkiyslInqIZ3odfcVKOdXBGIKBefzFDA==",
+      "shasum_sha1": "3c1721d1b6a5e8253d91a0c12b682dd0db5fb015",
+      "license": "BSD-3-Clause",
+      "upstream": "https://github.com/ajaxorg/ace-builds",
+      "security_note": "Zero-build prebuilt browser code editor subset (Python/JS/HTML/CSS/Text modes + light/dark themes, syntax workers disabled)",
+      "strip_missing_sourcemaps": true,
+      "extract": [
+        {"src": "package/src-min-noconflict/ace.js", "dest": "ace.js"},
+        {"src": "package/src-min-noconflict/mode-python.js", "dest": "mode-python.js"},
+        {"src": "package/src-min-noconflict/mode-javascript.js", "dest": "mode-javascript.js"},
+        {"src": "package/src-min-noconflict/mode-html.js", "dest": "mode-html.js"},
+        {"src": "package/src-min-noconflict/mode-css.js", "dest": "mode-css.js"},
+        {"src": "package/src-min-noconflict/mode-text.js", "dest": "mode-text.js"},
+        {"src": "package/src-min-noconflict/theme-github_light_default.js", "dest": "theme-github_light_default.js"},
+        {"src": "package/src-min-noconflict/theme-github_dark.js", "dest": "theme-github_dark.js"},
+        {"src": "package/src-min-noconflict/ext-searchbox.js", "dest": "ext-searchbox.js"},
+        {"src": "package/LICENSE", "dest": "LICENSE"}
+      ]
+    },
+    "pyodide": {
+      "npm_package": "pyodide",
+      "version": "314.0.8",
+      "registry_url": "https://registry.npmjs.org/pyodide/-/pyodide-314.0.8.tgz",
+      "integrity_sha512": "74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ==",
+      "shasum_sha1": "46eb45fbf28d0b91765a67502d9c9ff1b275a605",
+      "license": "MPL-2.0",
+      "upstream": "https://github.com/pyodide/pyodide",
+      "security_note": "Offline CPython 3.14 WebAssembly core runtime (stdlib only, no wheels) for isolated browser code runner",
+      "strip_missing_sourcemaps": true,
+      "extract": [
+        {"src": "package/pyodide.js", "dest": "pyodide.js"},
+        {"src": "package/pyodide.mjs", "dest": "pyodide.mjs"},
+        {"src": "package/pyodide.asm.mjs", "dest": "pyodide.asm.mjs"},
+        {"src": "package/pyodide.asm.wasm", "dest": "pyodide.asm.wasm"},
+        {"src": "package/python_stdlib.zip", "dest": "python_stdlib.zip"},
+        {"src": "package/pyodide-lock.json", "dest": "pyodide-lock.json"},
+        {"src": "package/README.md", "dest": "README.md"}
+      ]
     }
   }
 }

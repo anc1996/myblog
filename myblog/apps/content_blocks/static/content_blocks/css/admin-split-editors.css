@@ -75,6 +75,7 @@
     text-align: right;
 }
 
+.cb-vditor-editor.vditor,
 .cb-vditor-editor .vditor {
     border-radius: 6px;
     border-color: var(--w-color-border-field-default, #cbd5e1);
@@ -685,13 +686,35 @@ body.cb-mmd-expanded-active {
     text-align: left;
 }
 
-/* Wagtail 8.1 Vditor 全屏不遮挡导航栏边界约束 */
+/* Wagtail 8.1 Vditor 主工作区全屏（避开左侧导航栏与顶部 .w-slim-header，贴合 #main 区域）：
+   Vditor 直接在 .cb-vditor-editor 同节点挂载 .vditor--fullscreen；
+   z-index: 98 高于底部保存栏(32)，同时严格低于顶部栏及其下拉菜单(100)、左侧导航栏(110/120/400)、
+   Wagtail 图库/文档选择器弹窗(490/500/510)与 AI 抽屉(950)；全屏期间隐藏右侧小地图与「全部收起」钮防遮挡。 */
+body.cb-vditor-fullscreen-active,
+body.cb-vditor-fullscreen-active #main {
+    overflow: hidden !important;
+}
+
+body.cb-vditor-fullscreen-active .w-minimap,
+body.cb-vditor-fullscreen-active .w-minimap__collapse-all {
+    visibility: hidden !important;
+    pointer-events: none !important;
+}
+
+.cb-vditor-editor.vditor--fullscreen,
 .cb-vditor-editor .vditor--fullscreen {
+    position: fixed !important;
     top: var(--cb-vditor-fullscreen-top, 0px) !important;
     left: var(--cb-vditor-fullscreen-left, 0px) !important;
+    right: auto !important;
+    bottom: auto !important;
     width: var(--cb-vditor-fullscreen-width, 100vw) !important;
     height: var(--cb-vditor-fullscreen-height, 100vh) !important;
-    z-index: 350 !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    border-radius: 0 !important;
+    z-index: 98 !important;
 }
 
 .cb-admin-mermaid-canvas svg {

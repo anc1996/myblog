@@ -236,11 +236,20 @@
     function getAdminFullscreenBounds() {
         var main = document.getElementById("main");
         var header = main && main.querySelector(".w-slim-header");
-        var top = header ? Math.max(0, Math.round(header.getBoundingClientRect().bottom)) : 0;
-        var left = main ? Math.max(0, Math.round(main.getBoundingClientRect().left)) : 0;
-        var width = Math.max(320, window.innerWidth - left);
-        var height = Math.max(320, window.innerHeight - top);
+        var mainRect = main ? main.getBoundingClientRect() : null;
+        var headerRect = header ? header.getBoundingClientRect() : null;
+        var top = headerRect ? Math.max(0, Math.round(headerRect.bottom)) : 0;
+        var left = mainRect ? Math.max(0, Math.round(mainRect.left)) : 0;
+        var right = mainRect ? Math.min(window.innerWidth, Math.round(mainRect.right)) : window.innerWidth;
+        var width = Math.max(320, right - left);
+        var height = Math.max(240, window.innerHeight - top);
         return { top: top, left: left, width: width, height: height };
+    }
+
+    function syncBodyFullscreenLock() {
+        if (!document.body) return;
+        var hasActive = !!document.querySelector(".cb-vditor-editor.vditor--fullscreen, .cb-vditor-editor .vditor--fullscreen");
+        document.body.classList.toggle("cb-vditor-fullscreen-active", hasActive);
     }
 
     function transformTableMath(table, doc) {
@@ -967,29 +976,58 @@
                 self._renderMermaidHosts();
             });
             themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+
+            var layoutObserver = null;
+            if (typeof window.ResizeObserver === "function") {
+                layoutObserver = new window.ResizeObserver(function () {
+                    if (!self.root.isConnected) {
+                        layoutObserver.disconnect();
+                        syncBodyFullscreenLock();
+                        return;
+                    }
+                    self._updateFullscreenBounds(true);
+                });
+                var mainEl = document.getElementById("main");
+                var headerEl = mainEl && mainEl.querySelector(".w-slim-header");
+                var sidebarEl = document.querySelector(".sidebar");
+                if (mainEl) layoutObserver.observe(mainEl);
+                if (headerEl) layoutObserver.observe(headerEl);
+                if (sidebarEl) layoutObserver.observe(sidebarEl);
+            }
+
             this._onWindowResize = function () {
                 if (!self.root.isConnected) {
                     window.removeEventListener("resize", self._onWindowResize);
                     previewObserver.disconnect();
                     themeObserver.disconnect();
+                    if (layoutObserver) layoutObserver.disconnect();
+                    syncBodyFullscreenLock();
                     return;
                 }
-                self._updateFullscreenBounds();
+                self._updateFullscreenBounds(true);
             };
             window.addEventListener("resize", this._onWindowResize);
         }
 
-        _updateFullscreenBounds() {
+        _updateFullscreenBounds(forceGeometry) {
             if (!this.editorEl) return;
             var vditorRoot = this.editorEl.classList.contains("vditor") ? this.editorEl : this.editorEl.querySelector(".vditor");
             if (!vditorRoot) return;
-            if (!vditorRoot.classList.contains("vditor--fullscreen")) {
-                vditorRoot.style.removeProperty("--cb-vditor-fullscreen-top");
-                vditorRoot.style.removeProperty("--cb-vditor-fullscreen-left");
-                vditorRoot.style.removeProperty("--cb-vditor-fullscreen-width");
-                vditorRoot.style.removeProperty("--cb-vditor-fullscreen-height");
+            var isFs = vditorRoot.classList.contains("vditor--fullscreen");
+            if (!isFs) {
+                if (this._lastFullscreenState !== false) {
+                    this._lastFullscreenState = false;
+                    vditorRoot.style.removeProperty("--cb-vditor-fullscreen-top");
+                    vditorRoot.style.removeProperty("--cb-vditor-fullscreen-left");
+                    vditorRoot.style.removeProperty("--cb-vditor-fullscreen-width");
+                    vditorRoot.style.removeProperty("--cb-vditor-fullscreen-height");
+                    syncBodyFullscreenLock();
+                }
                 return;
             }
+            if (this._lastFullscreenState === true && !forceGeometry) return;
+            this._lastFullscreenState = isFs;
+            syncBodyFullscreenLock();
             var b = getAdminFullscreenBounds();
             vditorRoot.style.setProperty("--cb-vditor-fullscreen-top", b.top + "px");
             vditorRoot.style.setProperty("--cb-vditor-fullscreen-left", b.left + "px");

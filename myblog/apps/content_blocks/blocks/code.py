@@ -3,19 +3,26 @@
 
 一个 Block 两种模式：
 1. 展示模式 (display): 语法高亮、行号、一键复制、超长折叠；
-2. 运行模式 (runner): 提供浏览器在线代码编辑区、标准输入/输出/错误展示区与协议约定；
-   首期绝不在服务器上盲目执行不受信代码（严格满足 AC-13）。
+2. 运行模式 (runner): 纯浏览器三层隔离沙箱演练场（支持 Python / JavaScript / HTML），
+   前台可临时编辑试跑、后台可边写边验证；严禁在服务器端执行任何不受信代码（严格满足 AC-13）。
 """
 
 import html
 import urllib.parse
 from typing import Any
+from django.template.loader import render_to_string
+from django.urls import reverse
 from django.utils.safestring import mark_safe
 from wagtail import blocks
 import pygments
 from pygments.lexers import get_lexer_by_name, TextLexer
 from pygments.formatters import HtmlFormatter
 
+from content_blocks.code_runner import (
+    CODE_RUNNER_MAX_CODE_BYTES,
+    RUNNABLE_LANGUAGES,
+    resolve_ace_base_url,
+)
 from content_blocks.contracts import (
     BlockContract,
     BlockValidationResult,
@@ -55,6 +62,10 @@ LANGUAGE_CHOICES = [
     ("text", "纯文本 Plain Text"),
 ]
 
+LANGUAGE_LABEL_MAP = dict(LANGUAGE_CHOICES)
+
+# 历史迁移已冻结以下选项文案，严禁直接修改标签文本以免触发无意义的 AlterField 迁移；
+# 后台增强提示由 widgets/code_split.html 与 admin-code-runner.js 呈现。
 MODE_CHOICES = [
     ("display", "展示模式（高亮与行号）"),
     ("runner", "运行模式（首期仅界面协议，不执行未授权代码）"),
@@ -73,6 +84,16 @@ class CustomCodeBlock(blocks.StructBlock):
     class Meta:
         icon = "code"
         label = "代码块"
+        form_template = "content_blocks/widgets/code_split.html"
+
+    def get_form_context(self, value, prefix="", errors=None):
+        context = super().get_form_context(value, prefix=prefix, errors=errors)
+        context["sandbox_js_url"] = reverse("content_blocks_code_runner_sandbox_js")
+        context["sandbox_py_url"] = reverse("content_blocks_code_runner_sandbox_py")
+        context["ace_base_url"] = resolve_ace_base_url()
+        context["runnable_languages"] = ",".join(sorted(RUNNABLE_LANGUAGES))
+        context["max_code_bytes"] = CODE_RUNNER_MAX_CODE_BYTES
+        return context
 
     def validate_value(self, value: Any, context: Any = None) -> BlockValidationResult:
         if not value or not value.get("code"):
@@ -83,9 +104,12 @@ class CustomCodeBlock(blocks.StructBlock):
         if not value or not value.get("code"):
             return BlockRenderResult(html="", is_safe=True)
 
-        title = value.get("title") or ""
-        raw_code = value.get("code") or ""
-        lang = value.get("language") or "text"
+        raw_title = value.get("title")
+        title = str.__str__(raw_title) if isinstance(raw_title, str) else ""
+        # 显式转普通 str，避免 SafeString 绕过模板自动转义
+        raw_code = str.__str__(value.get("code")) if isinstance(value.get("code"), str) else ""
+        lang_raw = (value.get("language") or "text").strip().lower()
+        lang = lang_raw if lang_raw in LANGUAGE_LABEL_MAP else "text"
         mode = value.get("mode") or "display"
 
         highlighted_code = highlight_code(raw_code, lang)
@@ -93,20 +117,33 @@ class CustomCodeBlock(blocks.StructBlock):
         safe_title = html.escape(title)
         encoded_code = urllib.parse.quote(raw_code)
         if mode == "runner":
-            # 运行模式：渲染交互式原型界面容器与状态说明，严禁在后端执行代码 (AC-13)
-            html_output = f"""
-            <div class="code-block code-block-runner" data-mode="runner" data-language="{lang}">
-                <div class="code-header">
-                    <span class="code-title">{safe_title or lang}</span>
-                    <span class="code-badge">交互预览模式</span>
-                </div>
-                <div class="code-body"><pre class="code-content"><code class="language-{html.escape(lang)}">{highlighted_code}</code></pre></div>
-                <div class="code-runner-panel">
-                    <div class="runner-status">代码在线执行沙箱将在后续阶段开放，第一阶段仅提供交互界面与协议约定。</div>
-                    <button type="button" class="runner-btn" disabled>运行代码（第一阶段未开放）</button>
-                </div>
-            </div>
-            """
+            # 运行模式：由受控自动转义模板渲染，不放宽 sanitizer.py 作者 HTML 白名单；
+            # 静态初载预览代码片段仍经 sanitize_html 净化，源码原样自动转义，首屏绝不自动执行。
+            is_runnable = lang in RUNNABLE_LANGUAGES
+            code_bytes = len(raw_code.encode("utf-8"))
+            exceeds_limit = code_bytes > CODE_RUNNER_MAX_CODE_BYTES
+            static_preview_html = sanitize_html(
+                f'<pre class="code-content"><code class="language-{html.escape(lang)}">{highlighted_code}</code></pre>'
+            )
+            rendered = render_to_string(
+                "content_blocks/code_runner.html",
+                {
+                    "title": title,
+                    "display_title": title or LANGUAGE_LABEL_MAP.get(lang, lang),
+                    "language": lang,
+                    "language_label": LANGUAGE_LABEL_MAP.get(lang, lang),
+                    "raw_code": raw_code,
+                    "encoded_code": encoded_code,
+                    "static_preview_html": mark_safe(static_preview_html),
+                    "is_runnable": is_runnable and not exceeds_limit,
+                    "is_supported_language": is_runnable,
+                    "exceeds_limit": exceeds_limit,
+                    "sandbox_js_url": reverse("content_blocks_code_runner_sandbox_js"),
+                    "sandbox_py_url": reverse("content_blocks_code_runner_sandbox_py"),
+                    "ace_base_url": resolve_ace_base_url(),
+                },
+            )
+            return BlockRenderResult(html=rendered, is_safe=True)
         else:
             # 展示模式：行号、语言与一键复制按钮
             html_output = f"""
@@ -118,8 +155,7 @@ class CustomCodeBlock(blocks.StructBlock):
                 <div class="code-body"><pre class="code-content"><code class="language-{html.escape(lang)}">{highlighted_code}</code></pre></div>
             </div>
             """
-
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+            return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         """Wagtail 模板原生渲染集成入口"""
