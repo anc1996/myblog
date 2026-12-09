@@ -1,31 +1,31 @@
 """
-全站详情页共享上下篇导航与同栏/同标签推荐只读查询服务 (detail_navigation.py)。
-
-落实架构契约：
-1. 共享层零具体业务页面导入：仅通过 discovery.registry.get_archive_enabled_type_keys()
-   过滤内容详情页，自动排除 BlogIndexPage / GuideIndexPage / PortfolioIndexPage / TagIndexPage；
-2. 站点归属双核验：以当前 Site.root_page.path 的 root_path__startswith 为准（排除嵌套子站点），
-   防止跨站移动子树后投影 site_id 未同步导致的泄漏；
-3. 公开资格前置：所有候选先过 apply_public_eligibility_filter 与 authored_on <= site_today，
-   最终 ≤6 条记录再通过 wagtailcore.Page.get_url(request) 解析真实路径，零 MongoDB 读取。
+全站详情页的上下篇、章节连读与同栏/同标签推荐，只读 SQL，不加载外置正文。
 """
 
 from __future__ import annotations
 
 import logging
+from datetime import date
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
+from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.urls import NoReverseMatch
 from django.utils import timezone
 from wagtail.models import Page, Site
 
+from content_lifecycle.public_access import _match_site_strict_for_request
 from discovery.eligibility import apply_public_eligibility_filter
 from discovery.facets import get_type_display_label
 from discovery.models import PublishedSearchDocument, PublishedSearchTag
 from discovery.registry import get_archive_enabled_type_keys
 
 logger = logging.getLogger(__name__)
+_SERIES_MAX = 60
+_NAVIGATION_FIELDS = ("page_id", "title", "type_key", "authored_on")
 
 
 def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
@@ -86,6 +86,142 @@ def _get_nested_site_root_paths(site: Site) -> list[str]:
     return nested
 
 
+def _navigation_item(row: dict, title: str, url: str) -> dict:
+    return {
+        "page_id": row["page_id"],
+        "title": title or row["title"],
+        "url": url,
+        "authored_on": row["authored_on"],
+        "type_key": row["type_key"],
+        "type_label": get_type_display_label(row["type_key"]),
+        "source": row.get("source", ""),
+        "source_label": row.get("source_label", ""),
+    }
+
+
+def _series_url(page: Page, site: Site, cache_object: Any) -> str:
+    """取 Wagtail 规范路由的本站相对路径，不用投影地址或请求路径拼接链接。"""
+    try:
+        parts = page.get_url_parts(request=cache_object)
+        if not parts or parts[0] != site.pk or not isinstance(parts[2], str):
+            return ""
+        url = parts[2]
+        decoded_path = unquote(url)
+        parsed = urlsplit(url)
+        if (
+            not url.startswith("/")
+            or decoded_path.startswith("//")
+            or "\\" in decoded_path
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)
+            or any(part in {".", ".."} for part in decoded_path.split("/"))
+            or parsed.netloc or parsed.scheme or parsed.path != url
+        ):
+            return ""
+        return url
+    except (NoReverseMatch, ValueError):
+        return ""
+
+
+def _get_detail_series(
+    page: Page, request: Any, *, site: Site, parent_path: str, base_qs: QuerySet, site_today: date
+):
+    """只有完整、可链接的同父集合才输出系列及对应的上下篇。"""
+    empty = (None, None, None)
+    if not parent_path:
+        return empty
+    if request is not None:
+        matched_site = _match_site_strict_for_request(request)
+        if matched_site is None or matched_site.pk != site.pk:
+            return empty
+        site = matched_site
+
+    eligible = apply_public_eligibility_filter(base_qs, site=site, direct_parent_path=parent_path)
+    rows = list(eligible.order_by("authored_on", "page_id").values(
+        *_NAVIGATION_FIELDS, "root_path", "effective_revision_id",
+    )[:_SERIES_MAX + 1])
+    if not 2 <= len(rows) <= _SERIES_MAX:
+        return empty
+    current_index = next((
+        i for i, row in enumerate(rows)
+        if row["page_id"] == page.pk
+        and row["root_path"] == page.path
+        and row["effective_revision_id"] == page.live_revision_id
+    ), None)
+    if current_index is None:
+        return empty
+
+    base_parent = Page.objects.filter(
+        path=parent_path, depth=page.depth - 1, live=True, alias_of_id__isnull=True,
+    ).first()
+    if base_parent is None or base_parent.specific_class is None:
+        return empty
+    # 只为父页读取能力和成文日期，延迟加载其正文；成员始终使用基础 Page。
+    parent = base_parent.specific_deferred
+    authored_on = getattr(parent, "authored_on", None)
+    if authored_on is not None and authored_on > site_today:
+        return empty
+
+    targets = Page.objects.filter(
+        pk__in=[row["page_id"] for row in rows], live=True, alias_of_id__isnull=True,
+    ).in_bulk()
+    cache_object = request if request is not None else SimpleNamespace()
+    items = []
+    for position, row in enumerate(rows, 1):
+        target = targets.get(row["page_id"])
+        if (
+            target is None
+            or target.path != row["root_path"]
+            or target.depth != page.depth
+            or target.live_revision_id != row["effective_revision_id"]
+        ):
+            return empty
+        url = _series_url(target, site, cache_object)
+        if not url:
+            return empty
+        items.append({
+            "page_id": target.pk,
+            "title": target.title or row["title"],
+            "url": url,
+            "position": position,
+        })
+
+    # 延迟导入：列表 mixin 自身使用本模块的站点解析函数。
+    from discovery.listing.mixins import HierarchicalListingMixin
+
+    parent_is_index = isinstance(parent, HierarchicalListingMixin)
+    parent_url = _series_url(parent, site, cache_object)
+    parent_link_label = ""
+    if parent_url and parent_is_index:
+        parent_link_label = "返回栏目列表"
+    elif parent_url:
+        parent_link_label = "返回父页"
+        get_policy = getattr(parent, "get_child_listing_policy", None)
+        policy = get_policy(request) if callable(get_policy) else None
+        if policy is not None and {row["type_key"] for row in rows}.issubset(policy.type_keys):
+            parent_url += "?view=children"
+            parent_link_label = "返回上级列表"
+
+    def neighbor(index):
+        if 0 <= index < len(items):
+            item = items[index]
+            return _navigation_item(rows[index], item["title"], item["url"])
+        return None
+
+    return {
+        "site_id": site.pk,
+        "parent_id": parent.pk,
+        "parent_title": parent.title,
+        "parent_url": parent_url,
+        "parent_link_label": parent_link_label,
+        "series_label": "本栏连读" if parent_is_index else "本系列",
+        "parent_is_index": parent_is_index,
+        "current_page_id": page.pk,
+        "current_position": current_index + 1,
+        "total": len(items),
+        "items": items,
+    }, neighbor(current_index - 1), neighbor(current_index + 1)
+
+
 def get_detail_navigation_and_recommendations(
     page: Any,
     request: Any = None,
@@ -94,13 +230,18 @@ def get_detail_navigation_and_recommendations(
     rec_limit: int = 4,
 ) -> dict[str, Any]:
     """
-    查询当前公开详情页的「上一篇 / 下一篇」及「同栏 / 同标签推荐」。
+    查询当前公开详情页的「上一篇 / 下一篇」、章节连读及推荐。
     仅服务公开、已发布、未回收、非别名且命中当前正式 Revision 投影的页面。
     """
-    empty = {"prev_page": None, "next_page": None, "recommendations": []}
+    empty = {"prev_page": None, "next_page": None, "recommendations": [], "series": None}
 
     if page is None:
         return empty
+    if request is not None:
+        try:
+            request.get_host()
+        except DisallowedHost:
+            return empty
     page_id = getattr(page, "id", None)
     page_path = getattr(page, "path", None) or ""
     page_depth = int(getattr(page, "depth", 0) or 0)
@@ -126,6 +267,8 @@ def get_detail_navigation_and_recommendations(
 
     site_root_path = site.root_page.path
     site_today = timezone.localdate()
+    has_direct_parent = len(page_path) > Page.steplen and page_depth > 1
+    parent_path = page_path[:-Page.steplen] if has_direct_parent else ""
 
     try:
         base_qs = PublishedSearchDocument.objects.filter(
@@ -136,6 +279,13 @@ def get_detail_navigation_and_recommendations(
             authored_on__lte=site_today,
             root_path__startswith=site_root_path,
         )
+        series, series_prev, series_next = _get_detail_series(
+            page, request, site=site, parent_path=parent_path, base_qs=base_qs, site_today=site_today,
+        )
+        if series is not None and (not include_recommendations or rec_limit <= 0):
+            return {**empty, "series": series, "prev_page": series_prev, "next_page": series_next}
+
+        # 保留原有推荐范围；无完整系列时也保留原有的两条有界上下篇查询。
         for nested_root in _get_nested_site_root_paths(site):
             base_qs = base_qs.exclude(root_path__startswith=nested_root)
 
@@ -155,13 +305,11 @@ def get_detail_navigation_and_recommendations(
 
         cur_date = current_doc["authored_on"]
         cur_id = int(current_doc["page_id"])
-        has_direct_parent = len(page_path) > 4 and page_depth > 1
-        parent_path = page_path[:-4] if has_direct_parent else ""
 
         prev_row: dict[str, Any] | None = None
         next_row: dict[str, Any] | None = None
 
-        if has_direct_parent:
+        if has_direct_parent and series is None:
             sibling_qs = eligible_docs.filter(
                 root_path__startswith=parent_path,
                 depth=page_depth,
@@ -189,10 +337,9 @@ def get_detail_navigation_and_recommendations(
         rec_rows: list[dict[str, Any]] = []
         if include_recommendations and rec_limit > 0:
             excluded_ids: set[int] = {int(page_id)}
-            if prev_row is not None:
-                excluded_ids.add(int(prev_row["page_id"]))
-            if next_row is not None:
-                excluded_ids.add(int(next_row["page_id"]))
+            excluded_ids.update(
+                int(row["page_id"]) for row in (series_prev, series_next, prev_row, next_row) if row is not None
+            )
 
             if has_direct_parent:
                 col_rows = list(
@@ -255,9 +402,6 @@ def get_detail_navigation_and_recommendations(
                 if pid not in target_ids:
                     target_ids.append(pid)
 
-        if not target_ids:
-            return empty
-
         pages_by_id = {
             p.id: p
             for p in Page.objects.filter(
@@ -280,20 +424,12 @@ def get_detail_navigation_and_recommendations(
             url = (target.get_url(request) if request is not None else target.url) or ""
             if not url:
                 return None
-            return {
-                "page_id": pid,
-                "title": target.title or row["title"],
-                "url": url,
-                "authored_on": row["authored_on"],
-                "type_key": row["type_key"],
-                "type_label": get_type_display_label(row["type_key"]),
-                "source": row.get("source", ""),
-                "source_label": row.get("source_label", ""),
-            }
+            return _navigation_item(row, target.title, url)
 
         return {
-            "prev_page": _serialize_item(prev_row),
-            "next_page": _serialize_item(next_row),
+            "series": series,
+            "prev_page": series_prev if series is not None else _serialize_item(prev_row),
+            "next_page": series_next if series is not None else _serialize_item(next_row),
             "recommendations": [
                 item
                 for item in (_serialize_item(r) for r in rec_rows)

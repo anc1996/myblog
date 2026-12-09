@@ -1061,14 +1061,38 @@
             };
         }
 
-        // B. 左侧目录大纲控制器
-        if (shell.classList.contains("has-toc")) {
+        // B. 左侧栏两层解耦控制器：
+        //    外层 has-left 管理左栏折叠、双 Tab 切换、<dialog> 抽屉与 [ / \ 快捷键；
+        //    内层 has-toc 仅管理目录分支折叠、锚点跳转、Scroll Spy 与 j / k 快捷键。
+        var hasLeftSidebar = shell.classList.contains("has-left") || shell.classList.contains("has-toc");
+        var hasToc = shell.classList.contains("has-toc");
+        var hasSeries = shell.classList.contains("has-series");
+        var seriesLabel = shell.getAttribute("data-series-label") || "本系列";
+
+        function getLeftSidebarLabel() {
+            if (hasToc && hasSeries) return "左侧导航";
+            if (hasSeries) return seriesLabel;
+            return "目录";
+        }
+
+        function notifyLeftPanelVisible(panelName, scrollContainer) {
+            if (!panelName || !scrollContainer || typeof window.CustomEvent !== "function") return;
+            try {
+                shell.dispatchEvent(new CustomEvent("myblog:detail-left-panel-visible", {
+                    detail: { panel: panelName, container: scrollContainer },
+                }));
+            } catch (_e) {}
+        }
+
+        if (hasLeftSidebar) {
+            var leftAside = document.getElementById("detail-toc-aside");
+            var desktopScroll = document.getElementById("detail-toc-scroll");
             var collapseBtn = shell.querySelector("[data-toc-collapse]");
             var openBtn = shell.querySelector("[data-toc-open]");
             var dialog = document.getElementById("detail-toc-dialog");
             var closeBtn = dialog ? dialog.querySelector("[data-toc-close]") : null;
-            var tocLinks = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-link]"));
-            var branchToggles = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-branch-toggle]"));
+            var drawerScroll = dialog ? dialog.querySelector(".detail-toc-scroll") : null;
+            var leftLabel = getLeftSidebarLabel();
 
             // 1. 桌面折叠状态恢复与切换
             function setCollapsed(collapsed, persist) {
@@ -1080,8 +1104,14 @@
                 }
                 if (collapseBtn) {
                     collapseBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
-                    collapseBtn.setAttribute("title", collapsed ? "展开目录 [" : "收起目录 [");
-                    collapseBtn.setAttribute("aria-label", collapsed ? "展开目录" : "收起目录");
+                    collapseBtn.setAttribute("title", (collapsed ? "展开" : "收起") + leftLabel + " [");
+                    collapseBtn.setAttribute("aria-label", (collapsed ? "展开" : "收起") + leftLabel);
+                }
+                if (collapsed && leftAside && collapseBtn) {
+                    var active = document.activeElement;
+                    if (active && active !== collapseBtn && leftAside.contains(active)) {
+                        collapseBtn.focus({ preventScroll: true });
+                    }
                 }
                 if (persist) {
                     try {
@@ -1099,6 +1129,69 @@
                     setCollapsed(true);
                 }
             } catch (_e) {}
+
+            function notifyVisiblePanelIn(scrollContainer) {
+                if (!scrollContainer) return;
+                var activePanel = scrollContainer.querySelector("[data-left-panel]:not([hidden])");
+                if (!activePanel) return;
+                notifyLeftPanelVisible(activePanel.getAttribute("data-left-panel"), scrollContainer);
+            }
+
+            // 1.2 双 Tab 切换（大纲 / 系列或连读，支持 ArrowLeft / ArrowRight / Home / End）
+            function bindTablist(tablistEl, scrollContainer) {
+                if (!tablistEl || !scrollContainer) return;
+                var tabs = Array.prototype.slice.call(tablistEl.querySelectorAll('[role="tab"][data-left-tab]'));
+                if (tabs.length < 2) return;
+
+                function activateTab(targetTab, shouldFocus) {
+                    var targetPanelName = targetTab.getAttribute("data-left-tab");
+                    tabs.forEach(function (tab) {
+                        var selected = tab === targetTab;
+                        tab.setAttribute("aria-selected", selected ? "true" : "false");
+                        tab.setAttribute("tabindex", selected ? "0" : "-1");
+                        var panelId = tab.getAttribute("aria-controls");
+                        var panelEl = panelId ? document.getElementById(panelId) : null;
+                        if (panelEl) {
+                            panelEl.hidden = !selected;
+                        }
+                    });
+                    if (shouldFocus) {
+                        targetTab.focus({ preventScroll: true });
+                    }
+                    window.requestAnimationFrame(function () {
+                        notifyLeftPanelVisible(targetPanelName, scrollContainer);
+                    });
+                }
+
+                tabs.forEach(function (tab, idx) {
+                    tab.addEventListener("click", function () {
+                        activateTab(tab, false);
+                    });
+                    tab.addEventListener("keydown", function (evt) {
+                        var nextIdx = -1;
+                        if (evt.key === "ArrowRight") {
+                            nextIdx = (idx + 1) % tabs.length;
+                        } else if (evt.key === "ArrowLeft") {
+                            nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                        } else if (evt.key === "Home") {
+                            nextIdx = 0;
+                        } else if (evt.key === "End") {
+                            nextIdx = tabs.length - 1;
+                        }
+                        if (nextIdx >= 0) {
+                            evt.preventDefault();
+                            activateTab(tabs[nextIdx], true);
+                        }
+                    });
+                });
+            }
+
+            if (leftAside && desktopScroll) {
+                bindTablist(leftAside.querySelector('[data-left-tablist="desktop"]'), desktopScroll);
+            }
+            if (dialog && drawerScroll) {
+                bindTablist(dialog.querySelector('[data-left-tablist="drawer"]'), drawerScroll);
+            }
 
             function openDrawer() {
                 if (!dialog || typeof dialog.showModal !== "function" || dialog.open) return;
@@ -1121,6 +1214,9 @@
                 }
                 dialog.showModal();
                 if (openBtn) openBtn.setAttribute("aria-expanded", "true");
+                window.requestAnimationFrame(function () {
+                    notifyVisiblePanelIn(drawerScroll);
+                });
             }
 
             function closeDrawer() {
@@ -1134,6 +1230,8 @@
 
             function toggleLeftToc(report) {
                 var next;
+                var announceCollapsed = "已收起" + (hasToc && !hasSeries ? "左侧目录" : leftLabel);
+                var announceExpanded = "已展开" + (hasToc && !hasSeries ? "左侧目录" : leftLabel);
                 if (isNarrowViewport()) {
                     if (!dialog || typeof dialog.showModal !== "function") return;
                     if (dialog.open) {
@@ -1141,15 +1239,27 @@
                     } else {
                         openDrawer();
                     }
-                    if (report) report(dialog.open ? "已展开左侧目录" : "已收起左侧目录");
+                    if (report) report(dialog.open ? announceExpanded : announceCollapsed);
                     return;
                 }
                 next = !shell.classList.contains("is-toc-collapsed");
+                var focusWasInLeft = Boolean(
+                    next &&
+                    leftAside &&
+                    document.activeElement &&
+                    leftAside.contains(document.activeElement)
+                );
                 runLayoutTransition(function () {
                     setTocForLayout(next);
                 }, {
                     afterCommit: function () {
-                        (report || announce)(next ? "已收起左侧目录" : "已展开左侧目录");
+                        if (focusWasInLeft && collapseBtn) {
+                            collapseBtn.focus({ preventScroll: true });
+                        }
+                        if (!next) {
+                            notifyVisiblePanelIn(desktopScroll);
+                        }
+                        (report || announce)(next ? announceCollapsed : announceExpanded);
                     },
                 });
             }
@@ -1163,28 +1273,6 @@
                     toggleLeftToc();
                 });
             }
-
-            // 1.5 二/三/四级分支折叠与展开
-            function setBranchExpanded(itemEl, expanded) {
-                if (!itemEl) return;
-                var btn = itemEl.querySelector(":scope > .detail-toc-row > [data-toc-branch-toggle]");
-                var sub = itemEl.querySelector(":scope > [data-toc-sublist]");
-                if (btn && sub) {
-                    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
-                    sub.hidden = !expanded;
-                }
-            }
-
-            branchToggles.forEach(function (btn) {
-                btn.addEventListener("click", function (evt) {
-                    evt.preventDefault();
-                    evt.stopPropagation();
-                    var itemEl = btn.closest("[data-toc-node]");
-                    if (!itemEl) return;
-                    var isExp = btn.getAttribute("aria-expanded") !== "false";
-                    setBranchExpanded(itemEl, !isExp);
-                });
-            });
 
             // 2. 手机/iPad <dialog> 抽屉控制
             if (openBtn && dialog && typeof dialog.showModal === "function") {
@@ -1207,8 +1295,34 @@
                     }
                 });
             }
+        }
 
-            // 点击目录锚点：关闭抽屉/菜单后精准定位
+        // 内层 has-toc：仅管目录分支、锚点跳转、Scroll Spy（绝不触碰系列链接）
+        if (hasToc) {
+            var tocLinks = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-link]"));
+            var branchToggles = Array.prototype.slice.call(shell.querySelectorAll("[data-toc-branch-toggle]"));
+
+            function setBranchExpanded(itemEl, expanded) {
+                if (!itemEl) return;
+                var btn = itemEl.querySelector(":scope > .detail-toc-row > [data-toc-branch-toggle]");
+                var sub = itemEl.querySelector(":scope > [data-toc-sublist]");
+                if (btn && sub) {
+                    btn.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    sub.hidden = !expanded;
+                }
+            }
+
+            branchToggles.forEach(function (btn) {
+                btn.addEventListener("click", function (evt) {
+                    evt.preventDefault();
+                    evt.stopPropagation();
+                    var itemEl = btn.closest("[data-toc-node]");
+                    if (!itemEl) return;
+                    var isExp = btn.getAttribute("aria-expanded") !== "false";
+                    setBranchExpanded(itemEl, !isExp);
+                });
+            });
+
             tocLinks.forEach(function (link) {
                 link.addEventListener("click", function (evt) {
                     var href = link.getAttribute("href") || "";
@@ -1219,7 +1333,6 @@
                 });
             });
 
-            // 3. 当前章节高亮联动 (Scroll Spy)
             tocLinks.forEach(function (link) {
                 var href = link.getAttribute("href") || "";
                 if (href.charAt(0) === "#") {
@@ -1419,12 +1532,18 @@
         function registerDetailShortcuts(shortcuts) {
             shortcuts = shortcuts || window.__myblogShortcuts;
             if (!shortcuts) return;
+            var leftShortcutLabel = hasToc && hasSeries
+                ? "切换左侧导航"
+                : (hasSeries ? "切换" + seriesLabel : "切换左侧目录");
+            var leftShortcutDesc = hasToc && hasSeries
+                ? "收起或展开目录与" + seriesLabel
+                : (hasSeries ? "收起或展开" + seriesLabel : "收起或展开目录大纲");
             shortcuts.setPageContext({ type: "detail", detailStats: { tocCount: targetIds.length } });
             [
                 {
                     id: "detail-toggle-toc", keys: ["["], displayKeys: ["["], group: "layout", order: 10,
-                    label: "切换左侧目录", description: "收起或展开目录大纲",
-                    when: function () { return shell.classList.contains("has-toc"); },
+                    label: leftShortcutLabel, description: leftShortcutDesc,
+                    when: function () { return hasLeftSidebar; },
                     handler: function () { if (toggleLeftTocAction) toggleLeftTocAction(); },
                 },
                 {
@@ -1438,7 +1557,7 @@
                     label: "双栏专注模式", description: "一键收起两侧侧栏或恢复原布局",
                     when: function () {
                         return isWideDesktopViewport() &&
-                            (shell.classList.contains("has-toc") || shell.classList.contains("has-right"));
+                            (hasLeftSidebar || shell.classList.contains("has-right"));
                     },
                     handler: toggleFocusLayout,
                 },

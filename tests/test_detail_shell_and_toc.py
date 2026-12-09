@@ -441,7 +441,7 @@ class DetailShellAndTocTests(TestCase):
         resp_toc = blog_with_toc.serve(self.factory.get(blog_with_toc.url_path))
         resp_toc.render()
         html_toc = resp_toc.content.decode("utf-8")
-        self.assertIn("has-toc has-right", html_toc)
+        self.assertIn("has-toc no-series has-right", html_toc)
         self.assertIn("detail-main-stage", html_toc)
         self.assertIn('data-toc-collapse', html_toc)
         self.assertIn('data-right-collapse', html_toc)
@@ -468,7 +468,12 @@ class DetailShellAndTocTests(TestCase):
             authored_on=date(2026, 11, 27),
             body=[("markdown", "没有标题的纯段落内容")],
         )
-        self.home.add_child(instance=blog_no_toc)
+        # 两篇测试文章不能成为同父的连读系列，否则此用例不再是纯右栏场景。
+        isolated_column = BlogIndexPage(title="仅右栏测试栏目", slug=f"right-only-{uuid4().hex[:6]}")
+        self.home.add_child(instance=isolated_column)
+        isolated_column.save_revision().publish()
+        self.created_pages.append(isolated_column)
+        isolated_column.add_child(instance=blog_no_toc)
         blog_no_toc.tags.add("RightOnlyTag")
         blog_no_toc.save_revision().publish()
         self.created_pages.append(blog_no_toc)
@@ -476,7 +481,7 @@ class DetailShellAndTocTests(TestCase):
         resp_notoc = blog_no_toc.serve(self.factory.get(blog_no_toc.url_path))
         resp_notoc.render()
         html_notoc = resp_notoc.content.decode("utf-8")
-        self.assertIn("no-toc has-right", html_notoc)
+        self.assertIn("no-left no-toc no-series has-right", html_notoc)
         self.assertIn("detail-main-stage", html_notoc)
         self.assertIn("detail-toc-mobile-bar", html_notoc)
         self.assertNotIn("data-toc-open", html_notoc)

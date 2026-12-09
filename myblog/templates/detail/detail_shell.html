@@ -6,17 +6,26 @@
 
 {% block extra_css %}
 {% include "content_blocks/includes/_block_assets_css.html" %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261208b">
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261209b">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
 {% block detail_extra_css %}{% endblock %}
 {% endblock %}
 
 {% block content %}
 <div id="page-top" class="detail-top-anchor" tabindex="-1" aria-hidden="true"></div>
-<div class="detail-shell {% if detail.has_toc %}has-toc{% else %}no-toc{% endif %} {% if detail.has_right_sidebar %}has-right{% else %}no-right{% endif %}" data-detail-shell>
-    {% if detail.has_toc or detail.has_right_sidebar %}
+<div class="detail-shell {% if detail.has_left_sidebar %}has-left{% else %}no-left{% endif %} {% if detail.has_toc %}has-toc{% else %}no-toc{% endif %} {% if detail.has_series %}has-series{% else %}no-series{% endif %} {% if detail.has_right_sidebar %}has-right{% else %}no-right{% endif %}"
+     data-detail-shell
+     {% if detail.has_series %}
+     data-series-site-id="{{ detail.series.site_id }}"
+     data-series-parent-id="{{ detail.series.parent_id }}"
+     data-series-page-id="{{ detail.series.current_page_id }}"
+     data-series-position="{{ detail.series.current_position }}"
+     data-series-total="{{ detail.series.total }}"
+     data-series-label="{{ detail.series.series_label }}"
+     {% endif %}>
+    {% if detail.has_left_sidebar or detail.has_right_sidebar %}
     <div class="detail-toc-mobile-bar">
-        {% if detail.has_toc %}
+        {% if detail.has_left_sidebar %}
         <button
             type="button"
             class="detail-toc-drawer-btn"
@@ -25,7 +34,15 @@
             aria-controls="detail-toc-dialog"
         >
             {% include "includes/_ui_icon.html" with name="list" %}
-            <span>目录大纲 ({{ detail.toc_items|length }})</span>
+            <span class="detail-toc-drawer-btn-label">
+                {% if detail.has_toc and detail.has_series %}
+                    目录 · {{ detail.series.current_position }}/{{ detail.series.total }}
+                {% elif detail.has_series %}
+                    {{ detail.series.series_label }} {{ detail.series.current_position }}/{{ detail.series.total }}
+                {% else %}
+                    目录大纲 ({{ detail.toc_items|length }})
+                {% endif %}
+            </span>
         </button>
         {% endif %}
         <div class="detail-mobile-bar-actions">
@@ -45,43 +62,157 @@
     </div>
     {% endif %}
 
-    {% if detail.has_toc %}
-    <aside class="detail-toc-aside" id="detail-toc-aside" aria-label="页面目录大纲">
-        <div class="detail-toc-aside-header">
+    {% if detail.has_left_sidebar %}
+    <aside class="detail-toc-aside"
+           id="detail-toc-aside"
+           aria-label="{% if detail.has_toc and detail.has_series %}目录与{{ detail.series.series_label }}{% elif detail.has_series %}{{ detail.series.series_label }}{% else %}页面目录大纲{% endif %}">
+        <div class="detail-toc-aside-header{% if detail.has_toc and detail.has_series %} has-tabs{% endif %}">
+            {% if detail.has_toc and detail.has_series %}
+            <div class="detail-left-tablist" role="tablist" aria-label="左侧导航切换" data-left-tablist="desktop">
+                <button type="button"
+                        id="detail-left-tab-toc-desktop"
+                        class="detail-left-tab"
+                        role="tab"
+                        aria-selected="true"
+                        aria-controls="detail-left-panel-toc-desktop"
+                        tabindex="0"
+                        data-left-tab="toc">大纲</button>
+                <button type="button"
+                        id="detail-left-tab-series-desktop"
+                        class="detail-left-tab"
+                        role="tab"
+                        aria-selected="false"
+                        aria-controls="detail-left-panel-series-desktop"
+                        tabindex="-1"
+                        data-left-tab="series">{% if detail.series.parent_is_index %}连读{% else %}系列{% endif %}</button>
+            </div>
+            {% elif detail.has_series %}
+            <h2 class="detail-toc-heading">
+                {% include "includes/_ui_icon.html" with name="list" %}
+                <span>{{ detail.series.series_label }}</span>
+            </h2>
+            {% else %}
             <h2 class="detail-toc-heading">
                 {% include "includes/_ui_icon.html" with name="list" %}
                 <span>目录大纲</span>
             </h2>
+            {% endif %}
             <button
                 type="button"
                 class="detail-toc-collapse-btn"
                 data-toc-collapse
                 aria-expanded="true"
                 aria-controls="detail-toc-scroll"
-                aria-label="收起目录"
+                aria-label="{% if detail.has_toc and detail.has_series %}收起左侧导航{% elif detail.has_series %}收起{{ detail.series.series_label }}{% else %}收起目录{% endif %}"
                 aria-keyshortcuts="["
-                title="收起目录 ["
+                title="{% if detail.has_toc and detail.has_series %}收起左侧导航 [{% elif detail.has_series %}收起{{ detail.series.series_label }} [{% else %}收起目录 [{% endif %}"
             >
                 <span class="icon-collapse">{% include "includes/_ui_icon.html" with name="panel-left-close" %}</span>
                 <span class="icon-expand">{% include "includes/_ui_icon.html" with name="panel-left-open" %}</span>
             </button>
         </div>
         <div class="detail-toc-scroll" id="detail-toc-scroll">
-            {% include "detail/_detail_toc.html" %}
+            {% if detail.has_toc and detail.has_series %}
+            <div id="detail-left-panel-toc-desktop"
+                 class="detail-left-panel"
+                 role="tabpanel"
+                 aria-labelledby="detail-left-tab-toc-desktop"
+                 data-left-panel="toc">
+                <h2 class="detail-left-nojs-heading">目录大纲</h2>
+                {% include "detail/_detail_toc.html" %}
+            </div>
+            <div id="detail-left-panel-series-desktop"
+                 class="detail-left-panel"
+                 role="tabpanel"
+                 aria-labelledby="detail-left-tab-series-desktop"
+                 data-left-panel="series"
+                 hidden>
+                <h2 class="detail-left-nojs-heading">{{ detail.series.series_label }}</h2>
+                {% include "detail/_detail_series_list.html" with variant="desktop" %}
+            </div>
+            {% elif detail.has_series %}
+            <div id="detail-left-panel-series-desktop"
+                 class="detail-left-panel"
+                 data-left-panel="series">
+                {% include "detail/_detail_series_list.html" with variant="desktop" %}
+            </div>
+            {% else %}
+            <div id="detail-left-panel-toc-desktop"
+                 class="detail-left-panel"
+                 data-left-panel="toc">
+                {% include "detail/_detail_toc.html" %}
+            </div>
+            {% endif %}
         </div>
     </aside>
 
-    <dialog class="detail-toc-dialog" id="detail-toc-dialog" aria-label="页面目录抽屉">
+    <dialog class="detail-toc-dialog"
+            id="detail-toc-dialog"
+            aria-label="{% if detail.has_toc and detail.has_series %}目录与{{ detail.series.series_label }}抽屉{% elif detail.has_series %}{{ detail.series.series_label }}抽屉{% else %}页面目录抽屉{% endif %}">
         <div class="detail-toc-dialog-inner">
-            <div class="detail-toc-dialog-header">
+            <div class="detail-toc-dialog-header{% if detail.has_toc and detail.has_series %} has-tabs{% endif %}">
+                {% if detail.has_toc and detail.has_series %}
+                <div class="detail-left-tablist" role="tablist" aria-label="导航抽屉切换" data-left-tablist="drawer">
+                    <button type="button"
+                            id="detail-left-tab-toc-drawer"
+                            class="detail-left-tab"
+                            role="tab"
+                            aria-selected="true"
+                            aria-controls="detail-left-panel-toc-drawer"
+                            tabindex="0"
+                            data-left-tab="toc">大纲</button>
+                    <button type="button"
+                            id="detail-left-tab-series-drawer"
+                            class="detail-left-tab"
+                            role="tab"
+                            aria-selected="false"
+                            aria-controls="detail-left-panel-series-drawer"
+                            tabindex="-1"
+                            data-left-tab="series">{% if detail.series.parent_is_index %}连读{% else %}系列{% endif %}</button>
+                </div>
+                {% elif detail.has_series %}
+                <h2 class="detail-toc-heading">
+                    {% include "includes/_ui_icon.html" with name="list" %}
+                    <span>{{ detail.series.series_label }}</span>
+                </h2>
+                {% else %}
                 <h2 class="detail-toc-heading">
                     {% include "includes/_ui_icon.html" with name="list" %}
                     <span>目录大纲</span>
                 </h2>
-                <button type="button" class="detail-toc-close-btn" data-toc-close aria-label="关闭目录">{% include "includes/_ui_icon.html" with name="close" %}</button>
+                {% endif %}
+                <button type="button" class="detail-toc-close-btn" data-toc-close aria-label="关闭导航抽屉">{% include "includes/_ui_icon.html" with name="close" %}</button>
             </div>
             <div class="detail-toc-scroll">
-                {% include "detail/_detail_toc.html" %}
+                {% if detail.has_toc and detail.has_series %}
+                <div id="detail-left-panel-toc-drawer"
+                     class="detail-left-panel"
+                     role="tabpanel"
+                     aria-labelledby="detail-left-tab-toc-drawer"
+                     data-left-panel="toc">
+                    {% include "detail/_detail_toc.html" %}
+                </div>
+                <div id="detail-left-panel-series-drawer"
+                     class="detail-left-panel"
+                     role="tabpanel"
+                     aria-labelledby="detail-left-tab-series-drawer"
+                     data-left-panel="series"
+                     hidden>
+                    {% include "detail/_detail_series_list.html" with variant="drawer" %}
+                </div>
+                {% elif detail.has_series %}
+                <div id="detail-left-panel-series-drawer"
+                     class="detail-left-panel"
+                     data-left-panel="series">
+                    {% include "detail/_detail_series_list.html" with variant="drawer" %}
+                </div>
+                {% else %}
+                <div id="detail-left-panel-toc-drawer"
+                     class="detail-left-panel"
+                     data-left-panel="toc">
+                    {% include "detail/_detail_toc.html" %}
+                </div>
+                {% endif %}
             </div>
         </div>
     </dialog>
@@ -117,6 +248,17 @@
             </div>
         </details>
         {% endif %}
+        {% if detail.has_series %}
+        <details id="detail-series-nojs" class="detail-series-nojs-details">
+            <summary class="detail-toc-nojs-summary">
+                {% include "includes/_ui_icon.html" with name="list" %}
+                <span>展开{{ detail.series.series_label }} ({{ detail.series.current_position }}/{{ detail.series.total }})</span>
+            </summary>
+            <div class="detail-toc-nojs-body">
+                {% include "detail/_detail_series_list.html" with variant="nojs" %}
+            </div>
+        </details>
+        {% endif %}
 
         <section id="article-start" tabindex="-1" class="detail-body-section" itemprop="articleBody">
             {% block detail_body %}
@@ -142,7 +284,14 @@
         </aside>
         {% endif %}
 
-        {% include "detail/_detail_prev_next.html" %}
+        {% if detail.has_series or detail.has_prev_next %}
+        <section class="detail-continuation{% if detail.has_series %} has-series{% endif %}{% if detail.has_prev_next %} has-prev-next{% endif %}" aria-label="连读与进度导航">
+            {% if detail.has_series %}
+                {% include "detail/_detail_series_completion.html" %}
+            {% endif %}
+            {% include "detail/_detail_prev_next.html" %}
+        </section>
+        {% endif %}
         </article>
 
         {% if detail.has_right_sidebar %}
@@ -247,7 +396,7 @@
     </aside>
     {% endif %}
 
-    {% if detail.has_toc or detail.has_right_sidebar %}
+    {% if detail.has_left_sidebar or detail.has_right_sidebar %}
     <div class="sr-only" data-detail-live-region aria-live="polite" aria-atomic="true"></div>
     {% endif %}
 </div>
@@ -255,7 +404,10 @@
 
 {% block extra_js %}
 {% include "content_blocks/includes/_block_assets_js.html" %}
-<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261204b" defer></script>
+<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261209a" defer></script>
+{% if detail.has_series %}
+<script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261209a" defer></script>
+{% endif %}
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}

@@ -499,6 +499,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     - toc_items: 供桌面左侧折叠目录与手机/iPad <dialog> 抽屉复用的分级大纲
     - toc_tree: 嵌套树形目录节点列表（支持二级/三级/四级标题逐级折叠与定位）
     - has_toc: 是否存在至少 1 个有效目录项
+    - series / has_series / has_left_sidebar: 完整公开章节、连读可用性和左栏可用性
     - breadcrumbs / authors / tag_links / is_preview
     """
     stream_val = getattr(page, body_field, None) or []
@@ -509,6 +510,16 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "article-end",
         "detail-toc-aside",
         "detail-toc-dialog",
+        "detail-left-panel-toc-desktop",
+        "detail-left-panel-series-desktop",
+        "detail-left-panel-toc-drawer",
+        "detail-left-panel-series-drawer",
+        "detail-left-tab-toc-desktop",
+        "detail-left-tab-series-desktop",
+        "detail-left-tab-toc-drawer",
+        "detail-left-tab-series-drawer",
+        "detail-series-completion",
+        "detail-series-nojs",
         "comments-section",
     }
     rendered_blocks: list[str] = []
@@ -590,33 +601,34 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
 
     announcement = None
     author_card = None
-    nav_data = {"prev_page": None, "next_page": None, "recommendations": []}
+    nav_data = {"prev_page": None, "next_page": None, "recommendations": [], "series": None}
     if not is_preview:
-        try:
-            from discovery.detail_navigation import (
-                get_detail_navigation_and_recommendations,
-                resolve_site_readonly,
-            )
-            from people.sidebar import build_author_sidebar_card
-            from site_settings.models import SiteAnnouncementSettings
+        from discovery.detail_navigation import get_detail_navigation_and_recommendations
+        from people.sidebar import build_author_sidebar_card
+        from site_settings.models import SiteAnnouncementSettings
 
-            site = resolve_site_readonly(request, page)
-            if site is not None:
-                announcement = SiteAnnouncementSettings.get_active_for_site_readonly(site, request=request)
+        try:
+            if breadcrumb_site is not None:
+                announcement = SiteAnnouncementSettings.get_active_for_site_readonly(breadcrumb_site, request=request)
+        except Exception:
+            pass
+        try:
             nav_data = get_detail_navigation_and_recommendations(
                 page,
                 request,
                 include_recommendations=(announcement is None),
                 rec_limit=4,
             )
+        except Exception:
+            pass
+        try:
             author_card = build_author_sidebar_card(page, request)
         except Exception:
-            announcement = None
-            author_card = None
-            nav_data = {"prev_page": None, "next_page": None, "recommendations": []}
+            pass
 
     prev_page = nav_data["prev_page"]
     next_page = nav_data["next_page"]
+    series = nav_data["series"]
     recommendations = nav_data["recommendations"] if announcement is None else []
     has_right_sidebar = bool(author_card or tag_links or announcement or recommendations)
 
@@ -677,6 +689,9 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "toc_items": toc_items,
         "toc_tree": toc_tree,
         "has_toc": bool(toc_items),
+        "has_series": series is not None,
+        "has_left_sidebar": bool(toc_items) or series is not None,
+        "series": series,
         "breadcrumbs": breadcrumbs,
         "authors": authors,
         "tag_links": tag_links,

@@ -1,0 +1,39 @@
+<div id="detail-series-completion" class="detail-series-completion" data-series-completion>
+    <div class="detail-series-completion-main">
+        <div class="detail-series-completion-summary">
+            <span class="detail-series-completion-label">{{ detail.series.series_label }}</span>
+            <span class="detail-series-completion-sep" aria-hidden="true">·</span>
+            <span class="detail-series-completion-pos">第 {{ detail.series.current_position }}/{{ detail.series.total }} 篇</span>
+            <span class="detail-series-completion-sep" aria-hidden="true">·</span>
+            <span class="detail-series-completion-count" data-series-completion-count>已学 0/{{ detail.series.total }}</span>
+        </div>
+        <div class="detail-series-completion-actions">
+            <div class="detail-series-actions-default" data-series-actions-default>
+                <button type="button"
+                        class="detail-series-toggle-btn"
+                        data-series-toggle-read
+                        aria-pressed="false">
+                    <span class="detail-series-toggle-icon" aria-hidden="true">{% include "includes/_ui_icon.html" with name="check" %}</span>
+                    <span data-series-toggle-label>标记本篇已学完</span>
+                </button>
+                <button type="button"
+                        class="detail-series-clear-btn"
+                        data-series-clear-trigger
+                        hidden>清空进度</button>
+            </div>
+            <div class="detail-series-confirm-inline"
+                 data-series-clear-confirm
+                 role="group"
+                 aria-label="确认清空当前系列本地进度"
+                 hidden>
+                <span class="detail-series-confirm-text">清空当前 {{ detail.series.total }} 篇的本地进度？</span>
+                <button type="button" class="detail-series-confirm-yes" data-series-clear-confirm-yes>确认清空</button>
+                <button type="button" class="detail-series-confirm-cancel" data-series-clear-confirm-cancel>取消</button>
+            </div>
+        </div>
+    </div>
+    <div class="detail-series-completion-subrow">
+        <span class="detail-series-nudge" data-series-nudge aria-hidden="true">读完后可标记本篇</span>
+        <p class="detail-series-storage-note" data-series-storage-note role="status" hidden></p>
+    </div>
+</div>

@@ -1,6 +1,6 @@
 # myblog 当前未完成事项与上线推进路线图（唯一待办总表）
 
-> **更新日期**：2026-12-09
+> **更新日期**：2026-12-10
 > **规则**：全项目所有“还没做、待验证、准备上线再做”的事项**只维护在这 1 份文件**。每完成一项立即划掉并同步到对应 `architecture/` 或 `operations/` 活文档。
 
 ---
@@ -31,6 +31,11 @@
   - 零数据库迁移、零页面类型硬编码，复用既有 `CustomCodeBlock(mode="runner")`；接入离线 `ace-builds@1.45.2` 与 `pyodide@314.0.8`（CPython 3.14 标准库，按需懒加载），建立「受限引导页 + 原型链锁死专用 Worker + 独立 HTML 沙箱」三层浏览器纯本地隔离；
   - 已通过隔离库 60 项定向回归测试、`sync_vendor_assets.py check`（14/14）、生产 `ManifestStaticFilesStorage` 临时 `collectstatic` 演练、独立 `reviewer` 审查并修复全部 P0/P1/P2 问题，以及 Playwright 真实 Chromium 桌面/手机浅深双主题与 Wagtail 后台移动/软删除实测；
   - **生产部署状态**：已完成 6 个 Pyodide 运行时文件同步至 `/var/lib/myblog/embed-runtime/pyodide/314.0.8/`、`collectstatic`（`/var/lib/myblog/staticfiles/`）与 `myblog.service` 重启，线上全部沙箱/WASM/Ace 端点与安全响应头均已核验通过（无需数据库迁移、未改 Nginx 与生产库数据）；同批已修复后台 `markdown_block`（Vditor）主工作区全屏显示与侧栏联动并同步生产。现行实现见 [03 · 前台设计系统与富媒体积木实现](architecture/03_前台设计系统与富媒体积木实现.md)。
+
+- [x] **全站详情页系列章节连读与本地已读进度（B 级，2026-12-10 已同步生产 `192.168.20.5:6060`）**
+  - 零数据库迁移、零新表、零页面类型硬编码；基于 Wagtail 页面树同父级 `PublishedSearchDocument` 公开投影（2–60 篇完整展示，`(authored_on, page_id)` 正序与上下篇一致），栏目索引父页显示「本栏连读」、文章容器父页显示「本系列」，严格隔离草稿/预览/回收/别名/受限页与跨站访问；
+  - 桌面左栏复用于三栏版心（`has-left`/`no-left` 与 `has-toc`/`no-toc` 解耦，双内容合行双 Tab、无目录仅系列直出面板），手机 `390×844` 复用单入口与原生 `<dialog>` 抽屉（已修复边界双滚动条），文末与上下篇收束为无框单行连读区；已读进度仅存去重 base36 `page_id`（`myblog:detail-read:v1:<site_id>`，千篇约 7 KB），支持跨标签同步、原地内联二次确认清空与坏数据保护；
+  - 已通过 WSL2 `wagtailblog-test`（Django 5.2.8 / Wagtail 8.0）`check`、`makemigrations --check --dry-run`、54 项定向与关联回归测试、`myblog_dev` 只读 `EXPLAIN (ANALYZE, BUFFERS)`（`0.653 ms`）及 Playwright 真实 Chromium 桌面/`390×844` 浅深双主题与双模式（有目录+系列 / 无目录仅系列）实测；生产环境（Django 6.1 / Wagtail 8.1）已通过 `manage.py check`、`collectstatic --noinput`（更新 3 份静态资产）、`myblog.service` 重启及线上真实多章节文章与哈希静态资源 HTTP 200 核验（无数据库迁移）。现行实现见 [02 · 内容发现、检索与互动治理实现](architecture/02_内容发现_检索与互动治理实现.md) 与 [03 · 前台设计系统与富媒体积木实现](architecture/03_前台设计系统与富媒体积木实现.md)。
 
 - [ ] **交互式 HTML：整章开发试导与正式使用**
   - 生产导入仍待验证私有媒体交付。当前 `myblog-prod` 桶允许匿名读取对象；即使草稿在 Django 内不可公开预览，也不得把新草稿图片传到可直读的桶。不得为了这批草稿修改既有文章的媒体访问策略。

@@ -63,6 +63,8 @@
                     "moss-lab":{light:"#f0f3ee",dark:"#151e1c"}
                 };
                 var root=document.documentElement;
+                root.setAttribute("data-js","1");
+                if(typeof window.HTMLDialogElement==="function"&&"showModal" in window.HTMLDialogElement.prototype){root.setAttribute("data-dialog-ready","1");}
                 var memPref=null;
                 var memPreview=null;
                 function isInPreview(){return root.getAttribute("data-in-preview")==="1";}

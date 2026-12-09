@@ -1,0 +1,61 @@
+<div class="detail-series-panel" data-series-panel data-series-variant="{{ variant|default:'desktop' }}">
+    <div class="detail-series-header">
+        <div class="detail-series-header-row">
+            {% if detail.series.parent_url %}
+            <a href="{{ detail.series.parent_url }}"
+               class="detail-series-parent-link"
+               title="{{ detail.series.parent_link_label|default:detail.series.parent_title }}"
+               aria-label="{{ detail.series.parent_link_label|default:detail.series.parent_title }}">
+                <span class="detail-series-parent-text">{{ detail.series.parent_title }}</span>
+            </a>
+            {% else %}
+            <span class="detail-series-parent-title" title="{{ detail.series.parent_title }}">{{ detail.series.parent_title }}</span>
+            {% endif %}
+            {% if variant != "nojs" %}
+            <button type="button"
+                    class="detail-series-sort-btn"
+                    data-series-sort-btn
+                    aria-pressed="false"
+                    aria-label="当前按首篇优先排序，点击切换为最新优先"
+                    title="当前按首篇优先排序，点击切换为最新优先">
+                {% include "includes/_ui_icon.html" with name="arrow-up-down" %}
+                <span data-series-sort-label>首篇优先</span>
+            </button>
+            {% endif %}
+        </div>
+        {% if variant != "nojs" %}
+        <div class="detail-series-progress-row" data-series-progress-row>
+            <progress class="detail-series-progress"
+                      value="0"
+                      max="{{ detail.series.total }}"
+                      aria-label="{{ detail.series.series_label }}阅读进度"
+                      aria-valuetext="已学 0/{{ detail.series.total }} 篇"
+                      data-series-progressbar></progress>
+            <span class="detail-series-progress-text" data-series-progress-text>已学 0/{{ detail.series.total }}</span>
+        </div>
+        {% endif %}
+    </div>
+    <nav class="detail-series-nav" aria-label="{{ detail.series.series_label }}列表">
+        <ol class="detail-series-list" data-series-list>
+            {% for item in detail.series.items %}
+            <li class="detail-series-item{% if item.page_id == detail.series.current_page_id %} is-current{% endif %}"
+                data-series-item
+                data-page-id="{{ item.page_id }}"
+                data-position="{{ item.position }}">
+                <a href="{{ item.url }}"
+                   class="detail-series-link{% if item.page_id == detail.series.current_page_id %} is-current{% endif %}"
+                   data-series-link
+                   title="{{ item.title }}"
+                   {% if item.page_id == detail.series.current_page_id %}aria-current="page"{% endif %}>
+                    <span class="detail-series-num" aria-hidden="true">{{ item.position|stringformat:"02d" }}</span>
+                    <span class="detail-series-title">{{ item.title }}</span>
+                    <span class="detail-series-read-mark" data-series-read-mark hidden>
+                        {% include "includes/_ui_icon.html" with name="check" %}
+                        <span class="sr-only">已学完</span>
+                    </span>
+                </a>
+            </li>
+            {% endfor %}
+        </ol>
+    </nav>
+</div>
