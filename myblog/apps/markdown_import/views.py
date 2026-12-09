@@ -716,10 +716,31 @@ def ai_suggest_view(request):
         if len(raw_markdown.encode("utf-8")) > MAX_MARKDOWN_BYTES:
             return _error_response("markdown_too_large", "待分析正文超过 4 MiB 上限。", status=413)
 
+        metadata_adapter = None
+        metadata_input = None
+        ai_markdown = raw_markdown
+        extra_warnings: list[str] = []
+        if apps.is_installed("content_ai"):
+            from content_ai.registry import get_ai_page_adapter_for_model
+
+            metadata_adapter = get_ai_page_adapter_for_model(target_model)
+            if metadata_adapter is not None and metadata_adapter.metadata_input_policy is not None:
+                from content_ai.metadata_input import extract_metadata_input
+
+                # This projection is only for suggestions. The import pipeline keeps the original Markdown.
+                metadata_input = extract_metadata_input(
+                    [], policy=metadata_adapter.metadata_input_policy, raw_markdown=raw_markdown,
+                )
+                ai_markdown = metadata_input.markdown_text
+                extra_warnings.extend(metadata_input.warnings)
+
         source_name = str(data.get("source_name") or "untitled.md")
         existing_title = str(data.get("existing_title") or "")
         existing_tags = data.get("existing_tags") if isinstance(data.get("existing_tags"), list) else []
         allow_external = bool(data.get("allow_external_processing", False))
+        if metadata_input is not None and not ai_markdown.strip():
+            allow_external = False
+            extra_warnings.append("没有可用于生成元数据的正文文字。")
         allow_new_tags = bool(data.get("allow_new_tags", False))
         explicit_template_key = str(data.get("template_key") or "").strip() or None
         user_instruction = str(data.get("user_instruction") or "").strip()[:300]
@@ -745,7 +766,8 @@ def ai_suggest_view(request):
         policy_blocked = runtime_info.get("source") in {"disabled", "config_error"}
         client = runtime_info["client"] if (allow_external and not policy_blocked) else None
         rate_decision = None
-        extra_warnings: list[str] = []
+        output_policy = bool(metadata_adapter and metadata_adapter.metadata_output_policy)
+        extra_schema, extra_required = metadata_adapter.build_extra_schema() if output_policy else ({}, [])
         effective_allow_external = bool(allow_external and not policy_blocked and client is not None)
         total_deadline_seconds = float(min(max(runtime_info["timeout_seconds"] + 5, 10), 45))
 
@@ -767,7 +789,7 @@ def ai_suggest_view(request):
 
         try:
             sug = generate_metadata_with_fallback(
-                raw_markdown,
+                ai_markdown,
                 source_name=source_name,
                 existing_title=existing_title,
                 existing_tags=existing_tags,
@@ -776,14 +798,19 @@ def ai_suggest_view(request):
                 vocabulary_tags=vocab_names,
                 allow_new_tags=allow_new_tags,
                 total_deadline_seconds=total_deadline_seconds,
+                request_timeout_seconds=runtime_info["timeout_seconds"],
                 initial_budget_chars=int(runtime_info["max_input_chars"] or 16_000),
                 system_persona=(resolved_tpl.system_persona if resolved_tpl is not None else ""),
                 field_prompts=(resolved_tpl.field_prompts if resolved_tpl is not None else None),
                 user_instruction=user_instruction,
+                extra_schema_properties=extra_schema or None,
+                extra_required_fields=extra_required or None,
                 template_key=(resolved_tpl.template_key if resolved_tpl is not None else ""),
                 template_version=(int(resolved_tpl.version) if resolved_tpl is not None else 1),
                 channel_name=runtime_info.get("channel_name", ""),
                 model_name=runtime_info.get("model", ""),
+                metadata_input=metadata_input,
+                metadata_output_policy=output_policy,
             )
         finally:
             if rate_decision is not None:

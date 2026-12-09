@@ -103,6 +103,8 @@ class AIPageAdapter:
     supports_guide_steps: bool = False
     default_outline_style: str = ""
     structure_check_rules: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
+    metadata_input_policy: dict[str, tuple[str, ...] | None] | None = None
+    metadata_output_policy: bool = False
 
     def __post_init__(self) -> None:
         self.type_key = str(self.type_key or "").strip()
@@ -157,7 +159,7 @@ class AIPageAdapter:
 
     def to_client_descriptor(self) -> dict[str, Any]:
         """序列化给后台编辑页 AI 抽屉的只读元数据契约。"""
-        return {
+        descriptor = {
             "type_key": self.type_key,
             "model_label": self.model_label,
             "label": self.label,
@@ -168,6 +170,14 @@ class AIPageAdapter:
             "default_outline_style": self.default_outline_style,
             "target_fields": [spec.to_client_dict() for spec in self.target_fields],
         }
+        if self.metadata_input_policy is not None:
+            descriptor["metadata_input_policy"] = {
+                "block_fields": {
+                    kind: list(fields) if fields is not None else None
+                    for kind, fields in self.metadata_input_policy.items()
+                },
+            }
+        return descriptor
 
 
 class AIAuthoringRegistry:

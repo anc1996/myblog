@@ -47,6 +47,7 @@ from .registry import (
     get_ai_page_adapter,
     get_ai_page_adapter_for_model,
 )
+from .metadata_input import extract_metadata_input
 from .text_extractor import extract_text_from_blocks
 
 logger = logging.getLogger("content_ai.audit")
@@ -710,19 +711,31 @@ def generate_page_metadata_suggestion(
 ) -> dict[str, Any]:
     """
     后台编辑页「元数据智能生成」主入口：
-    - 严格只读屏幕提交的正文实时内容（blocks / raw_markdown），绝不回读旧 intro/summary 或 MongoDB 正式稿；
+    - 读取编辑器实时积木；仅旧适配器支持 raw_markdown，不回读旧简介或 MongoDB 正式稿；
     - 自动按栏目/页面类型/站点解析模板，支持作者传入临时微调指令；
     - 执行 Redis 轻量限流并在 finally 释放防连点锁；
     - 严格按适配器 target_fields 白名单过滤与清洗返回建议，区分站内已有规范标签与建议新词。
     """
     started = time.monotonic()
-    extraction = extract_text_from_blocks(
-        payload.get("blocks"),
-        raw_markdown=str(payload.get("raw_markdown") or ""),
-    )
+    metadata_input = None
+    if adapter.metadata_input_policy is not None:
+        # This is the authorized adapter, never a policy supplied by the request.
+        metadata_input = extract_metadata_input(payload.get("blocks"), policy=adapter.metadata_input_policy)
+        extraction = metadata_input
+        markdown_text = extraction.markdown_text
+        plain_text_len = len(markdown_text)
+        skipped = extraction.block_count - extraction.extracted_blocks
+    else:
+        extraction = extract_text_from_blocks(
+            payload.get("blocks"),
+            raw_markdown=str(payload.get("raw_markdown") or ""),
+        )
+        markdown_text = extraction.markdown_text
+        plain_text_len = len(extraction.plain_text)
+        skipped = extraction.skipped_blocks
     warnings = list(extraction.warnings)
 
-    if not extraction.markdown_text.strip():
+    if not markdown_text.strip():
         raise ValueError("当前正文内容为空，请先输入正文文字后再生成 AI 元数据建议。")
 
     page_model = None
@@ -789,7 +802,7 @@ def generate_page_metadata_suggestion(
 
     try:
         suggestion = generate_metadata_with_fallback(
-            extraction.markdown_text,
+            markdown_text,
             source_name=source_name,
             existing_title=existing_title,
             allow_external_ai=use_external,
@@ -797,6 +810,7 @@ def generate_page_metadata_suggestion(
             vocabulary_tags=vocab_names,
             allow_new_tags=allow_new_tags,
             total_deadline_seconds=total_deadline_seconds,
+            request_timeout_seconds=runtime_cfg.timeout_seconds,
             initial_budget_chars=int(runtime_cfg.max_input_chars or 16000),
             system_persona=(template.system_persona if template is not None else ""),
             field_prompts=(template.field_prompts if template is not None else None),
@@ -807,6 +821,8 @@ def generate_page_metadata_suggestion(
             template_version=(int(template.version) if template is not None else 1),
             channel_name=runtime_cfg.channel_name,
             model_name=runtime_cfg.model,
+            metadata_input=metadata_input,
+            metadata_output_policy=adapter.metadata_output_policy,
         )
     finally:
         release_inflight_lock(rate_decision)
@@ -817,9 +833,9 @@ def generate_page_metadata_suggestion(
     extraction_stats = {
         "block_count": extraction.block_count,
         "extracted_blocks": extraction.extracted_blocks,
-        "skipped_blocks": extraction.skipped_blocks,
+        "skipped_blocks": skipped,
         "block_type_counts": extraction.block_type_counts,
-        "plain_text_chars": len(extraction.plain_text),
+        "plain_text_chars": plain_text_len,
     }
     fields_out: dict[str, Any] = {}
     allowed_names = set(adapter.field_map().keys())
@@ -831,8 +847,10 @@ def generate_page_metadata_suggestion(
             val = suggestion.title[: spec.max_length] if spec.max_length else suggestion.title
             fields_out["title"] = val
         elif fname in {"summary", "intro"}:
-            val = suggestion.summary[: spec.max_length] if spec.max_length else suggestion.summary
-            fields_out[fname] = val
+            if adapter.metadata_output_policy:
+                fields_out[fname] = suggestion.summary or None
+            else:
+                fields_out[fname] = suggestion.summary[: spec.max_length] if spec.max_length else suggestion.summary
         elif fname == "tags":
             fields_out["tags"] = list(suggestion.tags)
         elif fname in raw_extra_fields:
@@ -863,7 +881,7 @@ def generate_page_metadata_suggestion(
             spec,
             fields_out.get(fname),
             extraction_stats=extraction_stats,
-            plain_text_len=len(extraction.plain_text),
+            plain_text_len=plain_text_len,
             summary_text=suggestion.summary,
         )
 
@@ -882,7 +900,7 @@ def generate_page_metadata_suggestion(
         runtime_cfg.channel_name or "-",
         runtime_cfg.model or "-",
         extraction.extracted_blocks,
-        extraction.skipped_blocks,
+        skipped,
         latency_ms,
         rate_limit_reason or "ok",
     )

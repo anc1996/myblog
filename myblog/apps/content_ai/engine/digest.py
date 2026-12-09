@@ -11,7 +11,7 @@
 所有裁剪与脱敏仅作用于发往模型的临时摘要，绝不改写草稿原文。
 """
 
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 import html
 import re
@@ -55,6 +55,182 @@ class DigestOutput:
     text: str
     stats: dict[str, Any] = field(default_factory=dict)
 
+_SUBSTANTIVE_METADATA_KINDS = {"text", "table", "code"}
+
+
+def metadata_sections(source):
+    """Group by major headings; otherwise divide by paragraph position."""
+    sections = []
+    current = []
+    has_major = False
+    has_body = False
+    for piece in source.pieces:
+        if piece.kind == "heading" and piece.level <= 2:
+            has_major = True
+            if has_body:
+                sections.append(current)
+                current = []
+                has_body = False
+        current.append(piece)
+        has_body |= piece.kind != "heading"
+    if current:
+        sections.append(current)
+    if has_major or not current:
+        return sections
+    count = sum(piece.kind == "text" for piece in current)
+    if count < 2:
+        return sections
+    group_size = (count + 5) // 6
+    groups, current = [], []
+    seen = 0
+    for piece in source.pieces:
+        if piece.kind == "text":
+            if seen == group_size:
+                groups.append(current)
+                current, seen = [], 0
+            seen += 1
+        current.append(piece)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _metadata_section_parts(sections, budget_chars):
+    """Apply the code budget before choosing sections; never slice a code line."""
+    code_budget = min(2_000, budget_chars // 10)
+    for section in sections:
+        parts = []
+        for piece in section:
+            if piece.kind != "code":
+                parts.append((piece.kind, piece.text))
+                continue
+            if len(piece.label) > code_budget:
+                continue
+            code_budget -= len(piece.label)
+            lines = [piece.label]
+            for line in piece.text.splitlines():
+                if len(line) + 1 <= code_budget:
+                    lines.append(line)
+                    code_budget -= len(line) + 1
+            parts.append(("code" if len(lines) > 1 else "code_label", "\n".join(lines)))
+        yield parts
+
+
+def _spread_anchor_indices(size):
+    """Try the ends first, then the midpoint of each remaining interval."""
+    if not size:
+        return
+    yield 0
+    if size == 1:
+        return
+    yield size - 1
+    intervals = deque([(1, size - 2)])
+    while intervals:
+        left, right = intervals.popleft()
+        if left <= right:
+            middle = (left + right) // 2
+            yield middle
+            intervals.extend(((left, middle - 1), (middle + 1, right)))
+
+
+def _pick_metadata_parts(sections, budget):
+    """Reserve a heading and substantive paragraph first, then fill round-robin."""
+    selected = {}
+    # Each entry is charged a separator; there is no separator before the first one.
+    remaining = budget + 2
+    anchors = []
+    for i, section in enumerate(sections):
+        body = next((j for j, (kind, _) in enumerate(section) if kind == "text"), None)
+        if body is None:
+            body = next((j for j, (kind, _) in enumerate(section) if kind in _SUBSTANTIVE_METADATA_KINDS), None)
+            if body is None:
+                continue
+        heading = next((j for j, (kind, _) in enumerate(section[:body]) if kind == "heading"), None)
+        kind, body_text = section[body]
+        entries = []
+        heading_cost = 0
+        if heading is not None:
+            title = _truncate_clean(section[heading][1], 90)
+            heading_cost = len(title) + 2
+            entries.append((heading, title))
+        if kind == "text":
+            body_text = _truncate_clean(body_text, 130)
+        elif kind == "table" and heading_cost + len(body_text) > budget:
+            # The projection puts the caption and column headers first. Keep
+            # a bounded excerpt without consuming every other section's allowance.
+            suffix = "\n（其余表格内容因输入预算省略）"
+            limit = min(400, budget - heading_cost) - len(suffix)
+            if limit <= len("表格："):
+                continue
+            body_text = _truncate_clean(body_text, limit) + suffix
+        entries.append((body, body_text))
+        cost = heading_cost + len(body_text) + 2
+        anchors.append((i, entries, cost))
+    groups = []
+    indices = (
+        range(len(anchors)) if sum(cost for _, _, cost in anchors) <= remaining
+        else _spread_anchor_indices(len(anchors))
+    )
+    for anchor_i in indices:
+        i, entries, cost = anchors[anchor_i]
+        if cost <= remaining:
+            remaining -= cost
+            for j, text in entries:
+                selected[i, j] = text
+            groups.append(i)
+
+    seen = {text for key, text in selected.items() if sections[key[0]][key[1]][0] == "text"}
+    for kinds in ({"heading", "text"}, {"code", "code_label", "table", "table_label", "supplement"}):
+        queues = [
+            [(i, j, kind, text) for j, (kind, text) in enumerate(sections[i])
+             if kind in kinds and (i, j) not in selected]
+            for i in groups
+        ]
+        for offset in range(max(map(len, queues), default=0)):
+            if remaining <= 2:
+                break
+            for queue in queues:
+                if offset >= len(queue) or remaining <= 2:
+                    continue
+                i, j, kind, text = queue[offset]
+                if kind == "text":
+                    if text in seen:
+                        continue
+                    seen.add(text)
+                    text = _truncate_clean(text, min(360, remaining - 2))
+                cost = len(text) + 2
+                if cost <= remaining:
+                    remaining -= cost
+                    selected[i, j] = text
+    # Reuse remaining space for the selected prose, without displacing another section.
+    for i, j in sorted(selected):
+        kind, text = sections[i][j]
+        old = selected[i, j]
+        if kind == "text" and len(text) > len(old) and remaining:
+            selected[i, j] = _truncate_clean(text, len(old) + min(remaining, 600))
+            remaining -= len(selected[i, j]) - len(old)
+    return selected
+
+
+def build_metadata_digest(source, *, budget_chars):
+    """Build ordered material and compute coverage from the exact selected paragraphs."""
+    sections = list(_metadata_section_parts(metadata_sections(source), budget_chars))
+    all_parts = {(i, j): text for i, s in enumerate(sections) for j, (_, text) in enumerate(s)}
+    full = "\n\n".join(all_parts.values())
+    selected = all_parts if len(full) <= budget_chars else _pick_metadata_parts(sections, budget_chars)
+    text = "\n\n".join(selected[key] for key in sorted(selected))
+    included = {i for i, j in selected if sections[i][j][0] in _SUBSTANTIVE_METADATA_KINDS}
+    missing = [i + 1 for i in range(len(sections)) if i not in included]
+    return DigestOutput(text, {
+        "source_chars": len(full),
+        "digest_chars": len(text),
+        "budget_chars": budget_chars,
+        "sections_total": len(sections),
+        "sections_included": len(included),
+        "missing_section_ids": missing,
+        "input_incomplete": source.input_incomplete,
+    })
+
 
 def _replace_html_img(match: re.Match) -> str:
     attrs = match.group(1) or ""
@@ -75,9 +251,9 @@ def strip_html_media_and_links(text: str) -> str:
     return cleaned
 
 
-def redact_sensitive_tokens(text: str) -> str:
+def redact_sensitive_tokens(text: str, *, strip_html: bool = True) -> str:
     """只对发往外部模型的样本剥离内嵌 HTML 媒体/链接属性、签名 URL、站内媒体路径、Base64 与疑似密钥。"""
-    cleaned = strip_html_media_and_links(text or "")
+    cleaned = strip_html_media_and_links(text or "") if strip_html else (text or "")
     cleaned = _BASE64_DATA_URI_RE.sub("[BASE64_DATA_OMITTED]", cleaned)
     cleaned = _ASSET_URI_RE.sub("[MEDIA_URL_REDACTED]", cleaned)
     cleaned = _MEDIA_GATEWAY_URL_RE.sub("[MEDIA_URL_REDACTED]", cleaned)

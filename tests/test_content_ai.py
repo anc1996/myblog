@@ -1004,7 +1004,10 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                     parsed_json={
                         "title": "Wagtail 与 PostgreSQL 实战",
                         "summary": "本文介绍如何基于 PostgreSQL 与 Wagtail 搭建稳定可扩展的内容系统。",
-                        "tags": ["postgresql", "wagtail", "NewTagIgnored"],
+                        "tags": [
+                            {"label": label, "evidence": "PostgreSQL 与 Wagtail 架构使用 NewTagIgnored。"}
+                            for label in ("postgresql", "wagtail", "NewTagIgnored")
+                        ],
                         "search_description": "基于 PostgreSQL 与 Wagtail 的架构实战总结。",
                     },
                 )
@@ -1016,7 +1019,7 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
             adapter=blog_adapter,
             page=blog_page,
             payload={
-                "blocks": [{"type": "markdown", "value": "## 实战正文\n\nPostgreSQL 与 Wagtail 架构。"}],
+                "blocks": [{"type": "markdown", "value": "## 实战正文\n\nPostgreSQL 与 Wagtail 架构使用 NewTagIgnored。"}],
                 "allow_new_tags": False,
             },
             llm_client_override=blog_llm,
@@ -1173,17 +1176,23 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
             for adapter in snapshot:
                 register_ai_page_adapter(adapter)
 
-    def test_100k_long_text_four_zone_sampling_redaction_and_three_level_halving(self):
+    def test_100k_long_text_section_coverage_redaction_and_three_level_halving(self):
         Tag.objects.all().delete()
-        filler = ("分布式数据库事务锁与异步索引在长篇文章中的分层采样压缩表现稳定。" * 25) + "\n\n"
+
+        def examples(section, count):
+            return "".join(
+                f"{section}案例{i}。" + "分布式数据库事务锁与异步索引在长篇文章中的分层采样压缩表现稳定。" * 25
+                + "\n\n" for i in range(count)
+            )
+
         long_body = "\n".join(
             [
-                "## 开篇导言\n\n阐述百万级站点下长文处理的核心诉求。\n\n" + (filler * 55),
+                "## 开篇导言\n\n阐述站点长文处理的核心诉求。\n\n" + examples("开篇", 55),
                 "## 中段核心：容灾断点\n\n中段核心口令 MID_SECTION_RESILIENCE_TOKEN 与秘钥 sk-secretleak1234567890ABCD 及 data:image/png;base64,"
                 + ("Q" * 90)
                 + "\n\n"
-                + (filler * 55),
-                "## 结尾结论\n\n通过四区采样与三级折半降级保障高成功率。\n\n" + (filler * 35),
+                + examples("中段", 55),
+                "## 结尾结论\n\n保留章节覆盖与原文顺序，同时解释全新候选标签A和全新候选标签B。\n\n" + examples("末段", 35),
             ]
         )
         self.assertGreater(len(long_body), 100_000)
@@ -1198,7 +1207,10 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                     parsed_json={
                         "title": "超长文三级降级成功",
                         "summary": "经过四区采样与两次预算折半后成功提炼全篇核心思想与结论。",
-                        "tags": ["全新候选标签A", "全新候选标签B"],
+                        "tags": [
+                            {"label": label, "evidence": "同时解释全新候选标签A和全新候选标签B。"}
+                            for label in ("全新候选标签A", "全新候选标签B")
+                        ],
                         "search_description": "超长文采样与三级折半降级回归验证。",
                     },
                 ),
@@ -1208,7 +1220,7 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
             user=self.user,
             site=self.site,
             adapter=blog_adapter,
-            payload={"raw_markdown": long_body, "allow_new_tags": False},
+            payload={"blocks": [{"type": "markdown", "value": long_body}], "allow_new_tags": False},
             llm_client_override=llm_ladder,
         )
         self.assertEqual(res["source"], "ai")
@@ -1247,7 +1259,7 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                 user=self.user,
                 site=self.site,
                 adapter=blog_adapter,
-                payload={"raw_markdown": "## 禁用总开关\n\n验证一票否决后绝不外发。"},
+                payload={"blocks": [{"type": "markdown", "value": "## 禁用总开关\n\n验证一票否决后绝不外发。"}]},
                 llm_client_override=SimpleNamespace(generate=should_not_call),
             )
             should_not_call.assert_not_called()
@@ -1279,7 +1291,7 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                 user=self.user,
                 site=self.site,
                 adapter=blog_adapter,
-                payload={"raw_markdown": "## 限流测试一\n\n第一次调用应成功。"},
+                payload={"blocks": [{"type": "markdown", "value": "## 限流测试一\n\n第一次调用应成功。"}]},
                 llm_client_override=llm_ok,
             )
             self.assertEqual(r1["source"], "ai")
@@ -1289,7 +1301,7 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                 user=self.user,
                 site=self.site,
                 adapter=blog_adapter,
-                payload={"raw_markdown": "## 限流测试二\n\n第二次调用应触发限流并降级本地。"},
+                payload={"blocks": [{"type": "markdown", "value": "## 限流测试二\n\n第二次调用应触发限流并降级本地。"}]},
                 llm_client_override=llm_ok,
             )
             self.assertEqual(r2["source"], "local")
@@ -1309,12 +1321,961 @@ class ContentAIMultiPageAdapterAndResilienceTests(TestCase):
                 user=self.user,
                 site=self.site,
                 adapter=blog_adapter,
-                payload={"raw_markdown": "## 缓存故障兜底\n\nRedis 不可用时禁止付费外发。"},
+                payload={"blocks": [{"type": "markdown", "value": "## 缓存故障兜底\n\nRedis 不可用时禁止付费外发。"}]},
                 llm_client_override=SimpleNamespace(generate=should_not_call),
             )
             should_not_call.assert_not_called()
             self.assertEqual(r_redis_down["source"], "local")
             self.assertTrue(any("不可用" in w for w in r_redis_down["warnings"]))
+
+
+@override_settings(
+    CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY,
+    CONTENT_AI_RATE_LIMIT_TEXT_PER_MINUTE=40,
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+                       "LOCATION": "blog-metadata-input-regressions"}},
+)
+class ContentAIBlogMetadataTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.site, home = _ensure_site_and_home()
+        cls.user = User.objects.create_superuser(username="blog-metadata-regression")
+        cls.index = BlogIndexPage(title="元数据测试栏目", slug="blog-metadata-regression")
+        home.add_child(instance=cls.index)
+        cls.channel = _make_encrypted_channel()
+        AIServiceSettings.objects.create(
+            site=cls.site, ai_enabled=True, text_channel=cls.channel, text_model="gpt-4o-mini",
+        )
+
+    def setUp(self):
+        cache.clear()
+
+    def model(self, **changes):
+        return _SequenceMockLLM([LLMResult(raw_text="{}", parsed_json={
+            "title": "正文提取结果",
+            "summary": "本篇解释正文和表格中的有效信息。",
+            "tags": [],
+            "search_description": "正文提取结果。",
+            "difficulty": "入门",
+            "estimated_minutes": "15-25分钟",
+            **changes,
+        })])
+
+    def generate(self, blocks, *, llm=None, type_key="blog_page", **extra):
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == type_key)
+        llm = llm or self.model()
+        result = generate_page_metadata_suggestion(
+            user=self.user, site=self.site, adapter=adapter,
+            payload={"blocks": blocks, **extra}, llm_client_override=llm,
+        )
+        self.assertEqual(result["source"], "ai", result["warnings"])
+        self.assertTrue(llm.seen_requests)
+        return result, llm.seen_requests[-1]
+
+    def test_metadata_keeps_prose_but_drops_media_and_serialized_payloads(self):
+        _, req = self.generate([
+            {"type": "rich_text", "value": "## 编辑器标题\n编辑器正文\n- 编辑器列表项"},
+            {"type": "rich_text", "value": (
+                '<p>富文本正文 <img alt="富文本替代探针" src="/test-image">'
+                '<a href="https://example.invalid/probe-link">可见链接文字</a></p>'
+                '<script>脚本探针</script>'
+            )},
+            {"type": "markdown", "value": (
+                "Markdown正文 https://example.invalid/plain-url\n\n"
+                "![Markdown替代探针][pic]\n\n[pic]: https://example.invalid/image\n\n"
+                '```json\n{"probe":"围栏序列探针"}\n```\n\n'
+                '{"probe":"行内序列探针"}'
+            )},
+            {"type": "media_text", "value": {
+                "body": '<p>配图旁正文<img alt="配图内替代探针" src="/test-body"></p>',
+                "caption": "配图图注探针", "alt_text": "配图字段探针", "image": "配图引用探针",
+            }},
+            {"type": "embed", "value": {"title": "嵌入标题探针"}},
+            {"type": "interactive_html", "value": {"title": "互动标题探针"}},
+        ], raw_markdown="额外正文探针", metadata_input_policy=None)
+        for marker in ("编辑器标题", "编辑器正文", "编辑器列表项", "富文本正文",
+                       "Markdown正文", "可见链接文字", "配图旁正文"):
+            self.assertIn(marker, req.digest_text)
+        upstream = req.digest_text + req.instructions
+        for marker in ("富文本替代探针", "脚本探针", "Markdown替代探针", "配图内替代探针",
+                       "配图图注探针", "配图字段探针", "配图引用探针", "嵌入标题探针",
+                       "互动标题探针", "额外正文探针", "example.invalid", "围栏序列探针",
+                       "行内序列探针"):
+            with self.subTest(marker=marker):
+                self.assertNotIn(marker, upstream)
+
+    def test_editor_requires_compliant_body_after_authorization(self):
+        page = self.index.add_child(instance=BlogPage(title="草稿", slug="metadata-draft", live=False))
+        self.client.force_login(self.user)
+        url = reverse("content_ai_editor_generate")
+        bootstrap = self.client.get(reverse("content_ai_editor_bootstrap"), {"page_id": page.pk},
+                                    HTTP_HOST="localhost").json()["adapter"]
+        self.assertEqual(bootstrap["metadata_input_policy"]["block_fields"], {
+            "rich_text": None, "markdown": None, "media_text": ["body"],
+            "code": ["title", "language", "code"],
+            "table": ["caption", "has_header_row", "has_header_col", "table_data"],
+        })
+        self.assertNotIn("metadata_output_policy", bootstrap)
+        for payload in (
+            {"raw_markdown": "不能走旁路的正文", "metadata_input_policy": None},
+            {"blocks": [{"type": "image", "value": {"caption": "不合规图注"}}]},
+        ):
+            with self.subTest(payload=payload):
+                llm = self.model()
+                with mock.patch("content_ai.services.build_llm_client_from_config", return_value=llm):
+                    response = self.client.post(url, json.dumps({"page_id": page.pk, **payload}),
+                                                content_type="application/json", HTTP_HOST="localhost")
+                self.assertEqual(response.status_code, 400)
+                self.assertFalse(response.json()["ok"])
+                self.assertEqual(llm.seen_requests, [])
+
+    def test_blog_author_hint_preserves_style_not_embedded_article_payload(self):
+        _, req = self.generate(
+            [{"type": "markdown", "value": "有效正文。网址 example.invalid/path 之后继续讲解。"}],
+            user_instruction=(
+                '请平实讲解。<img alt="微调图注探针" src="/sample"> '
+                '{"probe":"微调序列探针"} https://example.invalid/no-hint'
+            ),
+        )
+        self.assertIn("请平实讲解", req.instructions)
+        self.assertIn("之后继续讲解", req.digest_text)
+        for marker in ("微调图注探针", "微调序列探针", "example.invalid"):
+            self.assertNotIn(marker, req.instructions + req.digest_text)
+
+    def test_numeric_brackets_and_code_arrays_are_not_serialized_payloads(self):
+        _, req = self.generate([{"type": "markdown", "value": (
+            "图形题区间 [1, 2) 后仍然有解题步骤，见参考 [1] 的后文。\n\n"
+            '```python\ncoords = [1, 2]\nprint(coords)\n```\n\n'
+            '```json\n{"probe":"损坏围栏探针"\n```\n\n围栏之后的正文保留。\n\n'
+            '{\n"probe":"多段对象甲",\n\n"text":"多段对象乙"\n}\n\n'
+            '{"probe":"损坏序列探针"\n\n独立后续段落保留。'
+        )}])
+        for marker in ("[1, 2)", "见参考 [1] 的后文", "coords = [1, 2]",
+                       "独立后续段落保留", "围栏之后的正文保留"):
+            self.assertIn(marker, req.digest_text)
+        for marker in ("损坏序列探针", "损坏围栏探针", "多段对象甲", "多段对象乙"):
+            self.assertNotIn(marker, req.digest_text)
+
+    def test_raw_and_effective_block_limits_are_distinct(self):
+        image = {"type": "image", "value": {"caption": "不能占名额"}}
+        empty = {"type": "markdown", "value": "![只有媒体](https://example.invalid/a)"}
+        text = lambda value: {"type": "markdown", "value": value}
+        for prefix, kept_count, has_warning in (
+            ([image, empty] * 150, 2, False),
+            ([image] * 1999, 1, True),
+            ([text("常规正文。")] * 299, 300, True),
+        ):
+            with self.subTest(raw_prefix=len(prefix)):
+                result, req = self.generate(prefix + [text("保留正文锚点"), text("后续正文锚点")])
+                self.assertIn("保留正文锚点", req.digest_text)
+                self.assertEqual("后续正文锚点" in req.digest_text, not has_warning)
+                self.assertEqual(result["extraction_stats"]["extracted_blocks"], kept_count)
+                self.assertEqual(bool(result["warnings"]), has_warning)
+
+    @staticmethod
+    def table(kind, rows, row_headers=False):
+        if kind == "standalone":
+            return {"type": "table", "value": {
+                "caption": "题注样本", "has_header_row": True, "has_header_col": row_headers,
+                "table_data": json.dumps({"rows": [[{"value": c} for c in r] for r in rows]}),
+            }}
+        if kind == "markdown":
+            lines = ["| " + " | ".join(row) + " |" for row in rows]
+            lines.insert(1, "| :--- | ---: |")
+            return {"type": "markdown", "value": "\n".join(lines)}
+        row_tag = 'th scope="row"' if row_headers else "td"
+        end_tag = "th" if row_headers else "td"
+        body = "".join(f"<tr><{row_tag}>{a}</{end_tag}><td>{b}</td></tr>" for a, b in rows[1:])
+        return {"type": "rich_text", "value": (
+            '<table class="layout-probe"><caption>题注样本</caption>'
+            '<thead><tr><th>指标</th><th>数值</th></tr></thead>'
+            f"<tbody>{body}</tbody></table>"
+        )}
+
+    def test_table_row_and_character_boundaries(self):
+        prose = {"type": "markdown", "value": "表格旁的正文。"}
+        data_rows = [[f"分类{k}", f"明细{k}"] for k in "甲乙丙丁戊己庚辛壬癸子"]
+        for kind in ("standalone", "markdown", "html"):
+            for count in (10, 11):
+                with self.subTest(kind=kind, count=count):
+                    block = self.table(kind, [["指标", "数值"], *data_rows[:count]])
+                    _, req = self.generate([prose, block])
+                    self.assertIn("指标", req.digest_text)
+                    for label, detail in data_rows[:count]:
+                        self.assertEqual(label in req.digest_text, count == 10)
+                        self.assertEqual(detail in req.digest_text, count == 10)
+                    if count == 11:
+                        self.assertIn("明细未纳入", req.digest_text)
+                        self.assertRegex(req.digest_text, r"(?<!\d)11(?!\d)")
+            for size in (1200, 1201):
+                with self.subTest(kind=kind, size=size):
+                    fixed = 7 if kind == "markdown" else 11
+                    cell = "甲" * (size - fixed - 4) + "表末锚点"
+                    _, req = self.generate([prose, self.table(kind, [["指标", "数值"], ["行名一", cell]])])
+                    self.assertEqual(cell in req.digest_text, size == 1200)
+                    self.assertEqual("表末锚点" in req.digest_text, size == 1200)
+                    self.assertEqual("明细未纳入" in req.digest_text, size == 1201)
+            if kind != "markdown":
+                _, req = self.generate([prose, self.table(kind, [["指标", "数值"], *data_rows], True)])
+                self.assertIn("分类子", req.digest_text)
+                self.assertNotIn("明细子", req.digest_text)
+
+    def test_invalid_tables_do_not_send_details(self):
+        for block in (
+            {"type": "table", "value": {"table_data": '{"rows": [["坏表探针"]]'}},
+            {"type": "markdown", "value": "| 表头甲 | 表头乙 |\n| --- |\n| 坏表探针 | 值 |"},
+            {"type": "rich_text", "value": "<table><tr><td rowspan=4>坏表探针</td></tr></table>"},
+        ):
+            with self.subTest(kind=block["type"]):
+                _, req = self.generate([{"type": "markdown", "value": "相邻正文保留。"}, block])
+                self.assertIn("相邻正文保留", req.digest_text)
+                self.assertNotIn("坏表探针", req.digest_text)
+
+    def test_standalone_and_html_count_merged_cell_once(self):
+        cell = "值" * 1192 + "合并锚点"
+        blocks = (
+            {"type": "table", "value": {
+                "has_header_row": True, "table_data": json.dumps({
+                    "rows": [["字段", "数值"], [{"value": cell, "colspan": 2}]],
+                }),
+            }},
+            {"type": "rich_text", "value": (
+                "<table><thead><tr><th>字段</th><th>数值</th></tr></thead>"
+                f'<tr><td colspan="2">{cell}</td></tr></table>'
+            )},
+        )
+        for block in blocks:
+            with self.subTest(kind=block["type"]):
+                _, req = self.generate([{"type": "markdown", "value": "正文"}, block])
+                self.assertEqual(req.digest_text.count(cell), 1)
+                self.assertNotIn("明细未纳入", req.digest_text)
+
+    def test_long_standalone_table_uses_logical_first_column_for_row_labels(self):
+        rows = [
+            ["分类", "说明"],
+            [{"value": "跨行分类", "rowspan": 2}, "普通明细甲"],
+            ["普通明细乙"],
+            *[[f"独立分类{i}", "普通明细丙"] for i in range(9)],
+        ]
+        _, req = self.generate([
+            {"type": "markdown", "value": "合并表格的上下文。"},
+            {"type": "table", "value": {"has_header_row": True, "has_header_col": True,
+                                        "table_data": json.dumps({"rows": rows})}},
+        ])
+        self.assertIn("跨行分类", req.digest_text)
+        self.assertIn("独立分类8", req.digest_text)
+        self.assertNotIn("普通明细乙", req.digest_text)
+
+    def test_code_preview_limits_lines_and_chars_before_model(self):
+        code = "\n".join([f"例子{i}" for i in range(8)] + ["不能保留的第九行"])
+        _, req = self.generate([
+            {"type": "markdown", "value": "代码旁正文。\n\n```python\n" + code + "\n```"},
+            {"type": "code", "value": {
+                "title": "独立示例", "language": "python",
+                "code": "超长行探针" + "延" * 600 + "\n保留完整短行",
+            }},
+        ])
+        for marker in ("例子7", "独立示例", "保留完整短行"):
+            self.assertIn(marker, req.digest_text)
+        self.assertNotIn("不能保留的第九行", req.digest_text)
+        self.assertNotIn("超长行探针", req.digest_text)
+
+    def test_guide_keeps_legacy_input(self):
+        result, req = self.generate([
+            {"type": "step", "value": {"content": "<p>指南步骤正文</p>", "image_caption": "步骤图注"}},
+            {"type": "image", "value": {"alt_text": "指南替代文字"}},
+        ], type_key="guide_page", raw_markdown="指南补充正文")
+        for marker in ("指南步骤正文", "步骤图注", "指南替代文字", "指南补充正文"):
+            self.assertIn(marker, req.digest_text)
+        self.assertEqual(result["suggestions"]["difficulty"], "beginner")
+        self.assertEqual(result["suggestions"]["estimated_minutes"], 20)
+
+    def test_guide_keeps_legacy_output_length_and_tag_cap(self):
+        text = "甲" * 199 + "。"
+        result, req = self.generate(
+            [{"type": "step", "value": {"content": "指南步骤正文"}}],
+            llm=self.model(summary=text, tags=["事务处理", "索引维护", "权限设置", "字段映射", "数据管理", "查询统计"]),
+            type_key="guide_page", allow_new_tags=True,
+        )
+        self.assertEqual(result["suggestions"]["summary"], text[:180])
+        self.assertEqual(len(result["suggestions"]["tags"]), 5)
+        self.assertEqual(req.max_output_tokens, 700)
+
+    def test_long_articles_cover_sections_before_filling_details(self):
+        blocks = [{"type": "markdown", "value": (
+            "## 开篇\n\n开篇锚点。" + "反复展开开篇材料。" * 1800
+            + "\n\n```python\n## 围栏伪标题\nprint(1)\n```"
+            + "\n\n## 中段\n\n中段知识锚点。"
+            + "\n\n## 末段\n\n末段知识锚点。"
+        )}]
+        result, req = self.generate(blocks)
+        self.assertIn("中段知识锚点", req.digest_text)
+        self.assertLess(req.digest_text.index("开篇锚点"), req.digest_text.index("中段知识锚点"))
+        self.assertLess(req.digest_text.index("中段知识锚点"), req.digest_text.index("末段知识锚点"))
+        stats = result["digest_stats"]
+        self.assertEqual(stats["sections_total"], 3)
+        self.assertEqual(stats["sections_included"], 3)
+        self.assertEqual(stats["missing_section_ids"], [])
+        self.assertFalse(stats["input_incomplete"])
+
+    def test_context_retry_reports_final_coverage_and_unread_tail(self):
+        self.channel.max_input_chars = 4000
+        self.channel.save(update_fields=["max_input_chars"])
+        blocks = [
+            {"type": "markdown", "value": f"## 章节{i:03d}\n\n知识锚点{i:03d}。" + "此处有独立论据。" * 25}
+            for i in range(1, 51)
+        ]
+        blocks.extend([{"type": "image", "value": {}}] * 1950)
+        blocks.append({"type": "markdown", "value": "## 未读取章\n\n保密于输入上限之外。"})
+        llm = self.model()
+        llm.steps.insert(0, LLMProviderError(category="context_limit", message="too long"))
+        result, req = self.generate(blocks, llm=llm)
+        self.assertEqual(len(llm.seen_requests), 2)
+        self.assertNotIn("未读取章", req.digest_text)
+        stats = result["digest_stats"]
+        missing = sorted(i for i in range(1, 51) if f"知识锚点{i:03d}" not in req.digest_text)
+        self.assertTrue(missing)
+        self.assertEqual(stats["missing_section_ids"], missing)
+        self.assertEqual(stats["sections_total"], 50)
+        self.assertEqual(stats["sections_included"], 50 - len(missing))
+        self.assertTrue(stats["input_incomplete"])
+        self.assertGreater(len(llm.seen_requests[0].digest_text), len(req.digest_text))
+
+    def test_headingless_article_retains_middle_and_tail(self):
+        lines = ["开头论点锚点。" + "甲" * 5000, "中间论点锚点。" + "乙" * 5000,
+                 "最后论点锚点。" + "丙" * 5000, "补充论点锚点。" + "丁" * 5000]
+        for kind, separator in (("markdown", "\n\n"), ("rich_text", "\n")):
+            with self.subTest(kind=kind):
+                result, req = self.generate([{"type": kind, "value": separator.join(lines)}])
+                self.assertIn("中间论点锚点", req.digest_text)
+                self.assertIn("最后论点锚点", req.digest_text)
+                self.assertGreater(result["digest_stats"]["sections_total"], 1)
+
+    def test_intro_length_is_independent_of_input_budget(self):
+        long = "\n\n".join(f"## 知识节{i}\n\n{('论证材料' + str(i)) * 1600}" for i in range(5))
+        for budget in (16_000, 60_000):
+            self.channel.max_input_chars = budget
+            self.channel.save(update_fields=["max_input_chars"])
+            for body, limit, output_tokens in (("短正文有知识点。", 300, 1500), (long, 500, 1800)):
+                with self.subTest(budget=budget, limit=limit):
+                    summary = "甲" * (limit - 2) + "。”"
+                    llm = self.model(summary=summary)
+                    result, req = self.generate([{"type": "markdown", "value": body}], llm=llm)
+                    self.assertEqual(result["suggestions"]["intro"], summary)
+                    self.assertEqual(req.max_output_tokens, output_tokens)
+                    self.assertIn("summary", req.json_schema["required"])
+                    self.assertEqual(req.json_schema["properties"]["summary"]["type"], "string")
+                    self.assertEqual(len(llm.seen_requests), 1)
+
+    def test_bad_intro_rewrites_only_summary_once_and_never_truncates(self):
+        cases = (
+            ("短正文有知识点。", "甲" * 300 + "。", "重写完成！’"),
+            ("长文依据。" * 2200, "甲" * 500 + "。", "重写完成？）"),
+            ("短正文有知识点。", "没有结束的简介《标题》", "仍不完整"),
+        )
+        for body, first, second in cases:
+            with self.subTest(length=len(first)):
+                evidence = "本节讲解事务隔离与索引设计。"
+                llm = self.model(summary=first, tags=[
+                    {"label": label, "evidence": evidence} for label in ("事务隔离", "索引设计")
+                ])
+                llm.steps.append(LLMResult(raw_text="{}", parsed_json={"summary": second}))
+                result, req = self.generate(
+                    [{"type": "markdown", "value": evidence + "\n\n" + body}], llm=llm, allow_new_tags=True,
+                )
+                self.assertEqual(len(llm.seen_requests), 2)
+                self.assertEqual(req.json_schema["required"], ["summary"])
+                self.assertEqual(set(req.json_schema["properties"]), {"summary"})
+                self.assertEqual(result["suggestions"]["intro"], second if second != "仍不完整" else None)
+                self.assertEqual(result["suggestions"]["tags"], ["事务隔离", "索引设计"])
+
+    def test_unparseable_model_output_has_no_intro_and_is_not_retried(self):
+        llm = _SequenceMockLLM([LLMResult(raw_text='{"summary":"不可采纳残段"')])
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        result = generate_page_metadata_suggestion(
+            user=self.user, site=self.site, adapter=adapter,
+            payload={"blocks": [{"type": "markdown", "value": "不得用本文开头冒充简介。"}]},
+            llm_client_override=llm,
+        )
+        self.assertIsNone(result["suggestions"]["intro"])
+        self.assertEqual(len(llm.seen_requests), 1)
+        self.assertTrue(result["warnings"])
+
+    def test_less_than_five_seconds_does_not_rewrite_summary(self):
+        llm = self.model(summary="无结句")
+        with mock.patch("content_ai.engine.service.time", SimpleNamespace(
+            monotonic=mock.Mock(side_effect=[0.0, 0.0, 16.0]),
+        )):
+            result, _ = self.generate([{"type": "markdown", "value": "正文。"}], llm=llm)
+        self.assertIsNone(result["suggestions"]["intro"])
+        self.assertEqual(len(llm.seen_requests), 1)
+
+    def test_local_tags_use_only_cleaned_body_hits_and_keep_intro_empty(self):
+        Tag.objects.get_or_create(name="PostgreSQL")
+        Tag.objects.get_or_create(name="Wagtail")
+        Tag.objects.get_or_create(name="媒体标签")
+        other_tags = [f"主题{key}" for key in "甲乙丙丁戊己庚辛壬癸"]
+        for name in other_tags:
+            Tag.objects.get_or_create(name=name)
+        llm = _SequenceMockLLM([])
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        base_payload = {"blocks": [{"type": "markdown", "value": (
+            "Ｗａｇｔａｉｌ 与 Wagtail，用于介绍 postgresql。\n\n"
+            + "、".join(other_tags)
+            + "\n\n![媒体标签](https://example.invalid/chart) 未登记知识点。"
+        )}], "allow_external_ai": False, "allow_new_tags": True}
+        result = generate_page_metadata_suggestion(
+            user=self.user, site=self.site, adapter=adapter,
+            payload=base_payload, llm_client_override=llm,
+        )
+        self.assertEqual(result["source"], "local")
+        self.assertIsNone(result["suggestions"]["intro"])
+        self.assertEqual(result["suggestions"]["tags"][:2], ["Wagtail", "PostgreSQL"])
+        self.assertEqual(len(result["suggestions"]["tags"]), 10)
+        self.assertEqual(result["suggestions"]["tags"], result["matched_tags"])
+        self.assertNotIn("媒体标签", result["suggestions"]["tags"])
+        self.assertEqual(result["suggested_new_tags"], [])
+        self.assertEqual(llm.seen_requests, [])
+
+    def test_local_tags_do_not_fill_from_unmatched_or_empty_vocabulary(self):
+        Tag.objects.all().delete()
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        for site_tag, allow_new in ((None, True), ("PostgreSQL", False)):
+            if site_tag:
+                Tag.objects.create(name=site_tag)
+            with self.subTest(site_tag=site_tag, allow_new=allow_new):
+                llm = _SequenceMockLLM([])
+                result = generate_page_metadata_suggestion(
+                    user=self.user, site=self.site, adapter=adapter,
+                    payload={"blocks": [{"type": "markdown", "value": "PostgreSQLExtra 不是规范词；未登记主题。"}],
+                             "allow_external_ai": False, "allow_new_tags": allow_new},
+                    llm_client_override=llm,
+                )
+                self.assertEqual(result["suggestions"]["tags"], [])
+                self.assertEqual(result["suggested_new_tags"], [])
+                self.assertEqual(llm.seen_requests, [])
+
+    def test_ranked_tags_preserve_order_and_exact_canonical_matches(self):
+        Tag.objects.get_or_create(name="Wagtail")
+        Tag.objects.get_or_create(name="PostgreSQL")
+        candidates = ["锁粒度", "ＷＡＧＴＡＩＬ", "新索引", "wagtail", "postgresql",
+                      "外键", "回滚", "命名规范", "分布式事务", "读写隔离", "事务日志", "数据库连接"]
+        expected = ["锁粒度", "Wagtail", "新索引", "PostgreSQL",
+                    "外键", "回滚", "命名规范", "分布式事务", "读写隔离", "事务日志"]
+        evidence = ("锁粒度与数据库连接。Wagtail 和 PostgreSQL 的示例包括新索引、外键、回滚、"
+                    "命名规范、分布式事务、读写隔离及事务日志。")
+        for allow in (True, False):
+            with self.subTest(allow=allow):
+                result, _ = self.generate(
+                    [{"type": "markdown", "value": evidence}],
+                    llm=self.model(tags=[{"label": name, "evidence": evidence} for name in candidates]),
+                    allow_new_tags=allow,
+                )
+                self.assertEqual(result["suggestions"]["tags"], expected if allow else ["Wagtail", "PostgreSQL"])
+                self.assertEqual(result["matched_tags"], ["Wagtail", "PostgreSQL"])
+                self.assertIn("锁粒度", result["suggested_new_tags"])
+
+    def test_chapter_prompt_does_not_pad_candidates_from_site_vocabulary(self):
+        # Excerpt from Chapter 9: the irrelevant terms appeared only in the site vocabulary.
+        body = ("看到特殊外观时，快速从大框架切入对应小专题："
+                "背景图类、分割图类、对称图类、汉字类、六提示、立体图形。")
+        irrelevant = ("申论", "政治", "创新", "巡视", "整改")
+        for name in (*irrelevant, "背景图类", "分割图类", "汉字类"):
+            Tag.objects.get_or_create(name=name)
+        _, req = self.generate([{"type": "markdown", "value": body}], allow_new_tags=False)
+        for name in irrelevant:
+            self.assertNotIn(name, req.instructions)
+        for name in ("背景图类", "分割图类", "汉字类"):
+            self.assertIn(name, req.instructions)
+
+    def test_chapter_returns_only_three_grounded_tags_and_keeps_intro(self):
+        evidence = ("看到特殊外观时，快速从大框架切入对应小专题："
+                    "背景图类、分割图类、对称图类、汉字类、六提示、立体图形。")
+        irrelevant = ("申论", "政治", "创新", "巡视", "整改")
+        expected = ["背景图类", "分割图类", "汉字类"]
+        for name in (*irrelevant, *expected):
+            Tag.objects.get_or_create(name=name)
+        llm = self.model(summary="本章用特殊外观定位图形推理考点。", tags=[
+            {"label": "申论", "evidence": evidence},   # real quotation, wrong label
+            "政治",                                  # old string format
+            {"label": "创新"},                       # absent evidence
+            {"label": "巡视", "evidence": "本章解释巡视工作。"},
+            {"label": "整改", "evidence": 42},
+            *[{"label": name, "evidence": evidence} for name in expected],
+        ])
+        result, req = self.generate(
+            [{"type": "markdown", "value": evidence}], llm=llm, allow_new_tags=False,
+        )
+        self.assertEqual(result["suggestions"]["tags"], expected)
+        self.assertEqual(result["matched_tags"], expected)
+        self.assertEqual(result["suggested_new_tags"], [])
+        self.assertEqual(result["suggestions"]["intro"], "本章用特殊外观定位图形推理考点。")
+        self.assertEqual(len(llm.seen_requests), 1)
+        self.assertEqual(req.json_schema["properties"]["tags"]["items"], {
+            "type": "object", "additionalProperties": False,
+            "properties": {"label": {"type": "string"}, "evidence": {"type": "string"}},
+            "required": ["label", "evidence"],
+        })
+
+    def test_chapter_recovers_three_exact_section_labels_from_sent_prose(self):
+        # The recorded model selected these labels but paraphrased or omitted them in its quotes.
+        llm = self.model(tags=[
+            {"label": "图形推理", "evidence": "承接第七章：第七章已经搭好了定性、定量、位置的总框架。"},
+            {"label": "背景图类", "evidence": "背景图中所有图形轮廓相同且元素数量基本一致，可以优先考虑背景图中的移动。"},
+            {"label": "分割图类", "evidence": "适用场景：外部轮廓清晰，内部被线条分割为若干区域。"},
+            {"label": "背景图类", "evidence": "先移动再叠加。"},
+            {"label": "汉字类", "evidence": "适用场景：题干汉字外观差异明显，左右/上下/包围结构混合。"},
+            {"label": "立体图形", "evidence": "总原则：立体题不要一上来在脑中硬转。"},
+        ])
+        result, req = self.generate([{"type": "markdown", "value": (
+            "# 图形推理\n\n"
+            "> **本章定位**：看到特殊外观时，快速从大框架切入对应小专题："
+            "背景图类、分割图类、对称图类、汉字类、六提示、立体图形。\n\n"
+            "## 🧩 第一节 背景图类 —— “同底板先想移叠部”\n\n同底板注意移动。\n\n"
+            "## ✂️ 第二节 分割图类 —— “不只数面，还要看面”\n\n不只数面，还得看外形。\n\n"
+            "## 🈶 第三节 汉字类 —— “把汉字当图形，不当语文题”\n\n辨别外观与笔画。\n\n"
+            "## 🧊 第五节 立体图形 —— “排除优先，分层优先”\n\n按相对面排查。"
+        )}], llm=llm, allow_new_tags=True)
+        self.assertIn("对应小专题：背景图类、分割图类", req.digest_text)
+        self.assertEqual(result["suggestions"]["tags"], ["背景图类", "分割图类", "汉字类"])
+        self.assertEqual(result["suggested_new_tags"], ["背景图类", "分割图类", "汉字类"])
+        self.assertEqual(len(llm.seen_requests), 1)
+
+    def test_tag_recovery_requires_nonempty_evidence_and_both_independent_matches(self):
+        for name in ("待核词库", "图注专题", "解答专题"):
+            Tag.objects.get_or_create(name=name)
+        result, req = self.generate([{"type": "markdown", "value": (
+            "# 文章主标题\n\n文章主标题可以同时出现在正文里。\n\n"
+            "## 第一节 空白证据\n\n这里讲解空白证据的可靠性。\n\n"
+            "## 第二节 待核词库\n\n没有其他命中。\n\n"
+            "## 第三节 图注专题\n\n![此处讨论图注专题](https://example.invalid/pic)\n\n"
+            "## 第四节 解答专题\n\n> 答案与解析\n>\n> 此处讨论解答专题。\n\n"
+            "## 第五节 无上下文\n\n无上下文。\n\n这是另一句话，不能作为它的上下文。\n\n"
+            "## 第六节 易误认专题扩展\n\n此处讨论易误认专题的用法。\n\n"
+            "## 第七节 可验证专题\n\n这里讲解可验证专题的可靠性。"
+        )}], llm=self.model(tags=[
+            {"label": "空白证据", "evidence": " \t "},
+            {"label": "空白证据"},
+            {"label": "空白证据", "evidence": 42},
+            {"label": "文章主标题", "evidence": "文章主标题提出未来的工作计划。"},
+            {"label": "待核词库", "evidence": "原文列举了待核词库。"},
+            {"label": "图注专题", "evidence": "此处讨论图注专题"},
+            {"label": "解答专题", "evidence": "此处讨论解答专题"},
+            {"label": "无上下文", "evidence": "无上下文是主要内容。"},
+            {"label": "易误认专题", "evidence": "原文提到易误认专题。"},
+            {"label": "可验证专题", "evidence": "作者介绍了另一章的新观点。"},
+        ]), allow_new_tags=True)
+        self.assertIn("第四节 解答专题", req.digest_text)
+        self.assertIn("此处讨论解答专题", req.digest_text)
+        self.assertEqual(result["suggestions"]["tags"], ["可验证专题"])
+
+    def test_tag_recovery_only_fills_eligible_shortfall_in_model_order(self):
+        for name in ("已验证甲", "已验证乙", "可补章节", "备选章节"):
+            Tag.objects.get_or_create(name=name)
+        body = (
+            "本文首先介绍已验证甲和已验证乙。\n\n"
+            "## 第一节 未登记章节\n\n这里说明未登记章节、可补章节和备选章节。\n\n"
+            "## 第二节 可补章节\n\n这里举例讲解设计。\n\n"
+            "## 第三节 备选章节\n\n后文请参照举例。"
+        )
+        for enough in (False, True):
+            with self.subTest(enough=enough):
+                tags = [
+                    {"label": "未登记章节", "evidence": "没有照抄的旁证。"},
+                    {"label": "可补章节", "evidence": "没有照抄的旁证。"},
+                    {"label": "已验证甲", "evidence": "本文首先介绍已验证甲和已验证乙。"},
+                    {"label": "已验证乙", "evidence": "本文首先介绍已验证甲和已验证乙。"},
+                    {"label": "备选章节", "evidence": (
+                        "这里说明未登记章节、可补章节和备选章节。" if enough else "没有照抄的旁证。"
+                    )},
+                ]
+                result, _ = self.generate([{"type": "markdown", "value": body}],
+                                          llm=self.model(tags=tags), allow_new_tags=False)
+                expected = ["已验证甲", "已验证乙", "备选章节"] if enough else ["可补章节", "已验证甲", "已验证乙"]
+                self.assertEqual(result["suggestions"]["tags"], expected)
+                self.assertEqual(result["matched_tags"], expected)
+                self.assertEqual(result["suggested_new_tags"], [])
+
+    def test_blog_speech_prompt_preserves_genre_and_rejects_invented_template(self):
+        _, req = self.generate([{"type": "markdown", "value": "同志们，今天我想谈两点意见。"}])
+        self.assertIn("若原文是讲话，标题和导读仍按讲话写，不改成会议报道或介绍会议召开情况。", req.instructions)
+        self.assertIn("不要虚构正文没有的模板。", req.instructions)
+
+    def test_speech_title_triggers_genre_prompt_and_rewrites_recorded_event_summary(self):
+        title = "在纪念朱德同志诞辰140周年座谈会上的讲话"
+        recorded = ("本文介绍了纪念朱德同志诞辰140周年座谈会的盛况，深切缅怀朱德同志为"
+                    "中国人民解放事业和我国社会主义革命与建设事业建立的不朽功勋。")
+        proper = "讲话回顾朱德同志的不朽功勋，号召学习其坚定信念与强军风范。"
+        evidence = "讲话强调推进政治建军和改革强军。"
+        llm = self.model(title=title, summary=recorded,
+                         tags=[{"label": "政治建军", "evidence": evidence}])
+        llm.steps.append(LLMResult(raw_text="{}", parsed_json={"summary": proper}))
+        result, req = self.generate(
+            [{"type": "markdown", "value": f"同志们，让我们回顾朱德同志的不朽功勋。\n\n{evidence}"}],
+            llm=llm, existing_title=f" 《{title}》 ", allow_new_tags=True,
+        )
+        self.assertEqual(result["suggestions"]["intro"], proper)
+        self.assertEqual(result["suggestions"]["title"], title)
+        self.assertEqual(result["suggestions"]["tags"], ["政治建军"])
+        self.assertEqual(len(llm.seen_requests), 2)
+        self.assertEqual(req.json_schema["required"], ["summary"])
+        for request in llm.seen_requests:
+            self.assertIn("这是讲话主文", request.instructions)
+            self.assertIn("以“讲话……”切入", request.instructions)
+
+    def test_speech_summary_rewrite_still_rejects_event_report_without_further_calls(self):
+        for rewrite in ("本文报道了技术交流座谈会的召开。", "报道了召开技术交流座谈会。"):
+            with self.subTest(rewrite=rewrite):
+                llm = self.model(summary="本文介绍了技术交流座谈会的召开情况。")
+                llm.steps.append(LLMResult(raw_text="{}", parsed_json={"summary": rewrite}))
+                result, _ = self.generate(
+                    [{"type": "markdown", "value": "同志们，今天谈谈技术交流的重点。"}],
+                    llm=llm, existing_title="技术交流座谈会上的讲话",
+                )
+                self.assertIsNone(result["suggestions"]["intro"])
+                self.assertEqual(len(llm.seen_requests), 2)
+                self.assertTrue(any("未生成可用简介" in warning for warning in result["warnings"]))
+
+    def test_speech_style_guard_allows_legitimate_meeting_context_and_spares_other_genres(self):
+        cases = (
+            ("技术交流座谈会上的讲话",
+             "作者在座谈会上发表讲话，说明召开座谈会的目的，并提出加强技术交流的建议。", True),
+            ("技术交流座谈会简报", "本文报道了技术交流座谈会的召开。", False),
+            ("学习笔记：《技术交流座谈会上的讲话》", "这篇笔记介绍了座谈会的召开情况。", False),
+        )
+        for title, intro, speech in cases:
+            with self.subTest(title=title):
+                llm = self.model(summary=intro)
+                result, req = self.generate(
+                    [{"type": "markdown", "value": "本次讨论技术交流与协作。"}], llm=llm, existing_title=title,
+                )
+                self.assertEqual(result["suggestions"]["intro"], intro)
+                self.assertEqual(len(llm.seen_requests), 1)
+                self.assertEqual("这是讲话主文" in req.instructions, speech)
+
+    def test_speech_rejects_broad_tag_and_material_outside_prose(self):
+        # The public page had a related article about 巡视, not part of the speech.
+        prose = "全面推进政治建军、改革强军、科技强军、人才强军、依法治军"
+        for name in ("政治", "政治建军", "全面从严治党", "巡视", "整改", "创新"):
+            Tag.objects.get_or_create(name=name)
+        result, req = self.generate([{"type": "markdown", "value": (
+            f"## 相关报道：审议巡视情况报告\n\n{prose}。\n\n"
+            "持之以恒推进全面从严治党，发扬光大党的优秀特质。\n\n"
+            "![聚焦整改成果](https://example.invalid/speech.jpg)\n\n"
+            "> **答案与解析**\n>\n> 不应使用创新题解。"
+        )}], llm=self.model(tags=[
+            {"label": "巡视", "evidence": "审议巡视情况报告"},
+            {"label": "政治", "evidence": prose},
+            {"label": "政治建军", "evidence": prose},
+            {"label": "整改", "evidence": "聚焦整改成果"},
+            {"label": "创新", "evidence": "不应使用创新题解"},
+            {"label": "全面从严治党", "evidence": "持之以恒推进全面从严治党"},
+        ]), allow_new_tags=True)
+        self.assertIn("审议巡视情况报告", req.digest_text)
+        self.assertIn("不应使用创新题解", req.digest_text)
+        for name in ("巡视", "整改", "创新"):
+            self.assertNotIn(name, req.instructions)
+        self.assertEqual(result["suggestions"]["tags"], ["政治建军", "全面从严治党"])
+        self.assertEqual(result["suggested_new_tags"], [])
+
+    def test_tag_evidence_is_a_single_contiguous_excerpt(self):
+        result, _ = self.generate([{"type": "markdown", "value": (
+            "使用 Ｗａｇｔａｉｌ　编排页面。\n\n"
+            "索引设计。\n\n事务隔离。\n\n互相独立的关键词不能拼接。\n\n"
+            "PostgreSQLExtra 有独立的名称。"
+        )}], llm=self.model(tags=[
+            {"label": "WAGTAIL", "evidence": "使用 Wagtail\t编排页面。"},
+            {"label": "索引设计", "evidence": "索引设计。"},
+            {"label": "事务隔离", "evidence": "事务隔离。 互相独立的关键词"},
+            {"label": "关键词", "evidence": "互相独立的关键词拼接"},
+            {"label": "PostgreSQL", "evidence": "PostgreSQLExtra 有独立的名称。"},
+        ]), allow_new_tags=True)
+        self.assertEqual(result["suggestions"]["tags"], ["WAGTAIL"])
+
+    def test_invalid_tags_container_does_not_lose_intro(self):
+        llm = self.model(tags=None)
+        result, _ = self.generate([{"type": "markdown", "value": "正文。"}], llm=llm)
+        self.assertEqual(result["suggestions"]["tags"], [])
+        self.assertEqual(result["suggestions"]["intro"], "本篇解释正文和表格中的有效信息。")
+        self.assertEqual(len(llm.seen_requests), 1)
+
+    def test_context_retry_grounds_only_in_the_new_digest(self):
+        self.channel.max_input_chars = 4000
+        self.channel.save(update_fields=["max_input_chars"])
+        retained = "这里讲解图形推理的方法。"
+        omitted = "这里详述偏旁部首的辨析方法。"
+        Tag.objects.get_or_create(name="偏旁部首")
+        llm = self.model(tags=[
+            {"label": "偏旁部首", "evidence": omitted},
+            {"label": "图形推理", "evidence": retained},
+        ])
+        llm.steps.insert(0, LLMProviderError(category="context_limit", message="retry"))
+        result, req = self.generate([{"type": "markdown", "value": (
+            retained + "详述一段。" * 500 + omitted
+        )}], llm=llm, allow_new_tags=True)
+        self.assertEqual(len(llm.seen_requests), 2)
+        self.assertIn(omitted, llm.seen_requests[0].digest_text)
+        self.assertIn("偏旁部首", llm.seen_requests[0].instructions)
+        self.assertNotIn(omitted, req.digest_text)
+        self.assertNotIn("偏旁部首", req.instructions)
+        self.assertEqual(result["suggestions"]["tags"], ["图形推理"])
+
+    def test_import_and_editor_share_policy_and_template(self):
+        tpl = AIPromptTemplate.objects.create(
+            name="两入口共用模板", template_key="metadata-parity", ability_key="metadata",
+            system_persona="核对同一栏目的文章。",
+        )
+        AIPromptBinding.objects.create(site=self.site, template=tpl, scope_type="column", column_page=self.index)
+        page = self.index.add_child(instance=BlogPage(title="草稿", slug="metadata-parity", live=False))
+        self.client.force_login(self.user)
+        summary = "介" * 279 + "。"
+        markdown = "同一段正文解释章节组织。\n\n![导入替代探针](https://example.invalid/import-img)"
+        Tag.objects.get_or_create(name="章节组织")
+        tags = [{"label": "章节组织", "evidence": "同一段正文解释章节组织。"}]
+        editor_llm, import_llm = self.model(summary=summary, tags=tags), self.model(summary=summary, tags=tags)
+        kwargs = dict(content_type="application/json", HTTP_HOST="localhost")
+        with mock.patch("content_ai.services.build_llm_client_from_config", side_effect=[editor_llm, import_llm]):
+            editor = self.client.post(reverse("content_ai_editor_generate"), json.dumps({
+                "page_id": page.pk, "blocks": [{"type": "markdown", "value": markdown}],
+            }), **kwargs)
+            imported = self.client.post(reverse("markdown_import:ai_suggest"), json.dumps({
+                "type_key": "blog_page", "parent_id": self.index.pk, "markdown": markdown,
+                "allow_external_processing": True,
+            }), **kwargs)
+        self.assertEqual(editor.status_code, 200, editor.content)
+        self.assertEqual(imported.status_code, 200, imported.content)
+        self.assertEqual(editor.json()["template"]["template_key"], tpl.template_key)
+        self.assertEqual(imported.json()["template_key"], tpl.template_key)
+        self.assertEqual(editor.json()["suggestions"]["intro"], summary)
+        self.assertEqual(imported.json()["suggestions"]["summary"], summary)
+        self.assertEqual(editor.json()["suggestions"]["tags"], ["章节组织"])
+        self.assertEqual(imported.json()["suggestions"]["tags"], ["章节组织"])
+        self.assertEqual(editor_llm.seen_requests[0].digest_text, import_llm.seen_requests[0].digest_text)
+        self.assertNotIn("导入替代探针", import_llm.seen_requests[0].digest_text)
+        page.refresh_from_db()
+        self.assertEqual(page.title, "草稿")
+        self.assertFalse(page.body)
+
+    def test_import_no_intro_stays_empty_and_media_only_does_not_call_model(self):
+        self.client.force_login(self.user)
+        url = reverse("markdown_import:ai_suggest")
+        for markdown, expected_calls in (
+            ("待导入正文。", 1),
+            ("![仅有图片](https://example.invalid/pic)", 0),
+        ):
+            with self.subTest(expected_calls=expected_calls):
+                llm = _SequenceMockLLM([LLMResult(raw_text='{"summary":"截断片段"')])
+                with mock.patch("content_ai.services.build_llm_client_from_config", return_value=llm):
+                    response = self.client.post(url, json.dumps({
+                        "type_key": "blog_page", "parent_id": self.index.pk, "markdown": markdown,
+                        "allow_external_processing": True,
+                    }), content_type="application/json", HTTP_HOST="localhost")
+                self.assertEqual(response.status_code, 200, response.content)
+                self.assertEqual(response.json()["suggestions"]["summary"], "")
+                self.assertEqual(len(llm.seen_requests), expected_calls)
+
+
+    def test_list_prefix_only_accompanies_cleaned_text(self):
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        llm = _SequenceMockLLM([])
+        for kind, value in (
+            ("markdown", "- ![图注](https://example.invalid/img)\n\n- ![图注](https://example.invalid/b)"),
+            ("rich_text", '<ol><li><img alt="图注" src="/image"></li></ol>'),
+        ):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                generate_page_metadata_suggestion(
+                    user=self.user, site=self.site, adapter=adapter,
+                    payload={"blocks": [{"type": kind, "value": value}]}, llm_client_override=llm,
+                )
+        self.assertEqual(llm.seen_requests, [])
+        _, req = self.generate([{
+            "type": "markdown",
+            "value": "## 松散列表\n\n1. 正文锚点。\n\n   续段。\n\n2. ![图注](https://example.invalid/img)",
+        }])
+        self.assertIn("1. 正文锚点。", req.digest_text)
+        self.assertNotRegex(req.digest_text, r"(?m)^\s*(?:1\.|-)\s*$")
+
+    def test_digest_uses_actual_anchor_costs_at_and_over_budget(self):
+        from content_ai.engine.digest import build_metadata_digest
+        from content_ai.metadata_input import MetadataInput, MetadataPiece
+
+        pieces = []
+        headings = ["## 较长章节", "## 中段甲", "## 中段乙", "## 到结尾"]
+        bodies = ["首段锚点。" + "详" * 900, "知识甲", "知识乙", "知识丙"]
+        for heading, body in zip(headings, bodies):
+            pieces.extend((MetadataPiece("heading", heading, 2), MetadataPiece("text", body)))
+        source = MetadataInput(tuple(pieces), 1, 1, {"markdown": 1}, False)
+        for budget, expected_missing in ((200, []), (60, [1])):
+            with self.subTest(budget=budget):
+                digest = build_metadata_digest(source, budget_chars=budget)
+                self.assertLessEqual(len(digest.text), budget)
+                self.assertEqual(digest.stats["missing_section_ids"], expected_missing)
+                for marker in bodies[1:]:
+                    self.assertIn(marker, digest.text)
+
+    def test_digest_counts_sent_table_and_code_but_not_code_label(self):
+        from content_ai.engine.digest import build_metadata_digest
+        from content_ai.metadata_input import MetadataInput, MetadataPiece
+
+        source = MetadataInput((
+            MetadataPiece("heading", "## 正文", 2),
+            MetadataPiece("text", "正文锚点。" + "详" * 900),
+            MetadataPiece("heading", "## 表格", 2),
+            MetadataPiece("table", "指标\n表格明细锚点"),
+            MetadataPiece("heading", "## 示例", 2),
+            MetadataPiece("code", "read()", label="代码示例"),
+            MetadataPiece("heading", "## 仅标题", 2),
+            MetadataPiece("code", "", label="独立代码标题"),
+        ), 4, 4, {}, False)
+        for budget in (2000, 240):
+            with self.subTest(budget=budget):
+                digest = build_metadata_digest(source, budget_chars=budget)
+                self.assertIn("表格明细锚点", digest.text)
+                self.assertIn("read()", digest.text)
+                self.assertEqual(digest.stats["sections_included"], 3)
+                self.assertEqual(digest.stats["missing_section_ids"], [4])
+
+    def test_tag_groups_only_offer_ranked_and_eligible_tags(self):
+        Tag.objects.get_or_create(name="数据库索引")
+        new = [f"分析主题{key}" for key in "甲乙丙丁戊己庚辛壬癸"]
+        evidence = "本节比较数据库索引与以下主题：" + "、".join(new) + "。"
+        tags = [{"label": name, "evidence": evidence} for name in [*new, "数据库索引"]]
+        for allow_new in (True, False):
+            with self.subTest(allow_new=allow_new):
+                result, _ = self.generate(
+                    [{"type": "markdown", "value": evidence}],
+                    llm=self.model(tags=tags), allow_new_tags=allow_new,
+                )
+                self.assertEqual(result["suggestions"]["tags"], new if allow_new else ["数据库索引"])
+                self.assertEqual(result["matched_tags"], [] if allow_new else ["数据库索引"])
+                self.assertEqual(result["suggested_new_tags"], new)
+        result, _ = self.generate(
+            [{"type": "markdown", "value": evidence}],
+            llm=self.model(tags=[tags[-1], *tags[:-1]]), allow_new_tags=True,
+        )
+        self.assertEqual(result["suggested_new_tags"], new[:9])
+
+    def test_configured_request_timeout_caps_both_entrypoints_and_rewrite(self):
+        self.client.force_login(self.user)
+        page = self.index.add_child(instance=BlogPage(title="测试稿", slug="metadata-timeout", live=False))
+        endpoints = (
+            ("content_ai_editor_generate", {"page_id": page.pk, "blocks": [{"type": "markdown", "value": "正文。"}]}),
+            ("markdown_import:ai_suggest", {"type_key": "blog_page", "parent_id": self.index.pk,
+                                            "markdown": "正文。", "allow_external_processing": True}),
+        )
+        for name, payload in endpoints:
+            for configured, elapsed, expected in ((3, 2.0, [3.0, 3.0]), (60, 20.0, [45.0, 25.0])):
+                with self.subTest(endpoint=name, configured=configured):
+                    self.channel.timeout_seconds = configured
+                    self.channel.save(update_fields=["timeout_seconds"])
+                    llm = self.model(summary="待重写")
+                    llm.steps.append(LLMResult(raw_text="{}", parsed_json={"summary": "重写完成。"}))
+                    clock = mock.Mock(side_effect=[0.0, 0.0, elapsed])
+                    with (
+                        mock.patch("content_ai.services.build_llm_client_from_config", return_value=llm),
+                        mock.patch("content_ai.engine.service.time", SimpleNamespace(monotonic=clock)),
+                    ):
+                        response = self.client.post(reverse(name), json.dumps(payload),
+                                                    content_type="application/json", HTTP_HOST="localhost")
+                    self.assertEqual(response.status_code, 200, response.content)
+                    self.assertEqual([req.timeout_seconds for req in llm.seen_requests], expected)
+
+    def test_deadline_exhaustion_does_not_claim_a_digest_was_sent(self):
+        self.channel.timeout_seconds = 3
+        self.channel.save(update_fields=["timeout_seconds"])
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        llm = _SequenceMockLLM([])
+        with mock.patch("content_ai.engine.service.time", SimpleNamespace(
+            monotonic=mock.Mock(side_effect=[0.0, 10.0]),
+        )):
+            result = generate_page_metadata_suggestion(
+                user=self.user, site=self.site, adapter=adapter,
+                payload={"blocks": [{"type": "markdown", "value": "本次不会外发。"}]},
+                llm_client_override=llm,
+            )
+        self.assertEqual(llm.seen_requests, [])
+        self.assertEqual(result["digest_stats"]["digest_chars"], 0)
+        self.assertIsNone(result["suggestions"]["intro"])
+        self.assertTrue(any("总时长" in w for w in result["warnings"]))
+        self.assertFalse(any("回退本地提取" in w for w in result["warnings"]))
+
+    def test_standalone_table_accepts_valid_header_span_and_null_defaults(self):
+        rows = [[{"value": "跨行表头", "rowspan": 2}, {"value": "列说明", "colspan": None}],
+                ["次级表头"], ["条目", "保留明细锚点"]]
+        for payload in ({"rows": rows}, rows):
+            with self.subTest(shape=type(payload).__name__):
+                _, req = self.generate([{"type": "markdown", "value": "保留相邻正文。"}, {
+                    "type": "table", "value": {"has_header_row": True, "table_data": json.dumps(payload)},
+                }])
+                self.assertIn("跨行表头", req.digest_text)
+                self.assertIn("次级表头", req.digest_text)
+                self.assertIn("保留明细锚点", req.digest_text)
+
+    def test_only_long_table_has_useful_digest_at_2000_and_on_retry(self):
+        block = {"type": "table", "value": {
+            "caption": "长表题注锚点", "has_header_row": True, "has_header_col": True,
+            "table_data": json.dumps({
+                "rows": [["字段锚点" + "甲" * 1000, "数值"]]
+                + [[f"分类{i}" + "乙" * 130, f"禁发明细{i}"] for i in range(11)],
+            }, ensure_ascii=False),
+        }}
+        for budget, retry in ((2000, False), (4000, True)):
+            with self.subTest(budget=budget):
+                self.channel.max_input_chars = budget
+                self.channel.save(update_fields=["max_input_chars"])
+                llm = self.model()
+                if retry:
+                    llm.steps.insert(0, LLMProviderError(category="context_limit", message="retry"))
+                result, req = self.generate([block], llm=llm)
+                self.assertEqual(len(llm.seen_requests), 2 if retry else 1)
+                self.assertEqual(result["digest_stats"]["budget_chars"], 2000)
+                self.assertEqual(result["digest_stats"]["sections_included"], 1)
+                self.assertLessEqual(result["digest_stats"]["digest_chars"], 2000)
+                self.assertIn("长表题注锚点", req.digest_text)
+                self.assertIn("字段锚点", req.digest_text)
+                self.assertIn("省略", req.digest_text)
+                self.assertNotIn("禁发明细", req.digest_text)
+
+    def test_metadata_does_not_send_only_labels_even_after_retry(self):
+        adapter = next(a for a in list_ai_page_adapters() if a.type_key == "blog_page")
+        for has_code, budget in ((False, 2000), (True, 5000)):
+            with self.subTest(has_code=has_code):
+                self.channel.max_input_chars = budget
+                self.channel.save(update_fields=["max_input_chars"])
+                blocks = [{"type": "markdown", "value": "## 仅有章节标题"}]
+                llm = _SequenceMockLLM([])
+                if has_code:
+                    blocks.append({"type": "code", "value": {"title": "示例", "code": "甲" * 450}})
+                    llm.steps.append(LLMProviderError(category="context_limit", message="retry"))
+                result = generate_page_metadata_suggestion(
+                    user=self.user, site=self.site, adapter=adapter,
+                    payload={"blocks": blocks}, llm_client_override=llm,
+                )
+                self.assertEqual(result["source"], "local")
+                self.assertEqual(len(llm.seen_requests), int(has_code))
+                self.assertEqual(result["digest_stats"]["sections_included"], int(has_code))
+                if has_code:
+                    self.assertIn("甲" * 450, llm.seen_requests[0].digest_text)
+                else:
+                    self.assertEqual(result["digest_stats"]["digest_chars"], 0)
+
+    def test_summary_allows_generics_but_rejects_html_markup(self):
+        body = [{"type": "markdown", "value": "跨语言泛型介绍。"}]
+        for summary in ("讲解 Rust Result<T,E>。", "讲解 Java List<String>。", "讲解 C++ vector<int>。",
+                        "讲解 Java List<S>。", "讲解 Rust Vec<B>。"):
+            with self.subTest(summary=summary):
+                llm = self.model(summary=summary)
+                result, _ = self.generate(body, llm=llm)
+                self.assertEqual(result["suggestions"]["intro"], summary)
+                self.assertEqual(len(llm.seen_requests), 1)
+        for summary in ('<div class="probe">介绍</div>。', '介绍<img src="/no">。', "介绍<br/>。",
+                        'List<B class="hint">属性。', "List<B>标记</B>。", "正文 <B>提示。"):
+            with self.subTest(summary=summary):
+                llm = self.model(summary=summary)
+                llm.steps.append(LLMResult(raw_text="{}", parsed_json={"summary": "改为纯文字。"}))
+                result, _ = self.generate(body, llm=llm)
+                self.assertEqual(result["suggestions"]["intro"], "改为纯文字。")
+                self.assertEqual(len(llm.seen_requests), 2)
 
 
 class ContentAISecurityHardeningRegressionTests(TestCase):

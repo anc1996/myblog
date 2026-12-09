@@ -265,6 +265,14 @@ def build_blog_ai_adapter() -> AIPageAdapter:
         default_template_key="",
         default_outline_style="structured_essay",
         structure_check_rules=check_blog_structure,
+        metadata_input_policy={
+            "rich_text": None,
+            "markdown": None,
+            "media_text": ("body",),
+            "code": ("title", "language", "code"),
+            "table": ("caption", "has_header_row", "has_header_col", "table_data"),
+        },
+        metadata_output_policy=True,
     )
 
 

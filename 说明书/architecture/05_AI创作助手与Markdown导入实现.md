@@ -46,13 +46,20 @@
 
 | Tab / 入口 | 接口端点 | 核心能力与安全保护 |
 | --- | --- | --- |
-| **1. 元数据（第 1 期）** | `POST /admin/content-ai/editor/generate/` | 严读当前屏幕 `body` 实时纯文本（不读旧 `intro` 或数据库），10 万字四区采样 + 脱敏 + 三级折半降级 + 本地兜底；按栏目祖先链 → 页面类型 → 站点默认自动选中 10 套预置模板（`init_ai_prompt_presets --with-bindings`）；区分站内规范标签与建议新词；`BlogPage.intro` 空时一键插单块、非空仅对比复制；新建页回填标题自动经 `w-sync` 联动生成 `slug`；冲突感知撤销 |
-
-> **全站 AI 标签词库去噪（共享 `content_ai/engine/service.py`）**：通过 `is_noisy_tag()` 与 `_select_relevant_vocab_for_prompt()` 自动过滤开发/测试库残留的随机十六进制噪声标签（如 `tag-008f3d`、`PG-02ecd1`、`ComboTagb964`、`+++` 等，同时完整保留 `PostgreSQL18`/`SHA256`/`Base64`/`IPv6`/`51CTO` 等合法技术词），并按正文相关性与中英文均衡策略挑选候选词库注入提示词，避免 ASCII 排序截断中文业务标签，三端（后台抽屉 / 桌面 `.exe` / 浏览器扩展脚本）统一受益。
+| **1. 元数据（第 1 期）** | `POST /admin/content-ai/editor/generate/` | 只读当前编辑器 `body`，不读取旧简介或数据库里的正式稿。按栏目祖先链 → 页面类型 → 站点默认匹配提示词模板；博客使用下方专用规则，其他类型保留原四区采样与本地兜底。博客简介为空时可采纳为单个 Markdown 块，已有内容时只提供对比、复制；新建页标题回填仍联动 `slug`，采纳可撤销。 |
 | **2. 生成大纲（第 2 期）** | `POST /admin/content-ai/editor/outline/` | 5 套结构风格（通用长文 / 技术复盘 / 公文行测 / 实操指南 / 项目介绍）；安全追加到 `body` 末尾绝不覆盖已有积木；`GuidePage` 支持输出「导读 `lead` + 步骤 `step`」卡片并自动转为合法 Draftail `ContentState` JSON；支持撤销插入 |
 | **3. 段落改写（第 2 期）** | `POST /admin/content-ai/editor/rewrite/` | 一键读取当前 Vditor 选区或下拉载入单个 Markdown 块；6 种动作（润色 / 精简 / 扩写 / 严谨公文或技术风 / 纠错 / 转表格或列表）；发前将 `asset://` 等媒体引用替换为安全占位符、回传无损还原并检测丢图告警；服务端计算行级 Diff，前端提供「行级 Diff / 双栏对比」与冲突感知替换/撤销 |
 | **4. 发布体检（第 2 期）** | `POST /admin/content-ai/editor/structure-check/` | 毫秒级本地规则体检（标题/摘要/标签/封面/字数/标题跳级含代码块防误报/空章节/超长段/`TODO` 占位词）+ 页面适配器专属门禁预检（如指南缺 `step`/`topic`）+ 可选 AI 深度可读性审读；纯只读参考，不阻断发布校验 |
 | **5. 图片注释（第 3 期）** | `POST /admin/content-ai/images/annotate/`<br>`POST /admin/content-ai/editor/image-annotate/` | 覆盖媒体库编辑/上传页、**全站「选择一个图片 → 上传」弹窗**（一键填标题/描述 Alt/词库对齐标签/图注）及文章正文 `image`/`media_text`/`step` 插图块上下文注释（结合前后 ~300 字脱敏上下文，**绝不修改全站共享媒体库**）；Pillow 纯内存先限流再解码、先缩放 ≤1024px 再重建像素彻底剥离 EXIF/GPS；受限图与未保存上传强制 HTTP `409` 二次确认；跨作者实例权限严格隔离；前端插图块绑定 `blockId + imageId` 防排序删块错位 |
+
+### 博客元数据：正文选材、完整简介与重点标签
+
+- 适配器按目标页面类型启用策略；博客编辑器提交实时积木，Markdown 导入只清洗给模型的 AI 副本，不改变待导入正文。富文本和 Markdown 是主输入，图文混排只取 `body`，代码有独立预算；图片、音视频、附件、交互 HTML 和未声明积木均不参与，且不将媒体 Alt、图注或地址当正文。跳过的媒体不占 300 个有效块配额，原始块最多扫描 2,000 个。
+- 表格有明确结构且不超过 10 个数据行、1,200 字符时才取完整文字；超限留表题、明确表头、明确行标题及省略提示。管道表不将表头和分隔线算作数据行，也不推断首列是行标题。长文超过渠道输入预算时先给各节保留实质正文，再补细节；`digest_stats` 和警告区分章节未纳入与提取硬上限。
+- 简介普通文章最多 300 字、复杂文章最多 500 字，按清洗后的正文规模定档，不随渠道输入预算改变。合法结构化响应里的简介超限或不完整时，剩余至少 5 秒且有尝试配额才单独重写一次；失败不给可采纳简介，不硬截，不拿正文开头冒充。后台建议里的 `intro` 为 `null`，导入响应的 `summary` 为空字符串，已有简介不因此被覆盖。
+- 标签以正文重点排序，目标 3–10 个，不足不凑。站内词库只提供在本次发送正文里实际命中的候选，不补无关词。模型在同一次请求中给出标签和原文短引；后端核对短引连续出现在实际发送的正文段落，并含完整标签词。有效标签少于 3 个时，只有同时匹配已发送的小节名、还能独立找到正文原句的候选才可补足；不能用模型的改写冒充原文，也不能只凭标题。对外接口仍返回标签字符串数组，不添加同义词表。
+- 新词关闭时只供参考；开启后也默认不勾选，编辑器按建议顺序回填已选项，无选中项不清除原标签。未调用外部模型时仍可从清洗后正文推荐实际命中的站内标签，但不给截断的简介。共享层仍保留随机编号等词库噪声过滤。
+- 当博客已有标题明确是讲话时，提示词按讲话主文概括。导读若误写成介绍会议盛况或召开情况，走原有的一次重写规则；正常叙述发表讲话或召开会议的目的不在此限。这些规则不等同于对所有生成事实做通用核验。
 
 ---
 
@@ -60,6 +67,7 @@
 
 - 路由前缀 `/api/markdown-import/`，支持一次性短期配对码兑换 Bearer Token（与 `User.session_epoch` 联动吊销）、三步幂等流程（`preflight` → `jobs` + SHA-256 附件校验上传 → `commit` 建脱水草稿）；
 - `markdown_import/ai/*` 已收敛为指向 `content_ai/engine/*` 的薄兼容转发层，`/api/markdown-import/ai/suggest/` 统一复用 `content_ai` 后台加密渠道配置、站点总开关、限流与 `content_ai.use_ai_assistant` + 目标 `parent_id` 双重权限校验；
+- 导入目标为博客时，AI 建议共用上节的选材与 300/500 字、最多 10 标签约定；目标为指南、项目等时保持原契约。预置模板初始化只补缺失记录，不自动覆盖后台已有模板。
 - **解析器与排版对齐**：`parser.py` 在非代码区支持提取并重写 Typora 常见的本地 HTML `<img src="...">`（自动将 `style="zoom:50%"` / `width="320"` 转为 `|50%` / `|320` 修饰符），重写 Markdown 链接时保留可选 `"图注"` 与管道排版修饰；支持界面/命令行 `edits["cover"]` 封面覆盖；遇到本地音视频/字幕后缀（`.mp4/.mp3/.srt/.vtt/.lrc` 等）不误当普通文档上传，而是输出 `local_av_media_not_imported` 友好提醒引导前往后台「音视频中心」分片断点续传；
 - **桌面 GUI 与 CLI 客户端（`tools/markdown_import/`）**：
   - 根据服务端 `/api/markdown-import/catalog/` 动态下发的 `fields` 自动渲染各详情页专属表单（日期、跨目录本地封面选图、指南主题下拉、项目仓库等，新增页面类型客户端零改动）；
@@ -77,5 +85,7 @@
 ## 五、 核心验证方式
 
 ```bash
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests.test_content_ai tests.test_markdown_import_ai tests.test_markdown_import_parser tests.test_markdown_import_integration --noinput
+MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test \
+  tests.test_content_ai tests.test_markdown_import_ai tests.test_markdown_import_parser \
+  tests.test_markdown_import_integration tests.test_userscript_importer --keepdb --noinput
 ```

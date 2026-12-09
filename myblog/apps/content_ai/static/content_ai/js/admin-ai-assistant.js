@@ -193,6 +193,167 @@
         });
     }
 
+    /**
+     * 读取适配器声明的元数据输入白名单（存在即启用博客最小投影与配套交互规则）。
+     * 不改动共享 collectLiveSourceBlocks，保持发布体检及其他页面类型沿用原有行为。
+     */
+    function getMetadataInputBlockFields(adapter) {
+        var policy = adapter && adapter.metadata_input_policy;
+        if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
+            return null;
+        }
+        var blockFields = policy.block_fields;
+        if (!blockFields || typeof blockFields !== "object" || Array.isArray(blockFields)) {
+            return null;
+        }
+        return blockFields;
+    }
+
+    function extractMetadataRichText(rawValue) {
+        if (rawValue === null || rawValue === undefined) return "";
+        if (typeof rawValue === "object" && !Array.isArray(rawValue) && Array.isArray(rawValue.blocks)) {
+            var objLines = [];
+            rawValue.blocks.forEach(function (blk) {
+                if (!blk) return;
+                var btype = String(blk.type || "unstyled");
+                // Draftail atomic 块仅承载媒体/嵌入实体，不纳入元数据正文
+                if (btype === "atomic") return;
+                var txt = String(blk.text || "").trim();
+                if (!txt) return;
+                if (btype === "header-one") objLines.push("# " + txt);
+                else if (btype === "header-two") objLines.push("## " + txt);
+                else if (btype === "header-three") objLines.push("### " + txt);
+                else if (btype === "header-four") objLines.push("#### " + txt);
+                else if (btype === "unordered-list-item") objLines.push("- " + txt);
+                else if (btype === "ordered-list-item") objLines.push("1. " + txt);
+                else if (btype === "blockquote") objLines.push("> " + txt);
+                else objLines.push(txt);
+            });
+            return objLines.join("\n").replace(UPLOAD_TOKEN_RE, "");
+        }
+        if (typeof rawValue !== "string") return "";
+        var trimmed = rawValue.trim();
+        if (!trimmed) return "";
+        if (trimmed.charAt(0) === "{") {
+            try {
+                var parsed = JSON.parse(trimmed);
+                if (parsed && typeof parsed === "object" && Array.isArray(parsed.blocks)) {
+                    return extractMetadataRichText(parsed);
+                }
+            } catch (_e) {
+                // 非 Draftail JSON 时退回字符串处理，不将原始 HTML 插入 DOM
+            }
+        }
+        return draftailJsonToText(rawValue).replace(UPLOAD_TOKEN_RE, "");
+    }
+
+    function projectMetadataTableData(rawTableData) {
+        var payload = null;
+        if (typeof rawTableData === "string") {
+            var trimmed = rawTableData.trim();
+            if (!trimmed) return "";
+            try {
+                payload = JSON.parse(trimmed);
+            } catch (_e) {
+                return "";
+            }
+        } else if (rawTableData && typeof rawTableData === "object" && !Array.isArray(rawTableData)) {
+            payload = rawTableData;
+        } else {
+            return "";
+        }
+        // 表格积木也接受旧的裸行数组；请求统一使用 rows 对象。
+        var rows = Array.isArray(payload) ? payload : payload && payload.rows;
+        if (!Array.isArray(rows) || rows.length === 0) return "";
+        var projectedRows = [];
+        for (var r = 0; r < rows.length; r += 1) {
+            var row = rows[r];
+            if (!Array.isArray(row)) return "";
+            var outRow = [];
+            for (var c = 0; c < row.length; c += 1) {
+                var entry = row[c];
+                if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+                    var cell = {
+                        value: entry.value === undefined || entry.value === null
+                            ? ""
+                            : String(entry.value).replace(UPLOAD_TOKEN_RE, "")
+                    };
+                    ["rowspan", "colspan"].forEach(function (key) {
+                        var span = entry[key];
+                        var count = typeof span === "string" && /^\+?\d+$/.test(span.trim()) ? Number(span) : span;
+                        if (Number.isSafeInteger(count) && count > 1) {
+                            cell[key] = span;
+                        }
+                    });
+                    if (typeof entry.header === "boolean") {
+                        cell.header = entry.header;
+                    }
+                    outRow.push(cell);
+                } else if (entry !== undefined && entry !== null) {
+                    outRow.push({ value: String(entry).replace(UPLOAD_TOKEN_RE, "") });
+                } else {
+                    outRow.push({ value: "" });
+                }
+            }
+            projectedRows.push(outRow);
+        }
+        return JSON.stringify({ rows: projectedRows });
+    }
+
+    function projectMetadataBlock(blockType, rawValue, blockFields) {
+        if (typeof blockType !== "string" || !blockType) return null;
+        if (!Object.prototype.hasOwnProperty.call(blockFields, blockType)) return null;
+        var allowedFields = blockFields[blockType];
+        var lowerType = blockType.toLowerCase();
+
+        if (allowedFields === null) {
+            var textVal = "";
+            if (lowerType === "rich_text" || lowerType === "richtext" || lowerType === "paragraph") {
+                textVal = extractMetadataRichText(rawValue);
+            } else if (typeof rawValue === "string") {
+                textVal = rawValue.replace(UPLOAD_TOKEN_RE, "");
+            }
+            if (!textVal.trim()) return null;
+            return { type: blockType, value: textVal };
+        }
+
+        if (!Array.isArray(allowedFields)) return null;
+        if (!rawValue || typeof rawValue !== "object" || Array.isArray(rawValue)) return null;
+
+        var projected = {};
+        allowedFields.forEach(function (fieldKey) {
+            if (typeof fieldKey !== "string" || !fieldKey) return;
+            if (!Object.prototype.hasOwnProperty.call(rawValue, fieldKey)) return;
+            var val = rawValue[fieldKey];
+            if (val === undefined || val === null) return;
+            if (lowerType === "table" && fieldKey === "table_data") {
+                projected[fieldKey] = projectMetadataTableData(val);
+            } else if (RICH_TEXT_KEYS[fieldKey]) {
+                projected[fieldKey] = extractMetadataRichText(val);
+            } else if (typeof val === "boolean") {
+                projected[fieldKey] = val;
+            } else if (typeof val === "string") {
+                projected[fieldKey] = val.replace(UPLOAD_TOKEN_RE, "");
+            } else if (typeof val === "number") {
+                projected[fieldKey] = val;
+            }
+        });
+
+        if (lowerType === "media_text" && !String(projected.body || "").trim()) {
+            return null;
+        }
+        if (lowerType === "code" && !String(projected.code || "").trim()) {
+            return null;
+        }
+        if (lowerType === "table" && !projected.table_data) {
+            return null;
+        }
+        if (Object.keys(projected).length === 0) {
+            return null;
+        }
+        return { type: blockType, value: projected };
+    }
+
     function getStreamFieldRootBlock(fieldName) {
         var rootEl = document.getElementById(fieldName + "-root");
         if (rootEl && rootEl.rootBlock && typeof rootEl.rootBlock.getValue === "function") {
@@ -484,6 +645,67 @@
             }
         });
         return stripHeavyRuntimePayloads(collected);
+    }
+
+    function collectMetadataStreamFieldBlocksFromDom(fieldName, blockFields) {
+        var countInput = document.querySelector('input[name="' + fieldName + '-count"]');
+        var count = countInput ? parseInt(countInput.value || "0", 10) : 0;
+        if (!count || count <= 0) return [];
+        var result = [];
+        for (var i = 0; i < count; i += 1) {
+            var prefix = fieldName + "-" + i;
+            var deletedEl = document.querySelector('input[name="' + prefix + '-deleted"]');
+            if (deletedEl && deletedEl.value === "1") continue;
+            var typeEl = document.querySelector('input[name="' + prefix + '-type"]');
+            if (!typeEl || !typeEl.value) continue;
+            var btype = String(typeEl.value);
+            if (!Object.prototype.hasOwnProperty.call(blockFields, btype)) continue;
+            var allowedFields = blockFields[btype];
+            var projectedBlock = null;
+            if (allowedFields === null) {
+                var singleValEl = document.querySelector('[name="' + prefix + '-value"]');
+                if (singleValEl) {
+                    projectedBlock = projectMetadataBlock(btype, singleValEl.value, blockFields);
+                }
+            } else if (Array.isArray(allowedFields)) {
+                var rawObj = {};
+                allowedFields.forEach(function (subKey) {
+                    if (typeof subKey !== "string" || !/^[A-Za-z0-9_]+$/.test(subKey)) return;
+                    var subEl = document.querySelector('[name="' + prefix + '-value-' + subKey + '"]');
+                    if (!subEl) return;
+                    rawObj[subKey] = subEl.type === "checkbox" ? Boolean(subEl.checked) : subEl.value;
+                });
+                projectedBlock = projectMetadataBlock(btype, rawObj, blockFields);
+            }
+            if (projectedBlock) {
+                result.push(projectedBlock);
+            }
+        }
+        return result;
+    }
+
+    function collectMetadataSourceBlocks(sourceFields, blockFields) {
+        if (!blockFields) {
+            return collectLiveSourceBlocks(sourceFields);
+        }
+        var collected = [];
+        var fields = Array.isArray(sourceFields) && sourceFields.length ? sourceFields : ["body"];
+        fields.forEach(function (fieldName) {
+            var rootBlock = getStreamFieldRootBlock(fieldName);
+            if (rootBlock) {
+                var rawItems = rootBlock.getValue() || [];
+                rawItems.forEach(function (item) {
+                    if (!item || !item.type) return;
+                    var projected = projectMetadataBlock(String(item.type), item.value, blockFields);
+                    if (projected) {
+                        collected.push(projected);
+                    }
+                });
+            } else {
+                collected = collected.concat(collectMetadataStreamFieldBlocksFromDom(fieldName, blockFields));
+            }
+        });
+        return collected;
     }
 
     function isStreamFieldEmpty(fieldName) {
@@ -1133,6 +1355,8 @@
         var structureCheckUrl = endpoints.structure_check || cfg.structureCheckUrl || "";
         var imageAnnotateUrl = endpoints.image_annotate || cfg.imageAnnotateUrl || "";
         var bodyFieldName = getBodyFieldName(adapter);
+        var metadataBlockFields = getMetadataInputBlockFields(adapter);
+        var hasMetadataPolicy = Boolean(metadataBlockFields);
         var supportedAbilities = Array.isArray(adapter.supported_abilities) && adapter.supported_abilities.length
             ? adapter.supported_abilities
             : ["metadata"];
@@ -1947,7 +2171,7 @@
             clearContainer(resultsBox);
         }
 
-        function renderSuggestions(data) {
+        function renderSuggestions(data, genOpts) {
             clearResults();
             lastResponse = data;
             var suggestions = data.suggestions || {};
@@ -1990,10 +2214,34 @@
                 if (fname === "tags" || spec.kind === "tags") {
                     var matchedTags = Array.isArray(data.matched_tags) ? data.matched_tags : [];
                     var newTags = Array.isArray(data.suggested_new_tags) ? data.suggested_new_tags : [];
+                    var allowNewForResponse = genOpts && typeof genOpts.allowNewTags === "boolean"
+                        ? genOpts.allowNewTags
+                        : Boolean(allowNewCheckbox.checked);
+                    var adoptableSet = {};
+                    if (hasMetadataPolicy && Array.isArray(val)) {
+                        val.forEach(function (tagName) {
+                            var clean = String(tagName || "").trim();
+                            if (clean) adoptableSet[clean] = true;
+                        });
+                    }
                     var tagsCheckbox = document.createElement("input");
                     tagsCheckbox.type = "checkbox";
                     tagsCheckbox.setAttribute("data-cai-adopt-field", fname);
                     tagsCheckbox.checked = matchedTags.length > 0;
+                    var tagChildCheckboxes = [];
+                    function syncTagsMasterState() {
+                        if (!hasMetadataPolicy) return;
+                        var hasAnyAdoptable = false;
+                        var hasAnyChecked = false;
+                        tagChildCheckboxes.forEach(function (itemCb) {
+                            if (!itemCb.disabled) {
+                                hasAnyAdoptable = true;
+                                if (itemCb.checked) hasAnyChecked = true;
+                            }
+                        });
+                        tagsCheckbox.disabled = !hasAnyAdoptable;
+                        tagsCheckbox.checked = hasAnyChecked;
+                    }
                     checkLabel.appendChild(tagsCheckbox);
                     var tTitle = document.createElement("span");
                     tTitle.textContent = spec.label || "标签";
@@ -2017,15 +2265,23 @@
                         matchedWrap.appendChild(noneM);
                     } else {
                         matchedTags.forEach(function (tagName) {
+                            var cleanTag = String(tagName || "").trim();
+                            if (!cleanTag) return;
                             var lbl = document.createElement("label");
                             lbl.className = "cai-tag-option";
                             var cb = document.createElement("input");
                             cb.type = "checkbox";
-                            cb.checked = true;
-                            cb.value = tagName;
+                            var canAdoptMatched = !hasMetadataPolicy || Object.prototype.hasOwnProperty.call(adoptableSet, cleanTag);
+                            cb.checked = canAdoptMatched;
+                            cb.disabled = hasMetadataPolicy && !canAdoptMatched;
+                            cb.value = cleanTag;
                             cb.setAttribute("data-cai-tag-item", "matched");
+                            if (hasMetadataPolicy) {
+                                cb.addEventListener("change", syncTagsMasterState);
+                                tagChildCheckboxes.push(cb);
+                            }
                             var sp = document.createElement("span");
-                            sp.textContent = tagName;
+                            sp.textContent = cleanTag;
                             lbl.appendChild(cb);
                             lbl.appendChild(sp);
                             matchedWrap.appendChild(lbl);
@@ -2039,7 +2295,9 @@
                     gNew.className = "cai-tag-group";
                     var gNewTitle = document.createElement("div");
                     gNewTitle.className = "cai-tag-group-title";
-                    gNewTitle.textContent = "AI 建议新词（默认不勾选，可按需手动勾选）";
+                    gNewTitle.textContent = hasMetadataPolicy && !allowNewForResponse
+                        ? "AI 建议新词（当前未开启新标签开关，仅供参考不可采纳）"
+                        : "AI 建议新词（默认不勾选，可按需手动勾选）";
                     gNew.appendChild(gNewTitle);
                     var newWrap = document.createElement("div");
                     newWrap.className = "cai-tag-list";
@@ -2050,20 +2308,30 @@
                         newWrap.appendChild(noneN);
                     } else {
                         newTags.forEach(function (tagName) {
+                            var cleanTag = String(tagName || "").trim();
+                            if (!cleanTag) return;
                             var lbl = document.createElement("label");
                             lbl.className = "cai-tag-option cai-tag-option--new";
                             var cb = document.createElement("input");
                             cb.type = "checkbox";
                             cb.checked = false;
-                            cb.value = tagName;
+                            var canAdoptNew = !hasMetadataPolicy ||
+                                (allowNewForResponse && Object.prototype.hasOwnProperty.call(adoptableSet, cleanTag));
+                            cb.disabled = hasMetadataPolicy && !canAdoptNew;
+                            cb.value = cleanTag;
                             cb.setAttribute("data-cai-tag-item", "new");
+                            if (hasMetadataPolicy) {
+                                cb.addEventListener("change", syncTagsMasterState);
+                                tagChildCheckboxes.push(cb);
+                            }
                             var sp = document.createElement("span");
-                            sp.textContent = tagName;
+                            sp.textContent = cleanTag;
                             lbl.appendChild(cb);
                             lbl.appendChild(sp);
                             newWrap.appendChild(lbl);
                         });
                     }
+                    syncTagsMasterState();
                     gNew.appendChild(newWrap);
                     card.appendChild(gNew);
                     resultsBox.appendChild(card);
@@ -2072,11 +2340,12 @@
 
                 if (spec.kind === "streamfield_single_markdown" && spec.overwrite_policy === "insert_when_empty_else_preview") {
                     var isEmpty = isStreamFieldEmpty(fname);
+                    var hasValidStreamVal = val !== undefined && val !== null && String(val).trim() !== "";
                     var sfCheckbox = document.createElement("input");
                     sfCheckbox.type = "checkbox";
                     sfCheckbox.setAttribute("data-cai-adopt-field", fname);
-                    sfCheckbox.checked = isEmpty && Boolean(val);
-                    sfCheckbox.disabled = !isEmpty || !val;
+                    sfCheckbox.checked = isEmpty && (hasMetadataPolicy ? hasValidStreamVal : Boolean(val));
+                    sfCheckbox.disabled = !isEmpty || !(hasMetadataPolicy ? hasValidStreamVal : Boolean(val));
                     checkLabel.appendChild(sfCheckbox);
                     var sfTitle = document.createElement("span");
                     sfTitle.textContent = spec.label || fname;
@@ -2087,32 +2356,47 @@
                     copySfBtn.type = "button";
                     copySfBtn.className = "button button-small button-secondary";
                     copySfBtn.textContent = "复制";
+                    if (hasMetadataPolicy && !hasValidStreamVal) {
+                        copySfBtn.disabled = true;
+                    }
                     copySfBtn.addEventListener("click", function () {
+                        if (hasMetadataPolicy && !hasValidStreamVal) return;
                         copyTextToClipboard(String(val || ""), copySfBtn);
                     });
                     head.appendChild(copySfBtn);
                     card.appendChild(head);
 
                     var policyHint = document.createElement("div");
-                    policyHint.className = isEmpty ? "cai-note" : "cai-banner cai-banner--warn";
-                    policyHint.textContent = isEmpty
-                        ? "当前简介为空，勾选采纳后将自动新增 Markdown 简介块。"
-                        : "文章简介已有内容，为防误覆盖不会自动替换，可点击「复制」按钮手动粘贴。";
+                    if (hasMetadataPolicy && !hasValidStreamVal) {
+                        policyHint.className = "cai-banner cai-banner--warn";
+                        policyHint.textContent = "本次未生成通过校验的有效简介，已禁用复制与采纳；请重试或手动编写。";
+                    } else {
+                        policyHint.className = isEmpty ? "cai-note" : "cai-banner cai-banner--warn";
+                        policyHint.textContent = isEmpty
+                            ? "当前简介为空，勾选采纳后将自动新增 Markdown 简介块。"
+                            : "文章简介已有内容，为防误覆盖不会自动替换，可点击「复制」按钮手动粘贴。";
+                    }
                     card.appendChild(policyHint);
 
                     var sfPre = document.createElement("pre");
                     sfPre.className = "cai-preview-text";
-                    sfPre.textContent = String(val || "（无建议内容）");
+                    sfPre.textContent = hasMetadataPolicy && !hasValidStreamVal
+                        ? "（未生成有效简介，请重试或手动编写）"
+                        : String(val || "（无建议内容）");
                     card.appendChild(sfPre);
                     resultsBox.appendChild(card);
                     return;
                 }
 
                 // 普通字段：text / textarea / choice / integer
+                var hasOrdinaryVal = val !== undefined && val !== null && String(val).trim() !== "";
                 var cb = document.createElement("input");
                 cb.type = "checkbox";
                 cb.setAttribute("data-cai-adopt-field", fname);
-                cb.checked = val !== undefined && val !== null && String(val).trim() !== "";
+                cb.checked = hasOrdinaryVal;
+                if (hasMetadataPolicy && !hasOrdinaryVal) {
+                    cb.disabled = true;
+                }
                 checkLabel.appendChild(cb);
                 var titleSpan = document.createElement("span");
                 titleSpan.textContent = spec.label || fname;
@@ -2123,7 +2407,11 @@
                 copyBtn.type = "button";
                 copyBtn.className = "button button-small button-secondary";
                 copyBtn.textContent = "一键复制";
+                if (hasMetadataPolicy && !hasOrdinaryVal) {
+                    copyBtn.disabled = true;
+                }
                 copyBtn.addEventListener("click", function () {
+                    if (hasMetadataPolicy && !hasOrdinaryVal) return;
                     copyTextToClipboard(String(val !== undefined && val !== null ? val : ""), copyBtn);
                 });
                 head.appendChild(copyBtn);
@@ -2134,7 +2422,9 @@
                 if (spec.kind === "choice") {
                     previewEl.textContent = formatChoiceLabel(spec, val);
                 } else {
-                    previewEl.textContent = String(val !== undefined && val !== null ? val : "（无建议内容）");
+                    previewEl.textContent = (hasMetadataPolicy ? hasOrdinaryVal : (val !== undefined && val !== null))
+                        ? String(val)
+                        : "（无建议内容）";
                 }
                 card.appendChild(previewEl);
                 resultsBox.appendChild(card);
@@ -2145,9 +2435,14 @@
 
         function handleGenerate() {
             if (!generateUrl) return;
-            var blocks = collectLiveSourceBlocks(adapter.source_fields);
+            var blocks = collectMetadataSourceBlocks(adapter.source_fields, metadataBlockFields);
             if (!blocks || blocks.length === 0) {
-                setFeedback("当前编辑器正文积木为空，请先输入正文内容后再生成 AI 建议。", "warn");
+                setFeedback(
+                    hasMetadataPolicy
+                        ? "当前编辑器正文没有可用于生成元数据的合规文本内容（已忽略图片、嵌入等非正文积木），请先补充正文后再试。"
+                        : "当前编辑器正文积木为空，请先输入正文内容后再生成 AI 建议。",
+                    "warn"
+                );
                 return;
             }
 
@@ -2155,10 +2450,11 @@
             applyBtn.disabled = true;
             setFeedback("正在提取正文摘要并生成元数据建议…", "ok");
 
+            var requestedAllowNewTags = Boolean(allowNewCheckbox.checked);
             var payload = Object.assign(buildBasePayload(), {
                 template_key: tplSelect.value || "",
                 user_instruction: (instrInput.value || "").trim(),
-                allow_new_tags: Boolean(allowNewCheckbox.checked),
+                allow_new_tags: requestedAllowNewTags,
                 allow_external_ai: true,
                 blocks: blocks
             });
@@ -2169,7 +2465,7 @@
                     return;
                 }
                 setFeedback("", "");
-                renderSuggestions(res.data);
+                renderSuggestions(res.data, { allowNewTags: requestedAllowNewTags });
             }).catch(function () {
                 setFeedback("请求 AI 助手接口失败，请检查网络连接与登录状态。", "danger");
             }).finally(function () {
@@ -2184,6 +2480,7 @@
             var snapshotItems = [];
             var appliedCount = 0;
             var skippedNonEmptyStreamFields = [];
+            var skippedEmptyTagFields = [];
 
             targetFields.forEach(function (spec) {
                 var fname = spec.field_name;
@@ -2216,10 +2513,38 @@
                     if (!tagEl) return;
                     var card = resultsBox.querySelector('[data-cai-field-card="' + fname + '"]');
                     var selectedTags = [];
-                    if (card) {
-                        card.querySelectorAll('input[data-cai-tag-item]:checked').forEach(function (cb) {
-                            if (cb.value) selectedTags.push(cb.value);
+                    if (hasMetadataPolicy) {
+                        var adoptableList = Array.isArray(suggestions[fname]) ? suggestions[fname] : [];
+                        var checkedMap = {};
+                        if (card) {
+                            card.querySelectorAll('input[data-cai-tag-item]:checked').forEach(function (cb) {
+                                if (!cb.disabled && cb.value) {
+                                    checkedMap[String(cb.value).trim()] = true;
+                                }
+                            });
+                        }
+                        var seenSelected = {};
+                        adoptableList.forEach(function (tagName) {
+                            var clean = String(tagName || "").trim();
+                            if (
+                                clean &&
+                                Object.prototype.hasOwnProperty.call(checkedMap, clean) &&
+                                !Object.prototype.hasOwnProperty.call(seenSelected, clean)
+                            ) {
+                                seenSelected[clean] = true;
+                                selectedTags.push(clean);
+                            }
                         });
+                        if (selectedTags.length === 0) {
+                            skippedEmptyTagFields.push(spec.label || fname);
+                            return;
+                        }
+                    } else {
+                        if (card) {
+                            card.querySelectorAll('input[data-cai-tag-item]:checked').forEach(function (cb) {
+                                if (cb.value) selectedTags.push(cb.value);
+                            });
+                        }
                     }
                     var beforeTags = readTagsFromInput(tagEl);
                     var beforeRawValue = String(tagEl.value || "");
@@ -2308,6 +2633,9 @@
                 }
                 return (item.label || item.fieldName) + "已有内容，为防误覆盖未自动替换，可点击上方「复制」按钮手动粘贴。";
             });
+            if (skippedEmptyTagFields.length > 0) {
+                skipMessages.push("未勾选任何可采纳的标签项，已保留原有标签未改动。");
+            }
 
             if (appliedCount > 0) {
                 lastSnapshot = snapshotItems;
