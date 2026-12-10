@@ -20,6 +20,7 @@ from typing import Any
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.files.storage import default_storage
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.urls import reverse
@@ -290,6 +291,40 @@ def _reject_html_embed_media() -> None:
     raise ImportServiceError("html_embed_media_forbidden", "html-embed 试导只接受正文实际引用的普通图片，不接受文档或 HTML 附件。")
 
 
+def _require_private_import_storage(*, production=False, force_probe=False):
+    from media_library.storage import require_private_media_storage
+
+    try:
+        require_private_media_storage(
+            default_storage,
+            production=production or getattr(settings, "MYBLOG_REQUIRE_PRIVATE_MEDIA_S3", False),
+            force_probe=force_probe,
+        )
+    except Exception as exc:
+        raise ImportServiceError(
+            "private_media_unavailable", "私有媒体存储未配置或未通过只读检查，已停止受保护导入。", status=503,
+        ) from exc
+
+
+def _verify_private_import_image(job, row, image, *, read=False):
+    from media_library.storage import private_original_parts
+
+    name = getattr(getattr(image, "file", None), "name", "")
+    if name != row.object_key or private_original_parts(name) != (job.job_id.hex, row.target_public_id.hex):
+        raise ImportServiceError(
+            "private_media_reupload_required", "试导台账没有对应的私有原图，请新建导入作业重新上传。", status=409,
+        )
+    if read:
+        try:
+            with image.file.storage.open(name, "rb") as stream:
+                if not stream.read(1):
+                    raise ValueError("Empty private original")
+        except Exception as exc:
+            raise ImportServiceError(
+                "private_media_unavailable", "无法读取已登记的私有原图，请核对存储后重试。", status=503,
+            ) from exc
+
+
 def _has_raster_extension(name: str) -> bool:
     ext = PurePosixPath(name).suffix.lower().lstrip(".")
     return ext in _RASTER_EXTENSIONS and ext in get_allowed_image_extensions()
@@ -519,6 +554,8 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
     if production_scope:
         _validate_production_identity(draft_spec, production_scope)
         _reject_duplicate_production_draft(parent_page, production_scope)
+    if html_embeds:
+        _require_private_import_storage(production=bool(production_scope))
     publish_blockers = adapter.publish_warnings(draft_spec)
 
     # 核对客户端上传清单是否覆盖了 Markdown 引用的所有本地资源
@@ -666,6 +703,8 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
         _validate_html_embed_refs(draft_spec, declared_assets, require_complete=True)
     if production_scope:
         _validate_production_identity(draft_spec, production_scope)
+    if html_embeds:
+        _require_private_import_storage(production=bool(production_scope))
 
     frozen_payload = {
         "source_name": source_name,
@@ -803,6 +842,7 @@ def ensure_import_job_accepts_media(*, actor, site, job, before_write=False):
         _require_current_html_embed_writer(actor, lock=bool(production_scope))
     else:
         _check_asset_upload_status(job)
+    _require_private_import_storage(production=bool(production_scope))
     return manifest
 
 
@@ -877,6 +917,9 @@ def upload_import_asset(*, actor, site: Site, job_id: uuid.UUID, asset_key: str,
             raise ImportServiceError("assets_too_large", "作业累计上传资源总大小超过 300 MiB 上限。", status=413)
 
         if asset_row.target_public_id and asset_row.actual_sha256 == actual_sha256:
+            if manifest is not None:
+                image = CustomImage.objects.filter(public_id=asset_row.target_public_id).first()
+                _verify_private_import_image(job, asset_row, image, read=True)
             return asset_row
 
         if asset_row.media_type == "image":
@@ -895,6 +938,8 @@ def upload_import_asset(*, actor, site: Site, job_id: uuid.UUID, asset_key: str,
             media_obj.visibility = VisibilityChoices.RESTRICTED
             if manifest is not None:
                 _require_current_html_embed_writer(actor)
+                ext = PurePosixPath(uploaded_file.name).suffix.lower()
+                media_obj._private_upload_key = f"p/o/{job.job_id.hex}/{media_obj.public_id.hex}{ext}"
             media_obj.save()
             object_key = getattr(media_obj.file, "name", "") or ""
         else:
@@ -986,6 +1031,8 @@ def _resolve_job_media_objects(actor, job: ImportJob, trial_manifest=None) -> tu
             obj = img_map.get(a.target_public_id)
             if not obj or not img_policy.user_has_permission_for_instance(actor, "choose", obj):
                 raise ImportServiceError("asset_permission_denied", f"无权选用图片资源: {a.asset_key}", status=403)
+            if trial_manifest is not None:
+                _verify_private_import_image(job, a, obj)
             if production_scope and (
                 not a.is_staging or not a.object_key or obj.file.name != a.object_key
                 or obj.uploaded_by_user_id != actor.pk or obj.visibility != VisibilityChoices.RESTRICTED
@@ -1047,6 +1094,7 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
         # A previously issued token/job is not authority to write a Mongo version.
         parent_page = validate_import_target_parent(actor, job.parent_page_id, resolve_model_from_label(adapter.model_label), site)
         _require_current_html_embed_writer(actor)
+        _require_private_import_storage(production=bool(production_scope), force_probe=True)
 
     if job.status == ImportJobStatus.DRAFT_CREATED and job.result_page_id:
         if production_scope:
@@ -1192,7 +1240,12 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
 
             # Grant production write access only to the validated Wagtail draft
             # writes, not to preflight, uploads or any other admin save path.
-            with (interactive_html.production_interactive_html_import_scope() if production_scope else nullcontext()):
+            from media_library.references import bind_private_import_images
+            with (
+                interactive_html.production_interactive_html_import_scope() if production_scope else nullcontext(),
+                bind_private_import_images(page, locked_job.job_id, resolved_objs_in_lock.values())
+                if html_embeds and locked_manifest else nullcontext(),
+            ):
                 # add_child() saves the model before save_revision() can bind its user.
                 with page.interactive_html_write_as(actor) if html_embeds else nullcontext():
                     parent_page.add_child(instance=page)

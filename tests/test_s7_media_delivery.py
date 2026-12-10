@@ -21,6 +21,14 @@ from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import Collection, Locale, Page, Site
 
 
+ACCEL_STORAGES = {
+    "default": {
+        "BACKEND": "media_library.storage.ProtectedRustFSStorage",
+        "OPTIONS": {"bucket_name": "test-default", "endpoint_url": "http://unit-test.invalid"},
+    },
+}
+
+
 def create_dummy_png(name="test.png", width=10, height=10):
     """生成符合 Wagtail / Willow 校验的合法最小 PNG 字节流文件"""
     buf = io.BytesIO()
@@ -240,8 +248,15 @@ class S7MediaDeliveryTests(TestCase):
         req = self.factory.get(f"/media-gateway/image/{img.public_id}/", HTTP_HOST="localhost")
         req.user = AnonymousUser()
 
-        # 开启 USE_X_ACCEL_REDIRECT 模式
-        with override_settings(USE_X_ACCEL_REDIRECT=True):
+        # A local file must not be handed to the default bucket's Nginx location.
+        with override_settings(USE_X_ACCEL_REDIRECT=True, S3_BUCKET=""):
+            res = serve_media_asset(req, "image", img.public_id)
+            self.assertEqual(res.status_code, 200)
+            self.assertNotIn("X-Accel-Redirect", res)
+            self.assertTrue(b"".join(res.streaming_content))
+
+        # Exercise Nginx header construction without dialing an S3 shared service here.
+        with override_settings(USE_X_ACCEL_REDIRECT=True, S3_BUCKET="test-default", STORAGES=ACCEL_STORAGES):
             res = serve_media_asset(req, "image", img.public_id)
             self.assertEqual(res.status_code, 200)
             self.assertIn("X-Accel-Redirect", res)
@@ -268,7 +283,7 @@ class S7MediaDeliveryTests(TestCase):
         req = self.factory.get(f"/media-gateway/rendition/{rendition.id}/", HTTP_HOST="localhost")
         req.user = AnonymousUser()
 
-        with override_settings(USE_X_ACCEL_REDIRECT=True):
+        with override_settings(USE_X_ACCEL_REDIRECT=True, S3_BUCKET="test-default", STORAGES=ACCEL_STORAGES):
             res = serve_rendition_asset(req, rendition.id)
             self.assertEqual(res.status_code, 200)
             accel = res["X-Accel-Redirect"]

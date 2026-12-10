@@ -344,7 +344,8 @@ def job_detail_view(request, job_id: uuid.UUID):
 def job_asset_upload_view(request, job_id: uuid.UUID):
     try:
         # Session CSRF checks can themselves parse multipart and spool a file.
-        # Check ownership and trial eligibility before reading the request body.
+        # Check ownership, trial eligibility and private storage before any upload body
+        # (including the first Base64 chunk) can be staged.
         actor, site, _ = _enforce_auth_and_csrf(request, require_csrf_for_session=False)
         job = ImportJob.objects.filter(job_id=job_id, actor=actor).first()
         trial_manifest = ensure_import_job_accepts_media(actor=actor, site=site, job=job)

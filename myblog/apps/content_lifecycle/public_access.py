@@ -49,7 +49,7 @@ def _get_nested_site_root_paths_strict(site: Site) -> list[str]:
     return nested
 
 
-def _match_site_strict_for_request(request: Any) -> Site | None:
+def _match_site_strict_for_request(request: Any, *, exact_port: bool = False) -> Site | None:
     """严格按请求 Host/Port 匹配已配置 Site，绝不向默认站点静默回退。"""
     raw_host = request._get_raw_host() if hasattr(request, "_get_raw_host") else (
         request.get_host() if hasattr(request, "get_host") else ""
@@ -70,6 +70,8 @@ def _match_site_strict_for_request(request: Any) -> Site | None:
     for s in matched:
         if int(getattr(s, "port", 80)) == port:
             return s
+    if exact_port:
+        return None
     if len(matched) == 1:
         return matched[0]
     for s in matched:
@@ -83,6 +85,7 @@ def resolve_public_site_for_request(
     *,
     page: Any = None,
     site: Site | None = None,
+    exact_port: bool = False,
 ) -> Site | None:
     """
     Fail-Closed 站点解析：
@@ -93,7 +96,7 @@ def resolve_public_site_for_request(
     try:
         req_site = site
         if req_site is None and request is not None:
-            req_site = _match_site_strict_for_request(request)
+            req_site = _match_site_strict_for_request(request, exact_port=exact_port)
             if req_site is None:
                 return None
 

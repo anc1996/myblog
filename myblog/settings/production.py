@@ -49,6 +49,11 @@ if _content_ai_encryption_keys:
 # 生产静态目录独立落入 gitignored 的 staticfiles/，避免污染源码 static/ 目录
 STATIC_ROOT = Path(_prod_env("DJANGO_STATIC_ROOT") or str(BASE_DIR / "staticfiles"))
 MEDIA_ROOT = Path(_prod_env("DJANGO_MEDIA_ROOT") or str(BASE_DIR / "media"))
+PRIVATE_MEDIA_ROOT = Path(_prod_env("PRIVATE_MEDIA_ROOT") or MEDIA_ROOT.with_name(".private_media")).absolute()
+S3_PRIVATE_BUCKET = _prod_env("S3_PRIVATE_BUCKET")
+S3_PRIVATE_ACCESS_KEY_ID = _prod_env("S3_PRIVATE_ACCESS_KEY_ID")
+S3_PRIVATE_SECRET_ACCESS_KEY = _prod_env("S3_PRIVATE_SECRET_ACCESS_KEY")
+MYBLOG_REQUIRE_PRIVATE_MEDIA_S3 = True
 
 # ManifestStaticFilesStorage is recommended in production, to prevent
 # outdated JavaScript / CSS assets being served from cache

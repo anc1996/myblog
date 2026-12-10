@@ -334,6 +334,10 @@ class BlogPage(CustomBasePage):
         if any(not block.validate_value(value).is_valid for value in values):
             raise InteractiveHTMLUnavailable("交互式 HTML 正文未通过审核。")
 
+    def private_image_page_is_protected(self):
+        # Only the content of this snapshot authorizes a private image binding.
+        return has_interactive_html(self.body)
+
     def can_publish_interactive_html(self, user, *, revision=None) -> bool:
         """Controlled public release: only an active superuser with approved HTML blocks."""
         if not interactive_html_public_enabled() or self.alias_of_id:
@@ -349,16 +353,19 @@ class BlogPage(CustomBasePage):
         if revision is not None:
             if getattr(revision, "approved_go_live_at", None) is not None:
                 return False
-            try:
-                target = revision.as_object()
-            except Exception:
-                return False
+            if getattr(self, "_strict_publish_revision_id", None) != revision.pk:
+                try:
+                    target = revision.as_object()
+                except Exception:
+                    return False
         elif self.go_live_at is not None:
             return False
-        if has_interactive_html(target.intro):
+        if target.go_live_at is not None or has_interactive_html(target.intro):
             return False
         block = self._meta.get_field("body").stream_block.child_blocks["interactive_html"]
         values = list(interactive_html_values(target.body))
+        if not values:
+            return False
         if any(not block.validate_value(value).is_valid for value in values):
             return False
         return True
@@ -434,22 +441,33 @@ class BlogPage(CustomBasePage):
         raw_intro = self.intro
         raw_body = self.body
         actor = self._resolve_interactive_html_actor()
+        from media_library.references import validate_page_image_refs
+
+        revoking = (
+            not self._state.adding and not self.live and self.live_revision_id is None
+            and set(kwargs.get("update_fields") or ()) == {"live", "live_revision", "has_unpublished_changes", "expired"}
+        )
         if self._state.adding:
             self._guard_interactive_html_write(actor)
         with transaction.atomic():
             if not self._state.adding:
                 Page.objects.select_for_update().filter(pk=self.pk).exists()
-                self._guard_interactive_html_write(actor)
+                if not revoking:
+                    self._guard_interactive_html_write(actor)
+            if not revoking:
+                validate_page_image_refs(self, self.collect_media_references(), protected=self.private_image_page_is_protected())
             if clean:
                 if self.live:
                     self.full_clean()
                 else:
                     self.minimal_clean()
             try:
+                self._private_images_checked_before_dehydration = True
                 self.intro = []
                 self.body = []
                 return super().save(clean=False, *args, **kwargs)
             finally:
+                self._private_images_checked_before_dehydration = False
                 self.intro = raw_intro
                 self.body = raw_body
 
@@ -485,11 +503,18 @@ class BlogPage(CustomBasePage):
             store = None
             try:
                 store = MongoContentStore()
+                seen_fields = set()
                 for item in pointers_list:
                     doc_uuid = UUID(item["document_uuid"])
                     field_name = item["field_name"]
                     version_id = item["version_id"]
                     expected_hash = item.get("content_hash")
+                    if (
+                        doc_uuid != obj.document_uuid or field_name not in {"intro", "body"}
+                        or field_name in seen_fields or not expected_hash
+                    ):
+                        raise InteractiveHTMLUnavailable("外置版本指针不属于当前页面或存在重复字段。")
+                    seen_fields.add(field_name)
 
                     res = store.get_field_version(
                         document_uuid=doc_uuid,
@@ -510,7 +535,10 @@ class BlogPage(CustomBasePage):
                 if store:
                     store.close()
 
-        obj._protected_interactive_html_revision = content_dict.get("_contains_interactive_html") is True
+        marker = content_dict.get("_contains_interactive_html")
+        if marker is not None and marker is not obj.private_image_page_is_protected():
+            raise InteractiveHTMLUnavailable("交互式 HTML 版本标记与已水合的正文不一致。")
+        obj._protected_interactive_html_revision = obj.private_image_page_is_protected()
         obj._hydrated_from_revision = True
         return obj
 
@@ -538,7 +566,8 @@ class BlogPage(CustomBasePage):
 
         # 安全防线：严禁原地覆写已上线的正式版本或排期发布版本
         if overwrite_revision:
-            if (overwrite_revision.id == self.live_revision_id
+            if (contains_interactive_html
+                    or overwrite_revision.id == self.live_revision_id
                     or overwrite_revision.approved_go_live_at is not None
                     or self._revision_has_interactive_html(overwrite_revision)):
                 overwrite_revision = None
@@ -647,6 +676,13 @@ class BlogPage(CustomBasePage):
                 content_dict["intro"] = []
                 content_dict["body"] = []
                 content_dict["_contains_interactive_html"] = contains_interactive_html
+                if private_images := getattr(revision, "_validated_private_images", ()):
+                    content_dict["_private_image_bindings"] = {
+                        "page": self.pk, "document": str(self.document_uuid),
+                        "images": sorted(str(uid) for uid in private_images),
+                    }
+                else:
+                    content_dict.pop("_private_image_bindings", None)
                 revision.content = content_dict
                 revision.save(update_fields=["content"])
 

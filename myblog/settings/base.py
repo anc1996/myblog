@@ -263,6 +263,12 @@ MEDIA_URL = "/media/"
 # ==============================================================================
 
 _s3_bucket = _database_env.get("S3_BUCKET")
+S3_BUCKET = _s3_bucket or ""
+S3_PRIVATE_BUCKET = (_database_env.get("S3_PRIVATE_BUCKET") or "").strip()
+S3_PRIVATE_ACCESS_KEY_ID = _database_env.get("S3_PRIVATE_ACCESS_KEY_ID") or ""
+S3_PRIVATE_SECRET_ACCESS_KEY = _database_env.get("S3_PRIVATE_SECRET_ACCESS_KEY") or ""
+PRIVATE_MEDIA_ROOT = Path(_database_env.get("PRIVATE_MEDIA_ROOT") or MEDIA_ROOT.with_name(".private_media")).absolute()
+MYBLOG_REQUIRE_PRIVATE_MEDIA_S3 = False
 if _s3_bucket:
     STORAGES = {
         "default": {
@@ -272,7 +278,7 @@ if _s3_bucket:
                 "endpoint_url": _database_env.get("S3_ENDPOINT_URL", "http://127.0.0.1:9000"),
                 "access_key": _database_env.get("S3_ACCESS_KEY_ID"),
                 "secret_key": _database_env.get("S3_SECRET_ACCESS_KEY"),
-                "region_name": _database_env.get("S3_REGION", "us-east-1"),
+                "region_name": _database_env.get("S3_REGION_NAME") or _database_env.get("S3_REGION", "us-east-1"),
                 "file_overwrite": False,
                 "default_acl": None,
                 "querystring_auth": False,
@@ -287,7 +293,7 @@ if _s3_bucket:
 else:
     STORAGES = {
         "default": {
-            "BACKEND": "django.core.files.storage.FileSystemStorage",
+            "BACKEND": "media_library.storage.ControlledFileSystemStorage",
         },
         "staticfiles": {
             "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",

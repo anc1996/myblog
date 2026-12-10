@@ -9,7 +9,9 @@ content_lifecycle.management.commands.reconcile_cross_storage
    只有明确传入 --force-delete 时，才调取 S3 擦除底层文件并清理记录。
 """
 
-from django.core.management.base import BaseCommand
+import json
+
+from django.core.management.base import BaseCommand, CommandError
 from content_lifecycle.reconciliation import CrossStorageReconciler
 
 
@@ -17,6 +19,7 @@ class Command(BaseCommand):
     help = "跨存储（PostgreSQL + MongoDB + RustFS + Discovery）数据一致性对账与受控清理引擎"
 
     def add_arguments(self, parser):
+        parser.add_argument("--audit-private-media", action="store_true", help="只读对账私有图片、派生图和 SQL 引用")
         parser.add_argument(
             "--audit",
             action="store_true",
@@ -51,6 +54,11 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        if options["audit_private_media"]:
+            if options["force_delete"] or options["clean_mongo_gc"] or options["clean_orphan_media"] or options["audit"]:
+                raise CommandError("--audit-private-media 必须独立运行，不允许与其他对账或清理模式混用。")
+            self.stdout.write(json.dumps(CrossStorageReconciler.audit_private_media(), ensure_ascii=False, indent=2))
+            return
         audit_only = not (options["clean_mongo_gc"] or options["clean_orphan_media"])
 
         # 1. 默认或显式执行四方一致性审计

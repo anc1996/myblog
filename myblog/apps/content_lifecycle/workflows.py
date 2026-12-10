@@ -34,19 +34,29 @@ def publish_approved_revision(workflow_state: Any, user: Any = None) -> None:
       * 严格优先绑定 task_state.revision_id；
       * 只有在非页面或老旧数据缺失 revision_id 时，才安全兜底回退。
     """
+    from django.core.exceptions import PermissionDenied
     from django.db import transaction
+    from wagtail.models import Page, Revision
+    from media_library.references import page_has_indexed_private_images
 
     with transaction.atomic():
+        content_obj = workflow_state.content_object
+        if isinstance(content_obj, Page):
+            content_obj = Page.objects.select_for_update().get(pk=content_obj.pk).specific
         task_state = workflow_state.current_task_state
         target_revision = None
         # 核心防篡改：核验任务绑定的送审版本号
         if task_state and getattr(task_state, "revision_id", None):
-            from wagtail.models import Revision
-            target_revision = Revision.objects.filter(id=task_state.revision_id).first()
+            target_revision = Revision.objects.for_instance(content_obj).filter(id=task_state.revision_id).first()
+            if not target_revision or task_state.workflow_state_id != workflow_state.pk:
+                raise PermissionDenied("审批版本已丢失或不属于当前审批页面。")
 
         # 兜底回退：若未记录 revision_id（如老数据），取最新版本
         if not target_revision:
-            content_obj = workflow_state.content_object
+            if isinstance(content_obj, Page):
+                protected = getattr(content_obj, "has_protected_interactive_html", None)
+                if (protected and protected(include_live=True)) or page_has_indexed_private_images(content_obj):
+                    raise PermissionDenied("受保护页面缺少经审批的确切版本，禁止回退至最新版。")
             target_revision = getattr(content_obj, "latest_revision", None) or content_obj.get_latest_revision()
 
         if not target_revision:

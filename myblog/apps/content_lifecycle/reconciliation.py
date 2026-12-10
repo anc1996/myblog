@@ -61,6 +61,7 @@ class CrossStorageReconciler:
         from datetime import datetime, timezone, timedelta
         from media_library.models import CustomImage, CustomDocument, Audio, Video
         from media_library.references import MediaReferenceTracker
+        from media_library.storage import has_private_media_prefix
 
         now = datetime.now(timezone.utc)
         cutoff = now - timedelta(days=grace_period_days)
@@ -90,6 +91,10 @@ class CrossStorageReconciler:
 
         for model_cls, asset_type in models_to_check:
             for item in model_cls.objects.all():
+                file_obj = getattr(item, "file", None)
+                file_name = file_obj.name if file_obj else ""
+                if has_private_media_prefix(file_name) or has_private_media_prefix(getattr(item, "storage_key", "")):
+                    continue  # Private objects, including malformed reserved keys, are audit-only.
                 public_id = getattr(item, "public_id", None)
                 if not public_id:
                     continue
@@ -105,8 +110,6 @@ class CrossStorageReconciler:
                     if created_at and created_at > cutoff:
                         continue
 
-                    file_obj = getattr(item, "file", None)
-                    file_name = file_obj.name if file_obj else ""
                     file_size = 0
                     if file_obj:
                         try:
@@ -142,6 +145,120 @@ class CrossStorageReconciler:
             "candidates": candidates,
             "purged_count": len(purged),
             "purged": purged,
+        }
+
+    @classmethod
+    def audit_private_media(cls) -> dict[str, Any]:
+        """List reserved keys in both roles and compare with SQL; never modify either store."""
+        from django.core.files.storage import default_storage
+        from django.db.models import Q
+        from django.utils import timezone
+        from wagtail.models import Revision
+
+        from markdown_import.models import ImportAsset, ImportJobStatus
+        from media_library.models import CustomImage, CustomRendition, MediaReferenceRecord, VisibilityChoices
+        from media_library.storage import (
+            ProtectedRustFSStorage, has_private_media_prefix, is_private_media_key,
+            private_original_parts, private_rendition_image_id,
+        )
+
+        def reserved_keys(storage):
+            if isinstance(default_storage, ProtectedRustFSStorage):
+                prefix = storage._normalize_name("p").rstrip("/") + "/"
+                paginator = storage.connection.meta.client.get_paginator("list_objects_v2")
+                location_length = len(prefix) - len("p/")
+                for result in paginator.paginate(Bucket=storage.bucket_name, Prefix=prefix):
+                    yield from (obj["Key"][location_length:] for obj in result.get("Contents", ()))
+            else:
+                from os import walk
+                from pathlib import Path
+                # Never follow symlinked directories or use them as proof of a present object.
+                root = Path(storage.location)
+                start = root / "p"
+                def raise_walk_error(exc):
+                    if not isinstance(exc, FileNotFoundError):
+                        raise exc
+
+                if not start.is_symlink():
+                    for directory, _dirs, names in walk(start, followlinks=False, onerror=raise_walk_error):
+                        for name in names:
+                            path = Path(directory) / name
+                            if not path.is_symlink():
+                                yield path.relative_to(root).as_posix()
+
+        backend = default_storage.private_backend()
+        actual = {("private", key) for key in reserved_keys(backend)}
+        actual |= {("default", key) for key in reserved_keys(default_storage)}
+        expected = set()
+        anomalies = []
+        staging_active = []
+        staging_expired = []
+        images = {
+            image.public_id: image for image in
+            CustomImage.objects.filter(file__startswith="p/").only("file", "public_id", "visibility", "storage_key").iterator()
+        }
+        for image in images.values():
+            name = image.file.name
+            expected.add(("private", name))
+            parts = private_original_parts(name)
+            if not parts or parts[1] != image.public_id.hex or image.visibility != VisibilityChoices.RESTRICTED:
+                anomalies.append(("original", str(image.public_id), name))
+            if image.storage_key and image.storage_key != name:
+                anomalies.append(("original_storage_key", str(image.public_id), name))
+
+        renditions = CustomRendition.objects.filter(Q(file__startswith="p/") | Q(image__file__startswith="p/")).select_related("image")
+        for rendition in renditions.iterator():
+            name = rendition.file.name
+            if has_private_media_prefix(name):
+                expected.add(("private", name))
+            image = rendition.image
+            if (private_original_parts(image.file.name) is None
+                    or private_original_parts(image.file.name)[1] != image.public_id.hex
+                    or private_rendition_image_id(name) != image.public_id.hex
+                    or rendition.get_upload_to(name) != name):
+                anomalies.append(("rendition_parent_or_key", rendition.pk, name))
+
+        now = timezone.now()
+        active_statuses = (ImportJobStatus.UPLOADING, ImportJobStatus.READY, ImportJobStatus.PREPARING,
+                           ImportJobStatus.RETRYABLE_FAILED)
+        ledger = ImportAsset.objects.filter(
+            Q(object_key__startswith="p/") | Q(target_public_id__in=images),
+        ).select_related("job")
+        for row in ledger.iterator():
+            image = images.get(row.target_public_id)
+            name = row.object_key
+            if (not image or name != image.file.name
+                    or private_original_parts(name) != (row.job.job_id.hex, image.public_id.hex)):
+                anomalies.append(("import_asset", row.pk, name))
+            if row.is_staging:
+                active = row.job.expires_at > now and row.job.status in active_statuses
+                (staging_active if active else staging_expired).append(("private", name, row.pk))
+            elif image and not MediaReferenceRecord.objects.filter(
+                asset_type="image", asset_id=image.public_id, page_id=row.job.result_page_id,
+            ).exists():
+                anomalies.append(("finalized_import_without_page_reference", row.pk, name))
+
+        pages_by_asset = {}
+        refs = MediaReferenceRecord.objects.filter(asset_type="image", asset_id__in=images)
+        for ref in refs.iterator():
+            pages_by_asset.setdefault(ref.asset_id, set()).add(ref.page_id)
+            if not (
+                Page.objects.filter(pk=ref.page_id).exists() and
+                Revision.objects.page_revisions().filter(pk=ref.revision_id, object_id=str(ref.page_id)).exists()
+            ):
+                anomalies.append(("reference_page_or_revision", ref.pk, str(ref.asset_id)))
+        for asset_id, page_ids in pages_by_asset.items():
+            if len(page_ids) > 1:
+                anomalies.append(("reference_multiple_pages", str(asset_id), sorted(page_ids)))
+        for role, key in sorted(actual):
+            if role == "default" or not is_private_media_key(key):
+                anomalies.append(("unexpected_reserved_key", role, key))
+        return {
+            "missing_objects": sorted(expected - actual),
+            "objects_without_sql_row": sorted(actual - expected),
+            "active_staging": staging_active,
+            "expired_staging": staging_expired,
+            "association_anomalies": anomalies,
         }
 
 

@@ -11,6 +11,7 @@ myblog 三端联合备份与隔离恢复演练工具（PostgreSQL 18 + MongoDB 9
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -36,6 +37,19 @@ if str(ROOT_DIR) not in sys.path:
 
 POSTGRES_CONTAINER = "myblog-services-postgres-1"
 MONGO_CONTAINER = "myblog-services-mongo-1"
+_BACKUP_VERSION = 2
+_BACKUP_MANIFEST = "backup_manifest.json"
+_DEFAULT_PRIVATE_DRILL_BUCKET = "myblog-private-drill-tmp"
+_PRIVATE_BUCKET_SENTINEL = ".myblog-private-media-sentinel"
+_STORAGE_KEY_COLUMNS = (
+    ("media_library_customimage", "file"),
+    ("media_library_customimage", "storage_key"),
+    ("media_library_customrendition", "file"),
+    ("media_library_customdocument", "storage_key"),
+    ("media_library_audio", "storage_key"),
+    ("media_library_video", "storage_key"),
+    ("media_library_mediasubtitletrack", "storage_key"),
+)
 _FORBIDDEN_RESTORE_TARGETS = {
     "myblog_dev",
     "myblog-dev",
@@ -106,6 +120,8 @@ def assert_safe_drill_targets(
     target_pg: str,
     target_mongo: str,
     target_bucket: str,
+    source_private_bucket: str = "",
+    target_private_bucket: str | None = None,
 ) -> None:
     """Fail-Closed 隔离校验：演练恢复目标必须是非生产、非开发、非暂存、非源库的独立名称。"""
     for src_label, src_val, pattern in (
@@ -117,24 +133,42 @@ def assert_safe_drill_targets(
         if not pattern.fullmatch(src_clean):
             raise ValueError(f"{src_label} ({src_val!r}) 包含非法字符或不符合标识符规范")
 
-    for label, val, src in (
-        ("target_pg", target_pg, source_pg),
-        ("target_mongo", target_mongo, source_mongo),
-        ("target_bucket", target_bucket, source_bucket),
+    _assert_source_buckets(source_bucket, source_private_bucket)
+    source_buckets = {source_bucket, source_private_bucket}
+    for label, val, pattern, protected in (
+        ("target_pg", target_pg, _SAFE_DB_IDENT_RE, {source_pg.strip()}),
+        ("target_mongo", target_mongo, _SAFE_DB_IDENT_RE, {source_mongo.strip()}),
+        ("target_bucket", target_bucket, _SAFE_BUCKET_IDENT_RE, source_buckets),
+        ("target_private_bucket", target_private_bucket, _SAFE_BUCKET_IDENT_RE, source_buckets | {target_bucket}),
     ):
-        cleaned = (val or "").strip()
-        lower = cleaned.lower()
-        if not cleaned:
-            raise ValueError(f"{label} 不能为空")
-        ident_re = _SAFE_BUCKET_IDENT_RE if label == "target_bucket" else _SAFE_DB_IDENT_RE
-        if not ident_re.fullmatch(cleaned):
-            raise ValueError(f"{label} ({cleaned!r}) 仅允许安全标识符字符，禁止连接串/URI/特殊字符")
-        if lower == (src or "").strip().lower():
-            raise ValueError(f"{label} ({cleaned}) 不得与源库/源桶相同")
+        if label == "target_private_bucket" and val is None:
+            continue
+        if not pattern.fullmatch(val or ""):
+            raise ValueError(f"{label} ({val!r}) 仅允许安全标识符字符，禁止连接串/URI/特殊字符")
+        lower = val.lower()
+        protected_lower = {p.lower() for p in protected if p}
+        if lower in protected_lower:
+            raise ValueError(f"{label} ({val}) 不得与源库、源桶或其他演练桶相同")
         if lower in _FORBIDDEN_RESTORE_TARGETS or "prod" in lower or "wagtailblog" in lower:
-            raise ValueError(f"{label} ({cleaned}) 命中受保护目标黑名单，拒绝覆盖恢复")
+            raise ValueError(f"{label} ({val}) 命中受保护目标黑名单，拒绝覆盖恢复")
         if "drill" not in lower:
-            raise ValueError(f"{label} ({cleaned}) 必须显式包含 'drill' 标识以防止误写业务库")
+            raise ValueError(f"{label} ({val}) 必须显式包含 'drill' 标识以防止误写业务库")
+
+
+def _assert_source_buckets(default: str, private: str) -> None:
+    if not _SAFE_BUCKET_IDENT_RE.fullmatch(default):
+        raise ValueError(f"S3_BUCKET ({default!r}) 不符合桶名规范")
+    if private and (private == default or not _SAFE_BUCKET_IDENT_RE.fullmatch(private)):
+        raise ValueError("S3_PRIVATE_BUCKET 必须是独立于 S3_BUCKET 的合法桶名")
+
+
+def _s3_role(key: str) -> str:
+    return "private" if key.startswith(("p/o/", "p/r/")) else "default"
+
+
+def _s3_key_allowed_in_bucket(key: str, role: str) -> bool:
+    # 应用用这个桶级探针验证匿名访问被拒绝；它不改变 SQL 媒体引用的前缀规则。
+    return _s3_role(key) == role or (role == "private" and key == _PRIVATE_BUCKET_SENTINEL)
 
 
 def _sha256_file(path: Path) -> str:
@@ -197,13 +231,18 @@ def _calculate_payload_hash(payload: Any) -> str:
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
 
-def _make_s3_client(cfg: dict[str, str]):
+def _make_s3_client(cfg: dict[str, str], role: str = "default"):
+    access_key = cfg.get("S3_ACCESS_KEY_ID", "")
+    secret_key = cfg.get("S3_SECRET_ACCESS_KEY", "")
+    if role == "private":
+        access_key = cfg.get("S3_PRIVATE_ACCESS_KEY_ID") or access_key
+        secret_key = cfg.get("S3_PRIVATE_SECRET_ACCESS_KEY") or secret_key
     return boto3.client(
         "s3",
         endpoint_url=cfg.get("S3_ENDPOINT_URL", "http://127.0.0.1:9000"),
-        aws_access_key_id=cfg.get("S3_ACCESS_KEY_ID", ""),
-        aws_secret_access_key=cfg.get("S3_SECRET_ACCESS_KEY", ""),
-        region_name=cfg.get("S3_REGION", "us-east-1"),
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name=cfg.get("S3_REGION_NAME") or cfg.get("S3_REGION") or "us-east-1",
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
     )
 
@@ -365,11 +404,76 @@ def _mongo_client(cfg: dict[str, str]) -> MongoClient:
     )
 
 
+def _read_pg_storage_keys(cur) -> list[str]:
+    keys = []
+    existing_tables = {}
+    for table, column in _STORAGE_KEY_COLUMNS:
+        if table not in existing_tables:
+            cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
+            existing_tables[table] = bool(cur.fetchone()[0])
+        if existing_tables[table]:
+            cur.execute(sql.SQL("SELECT {column} FROM {table} WHERE {column} <> ''").format(
+                column=sql.Identifier(column), table=sql.Identifier("public", table),
+            ))
+            keys.extend(str(row[0]) for row in cur.fetchall())
+    return keys
+
+
+def _require_private_bucket(keys: list[str], private_bucket: str, default_bucket: str) -> None:
+    if (not private_bucket or private_bucket == default_bucket) and any(_s3_role(key) == "private" for key in keys):
+        raise ValueError("PostgreSQL 快照引用了 p/o/ 或 p/r/ 私有对象，必须配置独立的 S3_PRIVATE_BUCKET")
+
+
+def _read_s3_object(s3, bucket: str, key: str) -> tuple[bytes, str]:
+    resp = s3.get_object(Bucket=bucket, Key=key)
+    with closing(resp["Body"]) as stream:
+        body = stream.read()
+    return body, str(resp.get("ContentType") or "")
+
+
+def _backup_s3_bucket(s3, bucket: str, role: str, s3_dir: Path) -> dict[str, Any]:
+    s3_dir.mkdir(mode=0o700, parents=True)
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for obj in page.get("Contents", []) or []:
+            key = str(obj["Key"])
+            if not _s3_key_allowed_in_bucket(key, role):
+                raise ValueError(f"S3 对象键位于错误的桶角色 {role}: {key}")
+            rel = _safe_s3_rel_path(key)
+            if key in seen:
+                raise ValueError(f"S3 对象键重复: {role}/{key}")
+            seen.add(key)
+            local_obj = _resolve_under_base(s3_dir, rel)
+            local_obj.parent.mkdir(parents=True, exist_ok=True)
+            body, content_type = _read_s3_object(s3, bucket, key)
+            if len(body) != obj["Size"]:
+                raise ValueError(f"S3 对象大小与清单不符: {role}/{key}")
+            local_obj.write_bytes(body)
+            items.append({
+                "key": key,
+                "rel_path": PurePosixPath(*rel.parts).as_posix(),
+                "size": len(body),
+                "content_type": content_type,
+                "sha256": hashlib.sha256(body).hexdigest(),
+            })
+    return {"bucket": bucket, "object_count": len(items), "total_bytes": sum(it["size"] for it in items), "objects": items}
+
+
+def _publish_backup_manifest(backup_dir: Path, manifest: dict[str, Any]) -> None:
+    # 轮转只识别最终文件名；避免中途中断时把写了一半的清单当作成功。
+    pending = backup_dir / f".{_BACKUP_MANIFEST}.tmp"
+    with pending.open("x", encoding="utf-8") as fp:
+        json.dump(manifest, fp, ensure_ascii=False, indent=2)
+    pending.replace(backup_dir / _BACKUP_MANIFEST)
+
+
 def run_backup(
     *,
     env_file: Path | str,
     backup_dir: Path,
     backend: str = "auto",
+    publish_manifest: bool = True,
 ) -> dict[str, Any]:
     """只读备份 PostgreSQL（custom dump）、MongoDB（gzip archive）与 RustFS 全量对象到 backup_dir。"""
     cfg = load_env_config(env_file)
@@ -379,19 +483,28 @@ def run_backup(
     src_pg = cfg["POSTGRES_DB"]
     src_mongo = cfg["MONGO_NAME"]
     src_bucket = cfg["S3_BUCKET"]
+    src_private_bucket = cfg.get("S3_PRIVATE_BUCKET", "").strip()
 
     backup_dir = Path(backup_dir)
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    s3_dir = backup_dir / "s3_objects"
-    s3_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if backup_dir.is_symlink() or any(backup_dir.iterdir()):
+        raise ValueError("备份目录必须为空且不能是符号链接，拒绝覆盖已有备份")
 
-    # 1. PostgreSQL pg_dump (-Fc) 流式输出到本地
+    # 1. 让引用对账与 pg_dump 使用同一个 MVCC 快照，避免并发上传漏检。
     pg_dump_path = backup_dir / "postgres.dump"
     pg_cmd, pg_env = build_pg_dump_command(cfg, source_pg=src_pg, backend=resolved_backend)
-    with pg_dump_path.open("wb") as fp:
-        pg_proc = subprocess.run(pg_cmd, env=pg_env, stdout=fp, stderr=subprocess.PIPE, check=False)
-    if pg_proc.returncode != 0:
-        raise RuntimeError(f"pg_dump failed: {pg_proc.stderr.decode('utf-8', 'replace')}")
+    with _pg_connect(cfg, src_pg) as conn, conn.transaction(), conn.cursor() as cur:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        cur.execute("SELECT pg_export_snapshot()")
+        snapshot_id = cur.fetchone()[0]
+        storage_keys = _read_pg_storage_keys(cur)
+        _require_private_bucket(storage_keys, src_private_bucket, src_bucket)
+        _assert_source_buckets(src_bucket, src_private_bucket)
+        pg_cmd.insert(-1, f"--snapshot={snapshot_id}")
+        with pg_dump_path.open("xb") as fp:
+            pg_proc = subprocess.run(pg_cmd, env=pg_env, stdout=fp, stderr=subprocess.PIPE, check=False)
+        if pg_proc.returncode != 0:
+            raise RuntimeError(f"pg_dump failed: {pg_proc.stderr.decode('utf-8', 'replace')}")
 
     # 2. MongoDB mongodump (--archive --gzip) 流式输出到本地
     mongo_dump_path = backup_dir / "mongo.archive.gz"
@@ -401,53 +514,29 @@ def run_backup(
     if m_proc.returncode != 0:
         raise RuntimeError(f"mongodump failed: {m_proc.stderr.decode('utf-8', 'replace')}")
 
-    # 3. RustFS S3 全量对象下载与 SHA-256 记录
-    s3 = _make_s3_client(cfg)
-    paginator = s3.get_paginator("list_objects_v2")
-    s3_items: list[dict[str, Any]] = []
-    seen_rel_paths: set[str] = set()
-    for page in paginator.paginate(Bucket=src_bucket):
-        for obj in page.get("Contents", []) or []:
-            key = str(obj["Key"])
-            rel = _safe_s3_rel_path(key)
-            rel_posix = PurePosixPath(*rel.parts).as_posix()
-            if rel_posix in seen_rel_paths:
-                raise ValueError(f"检测到 S3 备份相对路径冲突: {rel_posix}")
-            seen_rel_paths.add(rel_posix)
-            local_obj = _resolve_under_base(s3_dir, rel)
-            local_obj.parent.mkdir(parents=True, exist_ok=True)
-            resp = s3.get_object(Bucket=src_bucket, Key=key)
-            body = resp["Body"].read()
-            content_type = str(resp.get("ContentType") or "")
-            local_obj.write_bytes(body)
-            item_entry: dict[str, Any] = {
-                "key": key,
-                "rel_path": rel_posix,
-                "size": len(body),
-                "sha256": hashlib.sha256(body).hexdigest(),
-            }
-            if content_type:
-                item_entry["content_type"] = content_type
-            s3_items.append(item_entry)
+    # 3. 分桶下载，不允许用另一个桶中恰好同名的对象满足 SQL 引用。
+    buckets = {}
+    for role, name in (("default", src_bucket), ("private", src_private_bucket)):
+        if name:
+            buckets[role] = _backup_s3_bucket(_make_s3_client(cfg, role), name, role, backup_dir / "rustfs" / role)
+    keys_by_role = {role: {item["key"] for item in bucket["objects"]} for role, bucket in buckets.items()}
+    missing_keys = sorted({key for key in storage_keys if key not in keys_by_role.get(_s3_role(key), ())})
+    if missing_keys:
+        raise ValueError(f"S3 备份缺少 {len(missing_keys)} 个 PostgreSQL 引用对象: {missing_keys[:10]}")
 
-    s3_manifest = {
-        "bucket": src_bucket,
-        "object_count": len(s3_items),
-        "total_bytes": sum(it["size"] for it in s3_items),
-        "objects": s3_items,
-    }
-    (backup_dir / "s3_manifest.json").write_text(
-        json.dumps(s3_manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    s3_manifest_path = backup_dir / "s3_manifest.json"
+    s3_manifest_path.write_text(json.dumps({"version": _BACKUP_VERSION, "buckets": buckets},
+                                           ensure_ascii=False, indent=2), encoding="utf-8")
 
     manifest = {
+        "version": _BACKUP_VERSION,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "backend": resolved_backend,
         "source": {
             "postgres_db": src_pg,
             "mongo_db": src_mongo,
             "s3_bucket": src_bucket,
+            "s3_private_bucket": src_private_bucket,
         },
         "artifacts": {
             "postgres_dump": {
@@ -462,39 +551,72 @@ def run_backup(
             },
             "s3_manifest": {
                 "file": "s3_manifest.json",
-                "object_count": len(s3_items),
-                "total_bytes": s3_manifest["total_bytes"],
+                "sha256": _sha256_file(s3_manifest_path),
+                "object_count": sum(bucket["object_count"] for bucket in buckets.values()),
+                "total_bytes": sum(bucket["total_bytes"] for bucket in buckets.values()),
             },
         },
     }
-    (backup_dir / "backup_manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    _verify_backup_artifacts(backup_dir, manifest=manifest)
+    if publish_manifest:
+        _publish_backup_manifest(backup_dir, manifest)
     return manifest
 
 
-def _verify_backup_artifacts(backup_dir: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    manifest = json.loads((backup_dir / "backup_manifest.json").read_text(encoding="utf-8"))
-    s3_manifest = json.loads((backup_dir / "s3_manifest.json").read_text(encoding="utf-8"))
+def _s3_backup_root(backup_dir: Path, version: int, role: str) -> Path:
+    return backup_dir / "s3_objects" if version == 1 else backup_dir / "rustfs" / role
 
-    pg_meta = manifest["artifacts"]["postgres_dump"]
-    pg_path = backup_dir / pg_meta["file"]
-    if not pg_path.is_file() or _sha256_file(pg_path) != pg_meta["sha256"]:
-        raise ValueError("postgres.dump SHA-256 校验失败")
 
-    mongo_meta = manifest["artifacts"]["mongo_archive"]
-    mongo_path = backup_dir / mongo_meta["file"]
-    if not mongo_path.is_file() or _sha256_file(mongo_path) != mongo_meta["sha256"]:
-        raise ValueError("mongo.archive.gz SHA-256 校验失败")
+def _verify_backup_artifacts(
+    backup_dir: Path, *, manifest: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    if manifest is None:
+        manifest = json.loads((backup_dir / _BACKUP_MANIFEST).read_text(encoding="utf-8"))
+    version = manifest.get("version", 1)
+    if version not in (1, _BACKUP_VERSION):
+        raise ValueError(f"不支持的备份清单版本: {version!r}")
 
-    for item in s3_manifest.get("objects", []):
-        _safe_s3_rel_path(item["key"])
-        obj_path = _resolve_under_base(backup_dir / "s3_objects", item["rel_path"])
-        if not obj_path.is_file() or _sha256_file(obj_path) != item["sha256"]:
-            raise ValueError(f"S3 backup object checksum mismatch: {item['key']}")
+    artifacts = [("postgres_dump", "postgres.dump"), ("mongo_archive", "mongo.archive.gz")]
+    if version == _BACKUP_VERSION:
+        artifacts.append(("s3_manifest", "s3_manifest.json"))
+    for name, filename in artifacts:
+        meta = manifest["artifacts"][name]
+        path = _resolve_under_base(backup_dir, filename)
+        if meta["file"] != filename or not path.is_file() or _sha256_file(path) != meta["sha256"]:
+            raise ValueError(f"{filename} SHA-256 校验失败")
 
-    return manifest, s3_manifest
+    raw_s3 = json.loads(_resolve_under_base(backup_dir, "s3_manifest.json").read_text(encoding="utf-8"))
+    if raw_s3.get("version", 1) != version:
+        raise ValueError("备份与 S3 清单版本不一致")
+    if version == 1:
+        buckets = {"default": raw_s3}
+    else:
+        buckets = raw_s3["buckets"]
+        source = manifest["source"]
+        expected_buckets = {"default": source["s3_bucket"]}
+        if source["s3_private_bucket"]:
+            expected_buckets["private"] = source["s3_private_bucket"]
+        if {role: bucket["bucket"] for role, bucket in buckets.items()} != expected_buckets:
+            raise ValueError("S3 桶清单缺失或与备份记录不一致")
+
+    for role, bucket in buckets.items():
+        items = bucket["objects"]
+        seen: set[str] = set()
+        if bucket["object_count"] != len(items) or bucket["total_bytes"] != sum(it["size"] for it in items):
+            raise ValueError(f"S3 对象清单数量或大小不符: {role}")
+        for item in items:
+            key = item["key"]
+            rel = _safe_s3_rel_path(key).as_posix()
+            if not _s3_key_allowed_in_bucket(key, role) or key in seen or rel != item["rel_path"]:
+                raise ValueError(f"S3 对象清单中有错误的桶角色、重复键或路径: {role}/{key}")
+            seen.add(key)
+            obj_root = _s3_backup_root(backup_dir, version, role).relative_to(backup_dir)
+            obj_path = _resolve_under_base(backup_dir, obj_root / rel)
+            if (not obj_path.is_file() or obj_path.stat().st_size != item["size"]
+                    or _sha256_file(obj_path) != item["sha256"]):
+                raise ValueError(f"S3 backup object checksum mismatch: {role}/{key}")
+
+    return manifest, {"version": version, "buckets": buckets}
 
 
 def _snapshot_pg_summary(cfg: dict[str, str], dbname: str) -> dict[str, Any]:
@@ -524,19 +646,7 @@ def _snapshot_pg_summary(cfg: dict[str, str], dbname: str) -> dict[str, Any]:
                 cdict = raw_content if isinstance(raw_content, dict) else json.loads(raw_content)
                 for ptr in cdict.get("_external_field_pointers", []) or []:
                     pointers.append({"page_id": int(pid), **ptr})
-            storage_keys: list[str] = []
-            for tbl in (
-                "media_library_customimage",
-                "media_library_customdocument",
-                "media_library_audio",
-                "media_library_video",
-                "media_library_mediasubtitletrack",
-            ):
-                cur.execute("SELECT to_regclass(%s)", (f"public.{tbl}",))
-                if not cur.fetchone()[0]:
-                    continue
-                cur.execute(f"SELECT storage_key FROM {tbl} WHERE COALESCE(storage_key, '') <> ''")
-                storage_keys.extend(str(r[0]) for r in cur.fetchall())
+            storage_keys = _read_pg_storage_keys(cur)
     return {
         "total_pages": total_pages,
         "blog_total": blog_total,
@@ -550,6 +660,20 @@ def _snapshot_pg_summary(cfg: dict[str, str], dbname: str) -> dict[str, Any]:
     }
 
 
+def _cleanup_s3_bucket(s3, bucket: str) -> None:
+    try:
+        for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+            objs = [{"Key": o["Key"]} for o in (page.get("Contents") or [])]
+            if objs:
+                result = s3.delete_objects(Bucket=bucket, Delete={"Objects": objs})
+                if result.get("Errors"):
+                    raise RuntimeError(f"演练桶 {bucket} 有对象删除失败: {result['Errors']}")
+        s3.delete_bucket(Bucket=bucket)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "NoSuchBucket":
+            raise
+
+
 def _cleanup_drill_targets(
     cfg: dict[str, str],
     *,
@@ -559,6 +683,8 @@ def _cleanup_drill_targets(
     target_pg: str,
     target_mongo: str,
     target_bucket: str,
+    source_private_bucket: str = "",
+    target_private_bucket: str | None = None,
     backend: str = "docker",
 ) -> None:
     assert_safe_drill_targets(
@@ -568,31 +694,35 @@ def _cleanup_drill_targets(
         target_pg=target_pg,
         target_mongo=target_mongo,
         target_bucket=target_bucket,
+        source_private_bucket=source_private_bucket or cfg.get("S3_PRIVATE_BUCKET", "").strip(),
+        target_private_bucket=target_private_bucket,
     )
     if backend == "docker":
         _assert_local_docker_endpoints(cfg)
-    with _pg_connect(cfg, "postgres") as conn:
-        with conn.cursor() as cur:
+    # 一端失败也要尝试清理其他端；非“桶不存在”的错误不能伪报清理成功。
+    errors = []
+    try:
+        with _pg_connect(cfg, "postgres") as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
                 (target_pg,),
             )
             cur.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(target_pg)))
-    mc = _mongo_client(cfg)
+    except Exception as exc:
+        errors.append(exc)
     try:
-        mc.drop_database(target_mongo)
-    finally:
-        mc.close()
-    s3 = _make_s3_client(cfg)
-    try:
-        paginator = s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=target_bucket):
-            objs = [{"Key": o["Key"]} for o in (page.get("Contents") or [])]
-            if objs:
-                s3.delete_objects(Bucket=target_bucket, Delete={"Objects": objs})
-        s3.delete_bucket(Bucket=target_bucket)
-    except ClientError:
-        pass
+        with closing(_mongo_client(cfg)) as mc:
+            mc.drop_database(target_mongo)
+    except Exception as exc:
+        errors.append(exc)
+    for role, bucket in (("default", target_bucket), ("private", target_private_bucket)):
+        if bucket:
+            try:
+                _cleanup_s3_bucket(_make_s3_client(cfg, role), bucket)
+            except Exception as exc:
+                errors.append(exc)
+    if errors:
+        raise ExceptionGroup("演练目标清理失败", errors)
 
 
 def build_mongorestore_command(
@@ -656,7 +786,7 @@ def prune_old_backups(
             continue
         if prefix and not child.name.startswith(prefix):
             continue
-        if not (child / "backup_manifest.json").is_file():
+        if not (child / _BACKUP_MANIFEST).is_file():
             continue
         candidates.append(child)
     candidates.sort(key=lambda p: p.name, reverse=True)
@@ -667,6 +797,40 @@ def prune_old_backups(
     return removed
 
 
+def _require_private_drill_policy(s3, bucket: str) -> None:
+    # 新建桶使用默认私有 ACL；只接受明确的“未配置策略”，不把权限错误当作安全。
+    try:
+        s3.get_bucket_policy(Bucket=bucket)
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] == "NoSuchBucketPolicy":
+            return
+        raise
+    raise ValueError(f"私有演练桶 {bucket} 存在 bucket policy，拒绝写入")
+
+
+def _verify_restored_bucket(s3, bucket: str, items: list[dict[str, Any]], keys: list[str]) -> dict[str, Any]:
+    expected = {item["key"]: item["sha256"] for item in items}
+    restored: set[str] = set()
+    hash_mismatches = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for obj in page.get("Contents", []) or []:
+            key = obj["Key"]
+            restored.add(key)
+            if key in expected:
+                body, _ = _read_s3_object(s3, bucket, key)
+                if hashlib.sha256(body).hexdigest() != expected[key]:
+                    hash_mismatches.append(key)
+    return {
+        "expected_manifest_objects": len(expected),
+        "restored_bucket_objects": len(restored),
+        "referenced_storage_keys": len(keys),
+        "missing_referenced_keys": sorted(set(keys) - restored),
+        "missing_manifest_keys": sorted(expected.keys() - restored),
+        "extra_keys": sorted(restored - expected.keys()),
+        "hash_mismatch_keys": sorted(hash_mismatches),
+    }
+
+
 def run_restore_drill(
     *,
     env_file: Path | str,
@@ -674,10 +838,12 @@ def run_restore_drill(
     target_pg: str = "myblog_drill_tmp",
     target_mongo: str = "myblog_drill_tmp",
     target_bucket: str = "myblog-drill-tmp",
+    target_private_bucket: str = _DEFAULT_PRIVATE_DRILL_BUCKET,
     cleanup_after: bool = True,
     backend: str = "auto",
     pg_admin_user: str | None = None,
     pg_admin_password: str | None = None,
+    pending_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """将 backup_dir 还原到完全隔离的临时库/桶并执行三端交叉核验。"""
     cfg = load_env_config(env_file)
@@ -690,41 +856,46 @@ def run_restore_drill(
         pg_admin_password=pg_admin_password,
     )
     backup_dir = Path(backup_dir)
-    manifest, s3_manifest = _verify_backup_artifacts(backup_dir)
+    manifest, s3_manifest = _verify_backup_artifacts(backup_dir, manifest=pending_manifest)
     src_pg = manifest["source"]["postgres_db"]
     src_mongo = manifest["source"]["mongo_db"]
     src_bucket = manifest["source"]["s3_bucket"]
+    src_private_bucket = cfg.get("S3_PRIVATE_BUCKET", "").strip()
+    source_buckets = s3_manifest["buckets"]
+    backup_private_bucket = source_buckets.get("private", {}).get("bucket", "")
     if (
         src_pg != cfg.get("POSTGRES_DB")
         or src_mongo != cfg.get("MONGO_NAME")
         or src_bucket != cfg.get("S3_BUCKET")
+        or src_bucket != source_buckets["default"]["bucket"]
+        or (backup_private_bucket and backup_private_bucket != src_private_bucket)
     ):
         raise ValueError(
-            "备份清单源标识与当前 env_file 不一致，拒绝执行恢复或清理："
-            f"manifest=({src_pg!r}, {src_mongo!r}, {src_bucket!r}) vs "
-            f"env=({cfg.get('POSTGRES_DB')!r}, {cfg.get('MONGO_NAME')!r}, {cfg.get('S3_BUCKET')!r})"
+            "备份的源库或桶名与配置不一致，拒绝执行恢复或清理"
         )
 
-    assert_safe_drill_targets(
+    if not target_private_bucket:
+        raise ValueError("私有演练桶名不能为空")
+    targets = dict(
         source_pg=src_pg,
         source_mongo=src_mongo,
         source_bucket=src_bucket,
         target_pg=target_pg,
         target_mongo=target_mongo,
         target_bucket=target_bucket,
+        source_private_bucket=src_private_bucket,
+        target_private_bucket=target_private_bucket,
     )
+    assert_safe_drill_targets(**targets)
+    if "private" not in source_buckets:
+        targets["target_private_bucket"] = None
+    target_buckets = {"default": target_bucket}
+    if targets["target_private_bucket"] is not None:
+        target_buckets["private"] = target_private_bucket
 
     # 预清理并建出干净隔离演练库/桶
-    _cleanup_drill_targets(
-        pg_admin_cfg,
-        source_pg=src_pg,
-        source_mongo=src_mongo,
-        source_bucket=src_bucket,
-        target_pg=target_pg,
-        target_mongo=target_mongo,
-        target_bucket=target_bucket,
-        backend=resolved_backend,
-    )
+    _cleanup_drill_targets(pg_admin_cfg, **targets, backend=resolved_backend)
+    passed = False
     try:
         with _pg_connect(pg_admin_cfg, "postgres") as conn:
             with conn.cursor() as cur:
@@ -743,6 +914,8 @@ def run_restore_drill(
             pr = subprocess.run(pg_restore_cmd, env=pg_restore_env, stdin=fp, stderr=subprocess.PIPE, check=False)
         if pr.returncode != 0:
             raise RuntimeError(f"pg_restore failed: {pr.stderr.decode('utf-8', 'replace')}")
+        dst_pg_sum = _snapshot_pg_summary(pg_admin_cfg, target_pg)
+        _require_private_bucket(dst_pg_sum["storage_keys"], backup_private_bucket, src_bucket)
 
         # 2. MongoDB mongorestore (--nsInclude + --nsFrom -> --nsTo)
         mongo_dump_path = backup_dir / "mongo.archive.gz"
@@ -758,19 +931,22 @@ def run_restore_drill(
             raise RuntimeError(f"mongorestore failed: {mr.stderr.decode('utf-8', 'replace')}")
 
         # 3. RustFS 恢复至隔离桶
-        s3 = _make_s3_client(cfg)
-        s3.create_bucket(Bucket=target_bucket)
-        for item in s3_manifest.get("objects", []):
-            obj_path = _resolve_under_base(backup_dir / "s3_objects", item["rel_path"])
-            raw = obj_path.read_bytes()
-            put_kwargs: dict[str, Any] = {"Bucket": target_bucket, "Key": item["key"], "Body": raw}
-            if item.get("content_type"):
-                put_kwargs["ContentType"] = item["content_type"]
-            s3.put_object(**put_kwargs)
+        clients = {role: _make_s3_client(cfg, role) for role in target_buckets}
+        for role, bucket in target_buckets.items():
+            clients[role].create_bucket(Bucket=bucket)
+            if role == "private":
+                _require_private_drill_policy(clients[role], bucket)
+        for role, bucket in target_buckets.items():
+            obj_root = _s3_backup_root(backup_dir, s3_manifest["version"], role).relative_to(backup_dir)
+            for item in source_buckets[role]["objects"]:
+                obj_path = _resolve_under_base(backup_dir, obj_root / item["rel_path"])
+                kwargs = {"Bucket": bucket, "Key": item["key"], "Body": obj_path.read_bytes()}
+                if item.get("content_type"):
+                    kwargs["ContentType"] = item["content_type"]
+                clients[role].put_object(**kwargs)
 
         # 4. 跨存储交叉核验：对比源库与恢复演练库、核验 Mongo 指针哈希、核验 S3 物理对象
         src_pg_sum = _snapshot_pg_summary(cfg, src_pg)
-        dst_pg_sum = _snapshot_pg_summary(pg_admin_cfg, target_pg)
 
         count_keys = ("total_pages", "blog_total", "blog_live", "images", "documents", "comments", "pv_sum")
         pg_mismatches = {
@@ -806,20 +982,18 @@ def run_restore_drill(
         finally:
             mc.close()
 
-        restored_s3_keys: set[str] = set()
-        s3_hash_mismatch_keys: list[str] = []
-        expected_s3_hashes = {item["key"]: item["sha256"] for item in s3_manifest.get("objects", [])}
-        paginator = s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=target_bucket):
-            for obj in page.get("Contents", []) or []:
-                key = str(obj["Key"])
-                restored_s3_keys.add(key)
-                body = s3.get_object(Bucket=target_bucket, Key=key)["Body"].read()
-                if key in expected_s3_hashes and hashlib.sha256(body).hexdigest() != expected_s3_hashes[key]:
-                    s3_hash_mismatch_keys.append(key)
-        missing_s3_keys = [k for k in dst_pg_sum["storage_keys"] if k not in restored_s3_keys]
-        missing_manifest_s3_keys = sorted(set(expected_s3_hashes.keys()) - restored_s3_keys)
-        extra_s3_keys = sorted(restored_s3_keys - set(expected_s3_hashes.keys()))
+        by_role = {
+            role: _verify_restored_bucket(
+                clients[role], bucket, source_buckets[role]["objects"],
+                [key for key in dst_pg_sum["storage_keys"] if _s3_role(key) == role],
+            )
+            for role, bucket in target_buckets.items()
+        }
+        s3_counts = ("expected_manifest_objects", "restored_bucket_objects", "referenced_storage_keys")
+        s3_errors = ("missing_referenced_keys", "missing_manifest_keys", "extra_keys", "hash_mismatch_keys")
+        rustfs = {name: sum(stats[name] for stats in by_role.values()) for name in s3_counts}
+        rustfs.update({name: sorted(key for stats in by_role.values() for key in stats[name]) for name in s3_errors})
+        rustfs["by_role"] = by_role
 
         passed = (
             not pg_mismatches
@@ -827,16 +1001,15 @@ def run_restore_drill(
             and mongo_missing == 0
             and mongo_hash_mismatch == 0
             and all_docs_hash_mismatch == 0
-            and not missing_s3_keys
-            and not missing_manifest_s3_keys
-            and not extra_s3_keys
-            and not s3_hash_mismatch_keys
+            and not any(rustfs[name] for name in s3_errors)
         )
         return {
             "passed": passed,
             "backend": resolved_backend,
-            "source": {"postgres": src_pg, "mongo": src_mongo, "s3_bucket": src_bucket},
-            "restored": {"postgres": target_pg, "mongo": target_mongo, "s3_bucket": target_bucket},
+            "source": {"postgres": src_pg, "mongo": src_mongo, "s3_bucket": src_bucket,
+                       "s3_private_bucket": backup_private_bucket or None},
+            "restored": {"postgres": target_pg, "mongo": target_mongo, "s3_bucket": target_bucket,
+                         "s3_private_bucket": target_buckets.get("private")},
             "pg_counts": {k: dst_pg_sum[k] for k in count_keys},
             "pg_mismatches": pg_mismatches,
             "mongo": {
@@ -847,29 +1020,12 @@ def run_restore_drill(
                 "hash_mismatches": mongo_hash_mismatch,
                 "all_docs_hash_mismatches": all_docs_hash_mismatch,
             },
-            "rustfs": {
-                "expected_manifest_objects": len(expected_s3_hashes),
-                "restored_bucket_objects": len(restored_s3_keys),
-                "referenced_storage_keys": len(dst_pg_sum["storage_keys"]),
-                "missing_referenced_keys": missing_s3_keys,
-                "missing_manifest_keys": missing_manifest_s3_keys,
-                "extra_keys": extra_s3_keys,
-                "hash_mismatch_keys": s3_hash_mismatch_keys,
-            },
-            "cleaned_up": cleanup_after,
+            "rustfs": rustfs,
+            "cleaned_up": cleanup_after or not passed,
         }
     finally:
-        if cleanup_after:
-            _cleanup_drill_targets(
-                pg_admin_cfg,
-                source_pg=src_pg,
-                source_mongo=src_mongo,
-                source_bucket=src_bucket,
-                target_pg=target_pg,
-                target_mongo=target_mongo,
-                target_bucket=target_bucket,
-                backend=resolved_backend,
-            )
+        if cleanup_after or not passed:
+            _cleanup_drill_targets(pg_admin_cfg, **targets, backend=resolved_backend)
 
 
 def main() -> int:
@@ -907,6 +1063,8 @@ def main() -> int:
     parser.add_argument("--target-pg-db", default="myblog_drill_tmp")
     parser.add_argument("--target-mongo-db", default="myblog_drill_tmp")
     parser.add_argument("--target-s3-bucket", default="myblog-drill-tmp")
+    parser.add_argument("--drill-s3-private-bucket", default=_DEFAULT_PRIVATE_DRILL_BUCKET,
+                        help="私有媒体演练桶（默认 myblog-private-drill-tmp）")
     parser.add_argument("--pg-admin-user", default=None, help="恢复演练建/删库用 PG 管理员账号（默认沿用 env 或 BACKUP_PG_ADMIN_USER）")
     parser.add_argument("--pg-admin-password", default=None, help="恢复演练建/删库用 PG 管理员密码")
     parser.add_argument("--keep-drill-targets", action="store_true", help="演练后保留临时隔离库/桶")
@@ -925,14 +1083,9 @@ def main() -> int:
 
     out: dict[str, Any] = {}
     if args.backup:
-        out["backup"] = run_backup(env_file=args.env_file, backup_dir=bdir, backend=args.backend)
+        out["backup"] = run_backup(env_file=args.env_file, backup_dir=bdir, backend=args.backend,
+                                   publish_manifest=not args.drill_restore)
         out["backup_dir"] = str(bdir)
-        if args.keep_last > 0 and args.backup_root:
-            out["pruned_backups"] = prune_old_backups(
-                Path(args.backup_root),
-                keep_last=args.keep_last,
-                prefix=args.backup_prefix,
-            )
     if args.drill_restore:
         out["restore_drill"] = run_restore_drill(
             env_file=args.env_file,
@@ -940,13 +1093,22 @@ def main() -> int:
             target_pg=args.target_pg_db,
             target_mongo=args.target_mongo_db,
             target_bucket=args.target_s3_bucket,
+            target_private_bucket=args.drill_s3_private_bucket,
             cleanup_after=not args.keep_drill_targets,
             backend=args.backend,
             pg_admin_user=args.pg_admin_user,
             pg_admin_password=args.pg_admin_password,
+            pending_manifest=out.get("backup"),
+        )
+        if args.backup and out["restore_drill"]["passed"]:
+            _publish_backup_manifest(bdir, out["backup"])
+    passed = not args.drill_restore or out["restore_drill"]["passed"]
+    if args.backup and passed and args.keep_last > 0 and args.backup_root:
+        out["pruned_backups"] = prune_old_backups(
+            Path(args.backup_root), keep_last=args.keep_last, prefix=args.backup_prefix,
         )
     print(json.dumps(out, ensure_ascii=False, indent=2))
-    if "restore_drill" in out and not out["restore_drill"]["passed"]:
+    if not passed:
         return 1
     return 0
 

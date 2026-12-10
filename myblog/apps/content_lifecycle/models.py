@@ -58,7 +58,10 @@ def install_trial_page_action_guards():
     from wagtail.actions.copy_page import CopyPageAction
     from wagtail.actions.create_alias import CreatePageAliasAction
     from wagtail.actions.publish_page_revision import PublishPageRevisionAction
-    from wagtail.models import Workflow, WorkflowState
+    from wagtail.actions.unpublish_page import UnpublishPageAction
+    from django.contrib.auth import get_user_model
+    from wagtail.models import Revision, Workflow, WorkflowState
+    from media_library.references import validate_page_image_refs
 
     def protect_tree(action_class):
         original = action_class.execute
@@ -95,13 +98,57 @@ def install_trial_page_action_guards():
 
     @wraps(original_publish_execute)
     def execute_publish(action, *args, **kwargs):
-        write_as = getattr(action.object, "interactive_html_write_as", None)
-        if write_as is not None:
-            with write_as(action.user):
+        if not isinstance(action.object, CustomBasePage):
+            return original_publish_execute(action, *args, **kwargs)
+        if not action.object.private_image_page_is_protected():
+            validate_page_image_refs(action.object, action.object.collect_media_references())
+            write_as = getattr(action.object, "interactive_html_write_as", None)
+            if write_as is not None:
+                with write_as(action.user):
+                    return original_publish_execute(action, *args, **kwargs)
+            return original_publish_execute(action, *args, **kwargs)
+        # Do not take ContentMutationGuard here: import/recycle take it before
+        # Page. Read the approved snapshot again only after taking the Page lock.
+        with transaction.atomic():
+            page = Page.objects.select_for_update().get(pk=action.object.pk).specific
+            revision = Revision.objects.for_instance(page).filter(pk=action.revision.pk).first()
+            if revision is None:
+                raise PermissionDenied("待发布版本不存在或不属于当前页面。")
+            from content_blocks.blocks.interactive_html import interactive_html_public_enabled
+
+            action.user = get_user_model()._default_manager.filter(
+                pk=getattr(action.user, "pk", None), is_active=True, is_superuser=True,
+            ).first()
+            if not interactive_html_public_enabled() or action.user is None:
+                raise PermissionDenied("当前未授权发布受保护页面。")
+            target = revision.as_object()
+            if not target.private_image_page_is_protected():
+                raise PermissionDenied("锁定后的待发布版本不再是已选受保护版本。")
+            action.revision = revision
+            action.object = target
+            target._strict_publish_revision_id = revision.pk
+            target.validate_for_publish(user=action.user, revision=revision)
+            target.register_revision_media_references(revision)
+            if page.live and page.live_revision_id == revision.pk:
+                return None  # Concurrent replay: references repaired, no duplicate publish signals.
+            with target.interactive_html_write_as(action.user):
                 return original_publish_execute(action, *args, **kwargs)
-        return original_publish_execute(action, *args, **kwargs)
 
     PublishPageRevisionAction.execute = execute_publish
+
+    original_unpublish_commit = UnpublishPageAction._commit_unpublish
+
+    @wraps(original_unpublish_commit)
+    def commit_unpublish(action, obj):
+        if hasattr(obj, "has_protected_interactive_html"):
+            # Withdrawal must remain possible when the HTML switch is off or
+            # Mongo is unavailable. Only persist Wagtail's downwards state.
+            return obj.save(
+                clean=False, update_fields=["live", "live_revision", "has_unpublished_changes", "expired"],
+            )
+        return original_unpublish_commit(action, obj)
+
+    UnpublishPageAction._commit_unpublish = commit_unpublish
 
     original_start = Workflow.start
     original_resume = WorkflowState.resume
@@ -400,20 +447,17 @@ class CustomBasePage(Page):
             )
 
         if hasattr(self, "gallery_images"):
-            try:
-                for idx, item in enumerate(self.gallery_images.all()):
-                    img = getattr(item, "image", None)
-                    if img is not None and getattr(img, "public_id", None):
-                        refs.append(
-                            MediaReference(
-                                asset_id=str(img.public_id),
-                                asset_type="image",
-                                block_path=f"gallery_images.{idx}",
-                                extra={"field_name": "gallery_images"},
-                            )
+            for idx, item in enumerate(self.gallery_images.all()):
+                img = getattr(item, "image", None)
+                if img is not None and getattr(img, "public_id", None):
+                    refs.append(
+                        MediaReference(
+                            asset_id=str(img.public_id),
+                            asset_type="image",
+                            block_path=f"gallery_images.{idx}",
+                            extra={"field_name": "gallery_images"},
                         )
-            except Exception:
-                pass
+                    )
 
         for field in self._meta.get_fields():
             if isinstance(field, StreamField):
@@ -437,7 +481,11 @@ class CustomBasePage(Page):
                             )
         return refs
 
-    def register_revision_media_references(self, revision) -> None:
+    def private_image_page_is_protected(self):
+        """Capability hook for page types supporting controlled private import."""
+        return False
+
+    def register_revision_media_references(self, revision, *, references=None) -> None:
         """在 Revision 生成时统一登记 MEDIA-REF-01 媒体引用记录。"""
         if not self.id or not getattr(revision, "id", None):
             return
@@ -446,7 +494,7 @@ class CustomBasePage(Page):
         MediaReferenceTracker.register_revision_references(
             page_id=self.id,
             revision_id=revision.id,
-            references=self.collect_media_references(),
+            references=self.collect_media_references() if references is None else references,
         )
 
     def prune_unpublished_draft_revisions(self, current_revision=None, keep: int = 20) -> None:
@@ -626,9 +674,12 @@ class CustomBasePage(Page):
             VisibilityChoices,
         )
 
+        from media_library.references import validate_page_image_refs
+
         ref_pair_set: set[tuple[str, str]] = set()
         rev_id = getattr(revision, "id", None)
-        if self.pk and rev_id:
+        strict = rev_id is not None and getattr(self, "_strict_publish_revision_id", None) == rev_id
+        if self.pk and rev_id and not strict:
             db_refs = (
                 MediaReferenceRecord.objects.filter(page_id=self.pk, revision_id=rev_id)
                 .values_list("asset_type", "asset_id")
@@ -640,22 +691,19 @@ class CustomBasePage(Page):
         # 当显式传入目标 revision 时，以该 revision 还原出的对象为唯一内容权威，
         # 避免未水合的 self（如 before_publish_page 钩子传入的旧数据库实例）残留已删除的受限引用导致误拦截。
         target_for_scan = self
-        if revision is not None:
-            try:
-                target_for_scan = revision.as_object()
-            except Exception:
-                target_for_scan = self
-        for ref in target_for_scan.collect_media_references():
+        if revision is not None and not strict:
+            target_for_scan = revision.as_object()
+        references = target_for_scan.collect_media_references()
+        protected = target_for_scan.private_image_page_is_protected()
+        private_images = validate_page_image_refs(
+            target_for_scan, references, protected=protected, revision=revision,
+        )
+        for ref in references:
             if ref.asset_id:
                 ref_pair_set.add((ref.asset_type, str(ref.asset_id)))
         ref_pairs = sorted(ref_pair_set)
 
-        has_self_or_ancestor_restriction = False
-        try:
-            if self.pk and self.get_view_restrictions().exists():
-                has_self_or_ancestor_restriction = True
-        except Exception:
-            has_self_or_ancestor_restriction = False
+        has_self_or_ancestor_restriction = bool(self.pk and self.get_view_restrictions().exists())
 
         is_public_page = not has_self_or_ancestor_restriction
         if has_self_or_ancestor_restriction:
@@ -708,7 +756,12 @@ class CustomBasePage(Page):
             if not q:
                 return
             allows_superuser_owner_promote = model_cls.__name__ in ("Audio", "Video")
-            for asset in model_cls.objects.filter(q).filter(visibility=VisibilityChoices.RESTRICTED):
+            assets = model_cls.objects.filter(q)
+            if model_cls is CustomImage:
+                if assets.filter(file__startswith="p/").exclude(public_id__in=private_images).exists():
+                    raise ValidationError("待发布版本包含未绑定的私有图片引用。")
+                assets = assets.exclude(file__startswith="p/")
+            for asset in assets.filter(visibility=VisibilityChoices.RESTRICTED):
                 is_owner_upload = bool(self.owner_id is not None and asset.uploaded_by_user_id == self.owner_id)
                 if not is_owner_upload:
                     if not (effective_user is not None and getattr(effective_user, "is_superuser", False)):
@@ -736,9 +789,19 @@ class CustomBasePage(Page):
         _check_restricted_assets(Video, video_ids)
 
     def save_revision(self, *args, **kwargs):
-        revision = super().save_revision(*args, **kwargs)
-        self.register_revision_media_references(revision)
-        return revision
+        from media_library.references import validate_page_image_refs
+
+        with transaction.atomic():
+            if self.pk:
+                Page.objects.select_for_update().filter(pk=self.pk).exists()
+            refs = self.collect_media_references()
+            private_images = validate_page_image_refs(self, refs, protected=self.private_image_page_is_protected())
+            revision = super().save_revision(*args, **kwargs)
+            # Carry the validated bindings to the concrete revision serializer;
+            # the live index can then be rebuilt even if its rows go missing.
+            revision._validated_private_images = private_images
+            self.register_revision_media_references(revision, references=refs)
+            return revision
 
     def publish(self, revision=None, user=None, changed=True, log_action=True, previous_revision=None, **kwargs):
         """发布守卫：统一调用 validate_for_publish 执行回收隔离、权限与媒体归属门禁"""
@@ -804,6 +867,10 @@ class CustomBasePage(Page):
         if self.pk is None and getattr(self, "alias_of_id", None) is not None:
             if not self.document_uuid or type(self).objects.filter(document_uuid=self.document_uuid).exists():
                 self.document_uuid = uuid.uuid4()
+        if not getattr(self, "_private_images_checked_before_dehydration", False):
+            from media_library.references import validate_page_image_refs
+
+            validate_page_image_refs(self, self.collect_media_references(), protected=self.private_image_page_is_protected())
         return super().save(*args, **kwargs)
 
     def update_aliases(self, *, revision=None, _content=None, _updated_ids=None):

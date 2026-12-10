@@ -138,7 +138,7 @@ def promote_owner_restricted_media_on_publish(sender, instance, revision=None, *
             public_id__in=image_ids,
             uploaded_by_user_id=owner_id,
             visibility=VisibilityChoices.RESTRICTED,
-        ).update(visibility=VisibilityChoices.PUBLIC)
+        ).exclude(file__startswith="p/").update(visibility=VisibilityChoices.PUBLIC)
 
     if doc_ids:
         CustomDocument.objects.filter(

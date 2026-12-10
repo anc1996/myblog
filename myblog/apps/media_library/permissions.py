@@ -15,6 +15,7 @@ from wagtail.permission_policies.base import ModelPermissionPolicy
 from wagtail.permission_policies.collections import CollectionOwnershipPermissionPolicy
 
 from media_library.models import VisibilityChoices
+from media_library.storage import has_private_media_prefix
 
 
 class AuthorIsolatedMediaPermissionPolicy(CollectionOwnershipPermissionPolicy):
@@ -25,6 +26,8 @@ class AuthorIsolatedMediaPermissionPolicy(CollectionOwnershipPermissionPolicy):
             return False
         if user.is_superuser:
             return True
+        if has_private_media_prefix(instance.file.name):
+            return False
 
         known_actions = set(actions) & {"add", "choose", "change"}
         if "delete" in actions:
@@ -83,9 +86,11 @@ class AuthorIsolatedMediaPermissionPolicy(CollectionOwnershipPermissionPolicy):
 
         if not perm_filter:
             return self.model._default_manager.none()
-        return self.model._default_manager.filter(perm_filter)
+        return self.model._default_manager.filter(perm_filter).exclude(file__startswith="p/")
 
     def users_with_any_permission_for_instance(self, actions, instance):
+        if has_private_media_prefix(instance.file.name):
+            return get_user_model().objects.filter(is_active=True, is_superuser=True)
         known_actions = set(actions) & {"choose", "change"}
         if "delete" in actions:
             known_actions.add("change")

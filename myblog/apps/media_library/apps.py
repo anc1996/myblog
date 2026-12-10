@@ -21,6 +21,8 @@ class MediaLibraryConfig(AppConfig):
         # 2. 注册 MEDIA-REF-01 pre_delete 引用保护信号拦截器
         from .signals import register_media_signals
         register_media_signals()
+        from .views import install_private_image_url_generator_guard
+        install_private_image_url_generator_guard()
 
         # 3. 注册受控作者媒体隔离权限策略（覆盖 wagtail.images / wagtail.documents 默认策略）
         from wagtail.permissions import policy_registry, register_permission_policy

@@ -19,6 +19,7 @@ import re
 from urllib.parse import quote
 from uuid import UUID
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import connections
 from django.http import (
     HttpResponse,
@@ -27,9 +28,12 @@ from django.http import (
     FileResponse,
     StreamingHttpResponse,
 )
-from django.utils.http import http_date, parse_http_date_safe
-from media_library.access import get_media_asset_by_id, check_media_access
+from django.utils.http import http_date, parse_etags, parse_http_date_safe
+from storages.backends.s3 import S3Storage
+from storages.utils import clean_name
+from media_library.access import get_media_asset_by_id, check_media_access, is_active_media_superuser
 from media_library.models import CustomRendition, MediaSubtitleTrack, VisibilityChoices
+from media_library.storage import has_private_media_prefix, private_rendition_image_id
 from media_library.subtitles import get_subtitle_storage
 
 logger = logging.getLogger(__name__)
@@ -148,8 +152,8 @@ def _is_s3_storage(storage) -> bool:
 
 
 def _resolve_s3_key(storage, file_name: str) -> str:
-    if hasattr(storage, "_normalize_name") and hasattr(storage, "_clean_name"):
-        return storage._normalize_name(storage._clean_name(file_name))
+    if isinstance(storage, S3Storage):
+        return storage._normalize_name(clean_name(file_name))
     return (file_name or "").lstrip("/")
 
 
@@ -319,6 +323,43 @@ def _build_416_response(file_size: int, asset_type: str, asset, file_name: str) 
     response["Content-Range"] = f"bytes */{file_size}"
     response["Accept-Ranges"] = "bytes"
     _apply_document_security_headers(response, asset_type, asset, file_name)
+    return _no_store(response)
+
+
+def _no_store(response):
+    response["Cache-Control"] = "private, no-store"
+    return response
+
+
+def _can_accel(storage, name):
+    # Nginx's internal location addresses only the configured default bucket.
+    if not (
+        getattr(settings, "USE_X_ACCEL_REDIRECT", False)
+        and not has_private_media_prefix(name)
+        and getattr(settings, "S3_BUCKET", "")
+        and isinstance(storage, S3Storage)
+        and getattr(storage, "bucket_name", None) == settings.S3_BUCKET
+    ):
+        return False
+    return _resolve_s3_key(storage, name).lstrip("/").partition("/")[0] != "p"
+
+
+def _authorized(asset, request):
+    try:
+        return check_media_access(asset, request)
+    except Exception:
+        logger.exception("Media access check failed for %s", getattr(asset, "public_id", None))
+        return False
+
+
+def _private_image_headers(response, *, public, etag):
+    response["Cache-Control"] = "private, no-cache, must-revalidate" if public else "private, no-store"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    if response.streaming:
+        response["X-Accel-Buffering"] = "yes"
+    if etag:
+        response["ETag"] = etag
     return response
 
 
@@ -417,23 +458,30 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
     try:
         asset = get_media_asset_by_id(asset_type, asset_id)
     except Exception:
-        return HttpResponseNotFound("404 Not Found: Media asset does not exist")
+        return _no_store(HttpResponseNotFound("404 Not Found: Media asset does not exist"))
 
     # 权限核验
-    if not check_media_access(asset, request):
-        return HttpResponseForbidden("403 Forbidden: Restricted media asset access denied")
+    if not _authorized(asset, request):
+        return _no_store(HttpResponseForbidden("403 Forbidden: Restricted media asset access denied"))
 
     if not asset.file:
-        return HttpResponseNotFound("404 Not Found: File attachment missing")
+        return _no_store(HttpResponseNotFound("404 Not Found: File attachment missing"))
 
-    file_name = getattr(asset.file, "name", "")
+    return _serve_file(request, asset_type, asset, asset.file, asset_id=asset_id)
+
+
+def _serve_file(request, asset_type, asset, file, *, asset_id=None):
+    file_name = file.name
     content_type = _guess_content_type(file_name)
     is_head = getattr(request, "method", "GET") == "HEAD"
+    private = has_private_media_prefix(file_name)
+    public_revalidation = private and not is_active_media_superuser(request)
+    storage = file.storage
 
     # 生产环境：X-Accel-Redirect 内部流式代理 (MEDIA-GATEWAY-02)
-    if getattr(settings, "USE_X_ACCEL_REDIRECT", False):
+    if _can_accel(storage, file_name):
         response = HttpResponse(content_type=content_type)
-        encoded_key = quote(file_name.lstrip("/"), safe="/")
+        encoded_key = quote(_resolve_s3_key(storage, file_name).lstrip("/"), safe="/")
         response["X-Accel-Redirect"] = f"/internal-rustfs/{encoded_key}"
         response["Accept-Ranges"] = "bytes"
         _apply_document_security_headers(response, asset_type, asset, file_name)
@@ -444,21 +492,29 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
 
     range_header = request.META.get("HTTP_RANGE")
     if_range = request.META.get("HTTP_IF_RANGE")
-    storage = getattr(asset.file, "storage", None)
-    cached_size = int(getattr(asset, "file_size", 0) or 0)
-    need_validators = bool(if_range or is_head or not (storage is not None and _is_s3_storage(storage)))
+    cached_size = int(getattr(asset, "file_size", 0) or 0) if file is getattr(asset, "file", None) else 0
 
     try:
+        if private:
+            route = getattr(storage, "storage_for_name", None)
+            if route is None or (storage := route(file_name)) is file.storage:
+                raise ImproperlyConfigured("Private media storage is not routed.")
+        need_validators = bool(private or if_range or is_head or not _is_s3_storage(storage))
         file_size, etag, last_mod_ts = _get_object_metadata(
             storage,
-            asset.file,
+            file,
             file_name,
             cached_size=cached_size,
             need_validators=need_validators,
         )
     except Exception:
         logger.warning("Failed to stat media asset %s/%s (%s)", asset_type, asset_id, file_name, exc_info=True)
-        return HttpResponseNotFound("404 Not Found: Unable to read file from storage")
+        return _no_store(HttpResponseNotFound("404 Not Found: Unable to read file from storage"))
+
+    if public_revalidation and request.method in ("GET", "HEAD"):
+        candidates = parse_etags(request.META.get("HTTP_IF_NONE_MATCH", ""))
+        if candidates == ["*"] or (etag and etag.removeprefix("W/") in [t.removeprefix("W/") for t in candidates]):
+            return _private_image_headers(HttpResponse(status=304), public=True, etag=etag)
 
     # RFC 9110: HEAD 忽略 Range，返回 200 与完整元数据头
     if is_head:
@@ -470,6 +526,8 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
         if last_mod_ts is not None:
             response["Last-Modified"] = http_date(last_mod_ts)
         _apply_document_security_headers(response, asset_type, asset, file_name)
+        if private:
+            _private_image_headers(response, public=public_revalidation, etag=etag)
         return response
 
     start: int | None = None
@@ -500,7 +558,7 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
         else:
             response = _stream_local_object(
                 storage,
-                asset.file,
+                file,
                 file_name,
                 content_type=content_type,
                 start=start,
@@ -512,11 +570,14 @@ def serve_media_asset(request, asset_type: str, asset_id: UUID):
                 asset=asset,
             )
         _maybe_record_document_download_conversion(request, asset_type, asset_id, response)
-        _release_db_connections_before_stream()
+        if private:
+            _private_image_headers(response, public=public_revalidation, etag=response.get("ETag") or etag)
+        if asset_type in ("audio", "video") or int(response["Content-Length"]) > 2 * 1024 * 1024:
+            _release_db_connections_before_stream()
         return response
     except Exception:
         logger.warning("Failed to stream media asset %s/%s (%s)", asset_type, asset_id, file_name, exc_info=True)
-        return HttpResponse(status=502, content="502 Bad Gateway: Media storage read failed")
+        return _no_store(HttpResponse(status=502, content="502 Bad Gateway: Media storage read failed"))
 
 
 def serve_subtitle_asset(request, public_id: UUID):
@@ -527,14 +588,14 @@ def serve_subtitle_asset(request, public_id: UUID):
     try:
         track = MediaSubtitleTrack.objects.select_related("video", "audio").get(public_id=public_id)
     except MediaSubtitleTrack.DoesNotExist:
-        return HttpResponseNotFound("404 Not Found: Subtitle track does not exist")
+        return _no_store(HttpResponseNotFound("404 Not Found: Subtitle track does not exist"))
 
     parent = track.parent_asset
-    if not parent or not check_media_access(parent, request):
-        return HttpResponseForbidden("403 Forbidden: Restricted subtitle access denied")
+    if not parent or not _authorized(parent, request):
+        return _no_store(HttpResponseForbidden("403 Forbidden: Restricted subtitle access denied"))
 
     if not track.storage_key:
-        return HttpResponseNotFound("404 Not Found: Subtitle file missing")
+        return _no_store(HttpResponseNotFound("404 Not Found: Subtitle file missing"))
 
     is_head = getattr(request, "method", "GET") == "HEAD"
     try:
@@ -549,7 +610,7 @@ def serve_subtitle_asset(request, public_id: UUID):
             response["Content-Length"] = str(len(payload))
     except Exception:
         logger.warning("Failed to read subtitle track %s (%s)", public_id, track.storage_key, exc_info=True)
-        return HttpResponseNotFound("404 Not Found: Unable to read subtitle from storage")
+        return _no_store(HttpResponseNotFound("404 Not Found: Unable to read subtitle from storage"))
 
     response["X-Content-Type-Options"] = "nosniff"
     response["Cache-Control"] = "private, no-store"
@@ -558,20 +619,26 @@ def serve_subtitle_asset(request, public_id: UUID):
 
 def serve_rendition_asset(request, rendition_id: int):
     """派生图片（缩略图）交付入口：由原图权限控制"""
-    from media_library.models import VisibilityChoices
     try:
         rendition = CustomRendition.objects.select_related("image", "image__collection").get(id=rendition_id)
     except CustomRendition.DoesNotExist:
-        return HttpResponseNotFound("404 Not Found: Rendition does not exist")
+        return _no_store(HttpResponseNotFound("404 Not Found: Rendition does not exist"))
 
     # 校验原图访问权限
-    if not check_media_access(rendition.image, request):
-        return HttpResponseForbidden("403 Forbidden: Restricted rendition access denied")
+    if not _authorized(rendition.image, request):
+        return _no_store(HttpResponseForbidden("403 Forbidden: Restricted rendition access denied"))
 
     if not rendition.file:
-        return HttpResponseNotFound("404 Not Found: Rendition file missing")
+        return _no_store(HttpResponseNotFound("404 Not Found: Rendition file missing"))
 
     file_name = getattr(rendition.file, "name", "")
+    if has_private_media_prefix(file_name) or has_private_media_prefix(rendition.image.file.name):
+        if not (
+            has_private_media_prefix(rendition.image.file.name)
+            and private_rendition_image_id(file_name) == rendition.image.public_id.hex
+        ):
+            return _no_store(HttpResponseForbidden("403 Forbidden: Private rendition parent mismatch"))
+        return _serve_file(request, "image", rendition.image, rendition.file)
     content_type, _ = mimetypes.guess_type(file_name)
     content_type = content_type or "image/jpeg"
     cache_control = (
@@ -580,9 +647,9 @@ def serve_rendition_asset(request, rendition_id: int):
         else "private, max-age=300"
     )
 
-    if getattr(settings, "USE_X_ACCEL_REDIRECT", False):
+    if _can_accel(rendition.file.storage, file_name):
         response = HttpResponse(content_type=content_type)
-        encoded_key = quote(file_name.lstrip("/"), safe="/")
+        encoded_key = quote(_resolve_s3_key(rendition.file.storage, file_name).lstrip("/"), safe="/")
         response["X-Accel-Redirect"] = f"/internal-rustfs/{encoded_key}"
         response["Cache-Control"] = cache_control
         return response
@@ -591,7 +658,8 @@ def serve_rendition_asset(request, rendition_id: int):
         file_obj = rendition.file.open("rb")
         response = FileResponse(file_obj, content_type=content_type)
         response["Cache-Control"] = cache_control
-        _release_db_connections_before_stream()
+        if int(response.get("Content-Length", 0)) > 2 * 1024 * 1024:
+            _release_db_connections_before_stream()
         return response
     except Exception:
-        return HttpResponseNotFound("404 Not Found: Unable to read rendition file")
+        return _no_store(HttpResponseNotFound("404 Not Found: Unable to read rendition file"))

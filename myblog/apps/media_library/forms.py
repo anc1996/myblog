@@ -13,6 +13,7 @@ from wagtail.documents.forms import BaseDocumentForm
 from wagtail.images.forms import BaseImageForm
 
 from media_library.models import Audio, MediaReferenceRecord, Video
+from media_library.storage import has_private_media_prefix
 
 
 def validate_document_upload(file_obj):
@@ -58,6 +59,8 @@ class ProtectedImageForm(BaseImageForm):
     def clean_file(self):
         file_val = self.cleaned_data.get("file")
         if self.instance and self.instance.pk and "file" in self.changed_data:
+            if has_private_media_prefix(self.original_file.name):
+                raise forms.ValidationError("私有原图不可替换；请通过受控导入新增资产。")
             if MediaReferenceRecord.objects.filter(asset_id=self.instance.public_id).exists():
                 raise forms.ValidationError(
                     "该图片正被页面版本引用，禁止直接覆盖替换原文件内容；请上传新图片后再替换页面引用。"

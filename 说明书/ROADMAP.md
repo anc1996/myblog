@@ -38,7 +38,7 @@
   - 已通过 WSL2 `wagtailblog-test`（Django 5.2.8 / Wagtail 8.0）`check`、`makemigrations --check --dry-run`、54 项定向与关联回归测试、`myblog_dev` 只读 `EXPLAIN (ANALYZE, BUFFERS)`（`0.653 ms`）及 Playwright 真实 Chromium 桌面/`390×844` 浅深双主题与双模式（有目录+系列 / 无目录仅系列）实测；生产环境（Django 6.1 / Wagtail 8.1）已通过 `manage.py check`、`collectstatic --noinput`（更新 3 份静态资产）、`myblog.service` 重启及线上真实多章节文章与哈希静态资源 HTTP 200 核验（无数据库迁移）。现行实现见 [02 · 内容发现、检索与互动治理实现](architecture/02_内容发现_检索与互动治理实现.md) 与 [03 · 前台设计系统与富媒体积木实现](architecture/03_前台设计系统与富媒体积木实现.md)。
 
 - [ ] **交互式 HTML：整章开发试导与正式使用**
-  - 生产导入仍待验证私有媒体交付。当前 `myblog-prod` 桶允许匿名读取对象；即使草稿在 Django 内不可公开预览，也不得把新草稿图片传到可直读的桶。不得为了这批草稿修改既有文章的媒体访问策略。
+  - **草稿私有媒体隔离代码已落地本地并验证通过（2026-12-10，零迁移）**：已实现公私双桶前缀路由（`p/o/` 原图 + `p/r/` 确定性派生图）、独立私桶探针（`.myblog-private-media-sentinel`）、媒体网关运行态鉴权（`ETag 304` + `X-Accel-Buffering: yes` + ≤2 MiB 不关数据库连接）、`BlogPageAdapter` 网关地址统一、受保护发布/撤稿锁与 `reconcile_cross_storage --audit-private-media`、以及 `scripts/backup_restore_drill.py` V2 双桶备份恢复演练（详见 [01 · 核心架构与多库存储实现](architecture/01_核心架构与多库存储实现.md)、[04 · 会员体系、权限隔离与安全边界](architecture/04_会员体系_权限隔离与安全边界.md) 与 [01 · 原生部署与三库联合备份恢复指南](operations/01_原生部署与三库联合备份恢复指南.md)）；**生产上线待授权动作**：新建私有桶 `myblog-prod-private` 并写入探针校验匿名 GET/HEAD 返回 `403`、配置 `/etc/myblog/.env.production` 的 `S3_PRIVATE_BUCKET`、将 `/etc/myblog/uwsgi.ini` 线程数从 `2` 调整为 `4`、提交推送代码并重启 `myblog.service` 后做生产真桶端到端演练。
   - 圆锥开发草稿已验证源码入库和可操作预览；2026-12-07 开发草稿 `4584` 已验证整章正文、129 张图片和 2 个已审核演示通过客户端导入；其余 17 处为当时的待审核占位。2026-12-07 新建完整开发草稿 `4585`（修订 `5513`），核对 19 份源码摘要、129 张图片加载与 19 个隔离框，实测桌面例题 22 和手机例题 11 的放大交互；保留旧草稿。正式发布与生产启用另行审批。
 
 - [ ] **存量文章 Markdown 排版整理**

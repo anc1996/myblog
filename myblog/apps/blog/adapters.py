@@ -166,7 +166,7 @@ class BlogPageAdapter:
             "slug": page.slug,
             "url": page.url,
             "authored_on": page.authored_on.strftime("%Y-%m-%d") if page.authored_on else None,
-            "cover_url": page.featured_image.file.url if page.featured_image else None,
+            "cover_url": page.featured_image.gateway_url if page.featured_image else None,
             "authors": authors,
             "tags": tags,
         }
@@ -217,7 +217,7 @@ class BlogPageAdapter:
                     "name": a.person.name,
                     "role": a.role or "作者",
                     "bio": extract_person_bio_text(a.person.bio),
-                    "avatar_url": a.person.avatar.file.url if getattr(a.person, "avatar", None) else None,
+                    "avatar_url": a.person.avatar.gateway_url if getattr(a.person, "avatar", None) else None,
                 })
 
         tags_data = [{"id": t.id, "name": t.name, "slug": t.slug} for t in page.tags.all()]
@@ -227,7 +227,7 @@ class BlogPageAdapter:
                 "id": page.featured_image.id,
                 "title": page.featured_image.title,
                 "public_id": str(page.featured_image.public_id),
-                "url": page.featured_image.file.url,
+                "url": page.featured_image.gateway_url,
                 "width": page.featured_image.width,
                 "height": page.featured_image.height,
             }

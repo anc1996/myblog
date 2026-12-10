@@ -28,7 +28,13 @@ HTML = "<!doctype html>\n<html><head><title>Sample</title></head><body><p>纸片
 FENCE = "```html-embed\n{filename}\n```\n"
 
 
-@override_settings(DEBUG=True, MYBLOG_HTML_EMBED_IMPORT_ENABLED=True, MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=False)
+@override_settings(
+    DEBUG=True, MYBLOG_HTML_EMBED_IMPORT_ENABLED=True, MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=False,
+    STORAGES={
+        "default": {"BACKEND": "media_library.storage.ControlledFileSystemStorage"},
+        "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+    },
+)
 class MarkdownHtmlEmbedServerTests(SimpleTestCase):
     def setUp(self):
         self.actor = SimpleNamespace(pk=11, is_active=True, is_authenticated=True, is_superuser=True)
@@ -151,7 +157,17 @@ class MarkdownHtmlEmbedServerTests(SimpleTestCase):
             assets=assets,
             html_sources=sources,
         )
-        self.enterContext(override_settings(DEBUG=False, MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=True))
+        self.enterContext(override_settings(
+            DEBUG=False, MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=True, S3_BUCKET="test-default",
+            S3_PRIVATE_BUCKET="test-protected",
+            STORAGES={
+                "default": {
+                    "BACKEND": "media_library.storage.ProtectedRustFSStorage",
+                    "OPTIONS": {"bucket_name": "test-default", "endpoint_url": "http://unit-test.invalid"},
+                },
+            },
+        ))
+        self.enterContext(patch("media_library.storage._probe_private_bucket"))
         users = self.user_model.return_value._default_manager
         users.select_for_update.return_value = users
         return {
@@ -312,7 +328,7 @@ class MarkdownHtmlEmbedServerTests(SimpleTestCase):
                 row.target_public_id = uuid4()
                 row.actual_size = row.expected_size
                 row.actual_sha256 = row.expected_sha256
-                row.object_key = "original_images/" + row.filename
+                row.object_key = f"p/o/{job.job_id.hex}/{row.target_public_id.hex}.png"
             images.return_value = [
                 SimpleNamespace(public_id=row.target_public_id, file=SimpleNamespace(name=row.object_key),
                                 uploaded_by_user_id=self.actor.pk, visibility=services.VisibilityChoices.RESTRICTED)
@@ -497,7 +513,10 @@ class MarkdownHtmlEmbedServerTests(SimpleTestCase):
                 row.target_public_id = uuid4()
                 row.actual_size = row.expected_size
                 row.actual_sha256 = row.expected_sha256
-            images.return_value = [SimpleNamespace(public_id=row.target_public_id) for row in rows]
+                row.object_key = f"p/o/{job.job_id.hex}/{row.target_public_id.hex}.png"
+            images.return_value = [
+                SimpleNamespace(public_id=row.target_public_id, file=SimpleNamespace(name=row.object_key)) for row in rows
+            ]
             policy.return_value.user_has_permission_for_instance.return_value = True
             with self.assertRaises(services.ImportServiceError) as ctx:
                 services.commit_import_job(actor=self.actor, site=self.site, job_id=job.job_id)

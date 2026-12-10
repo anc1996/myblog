@@ -1,11 +1,17 @@
+import hashlib
 import uuid
+from pathlib import PurePosixPath
 from django.conf import settings
+from django.core.exceptions import SuspiciousFileOperation
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 from django.urls import reverse
 from wagtail.images.models import AbstractImage, AbstractRendition, Image
 from wagtail.documents.models import AbstractDocument, Document
+from wagtail.search import index
+
+from .storage import has_private_media_prefix, private_original_parts
 
 
 class VisibilityChoices(models.TextChoices):
@@ -51,6 +57,38 @@ class CustomImage(AbstractImage):
     )
 
     admin_form_fields = tuple(Image.admin_form_fields) + ("caption",)
+    # AuthorIsolatedMediaPermissionPolicy filters by `visibility` and excludes `file__startswith="p/"`
+    # for non-superusers; Wagtail's modelsearch validates queryset filters against search_fields.
+    search_fields = list(AbstractImage.search_fields) + [
+        index.FilterField("file"),
+        index.FilterField("visibility"),
+    ]
+
+    @property
+    def gateway_url(self):
+        return reverse("media_gateway_asset", args=["image", self.public_id])
+
+    def get_upload_to(self, filename):
+        key = getattr(self, "_private_upload_key", None)
+        if key is None:
+            return super().get_upload_to(filename)
+        parts = private_original_parts(key)
+        if not self._state.adding or not parts or parts[1] != self.public_id.hex:
+            raise SuspiciousFileOperation("Invalid private original upload key.")
+        return key
+
+    def create_renditions(self, *filters):
+        renditions = super().create_renditions(*filters)
+        if has_private_media_prefix(self.file.name):
+            # Wagtail bulk_create(ignore_conflicts=True) does not populate PKs.
+            # Always return the winning SQL row so .url uses the gateway.
+            return {
+                spec: result if result.pk else self.renditions.get(
+                    filter_spec=result.filter_spec, focal_point_key=result.focal_point_key,
+                )
+                for spec, result in renditions.items()
+            }
+        return renditions
 
     class Meta(AbstractImage.Meta):
         verbose_name = "图片"
@@ -73,6 +111,16 @@ class CustomRendition(AbstractRendition):
         unique_together = (("image", "filter_spec", "focal_point_key"),)
         verbose_name = "派生图片"
         verbose_name_plural = "派生图片"
+
+    def get_upload_to(self, filename):
+        image = self.image
+        if not has_private_media_prefix(image.file.name):
+            return super().get_upload_to(filename)
+        parts = private_original_parts(image.file.name)
+        if image._state.adding or not image.file._committed or not parts or parts[1] != image.public_id.hex:
+            raise SuspiciousFileOperation("Invalid private rendition parent.")
+        digest = hashlib.sha256(f"{image.file_hash}:{self.filter_spec}:{self.focal_point_key}".encode()).hexdigest()[:24]
+        return f"p/r/{image.public_id.hex}/{digest}{PurePosixPath(filename).suffix.lower()}"
 
     @property
     def url(self):
@@ -118,6 +166,10 @@ class CustomDocument(AbstractDocument):
     )
 
     admin_form_fields = tuple(Document.admin_form_fields) + ("description",)
+    search_fields = list(AbstractDocument.search_fields) + [
+        index.FilterField("file"),
+        index.FilterField("visibility"),
+    ]
 
     class Meta(AbstractDocument.Meta):
         verbose_name = "文档"
