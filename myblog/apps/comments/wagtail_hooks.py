@@ -124,6 +124,7 @@ class CommentViewPermissionMixin:
 class CommentIndexView(CommentViewPermissionMixin, generic.IndexView):
     """定制评论管理列表：标题链接指向 inspect 只读页，提供操作按钮"""
     template_name = "comments/admin/comment_index.html"
+    results_template_name = "comments/admin/comment_index_results.html"
 
     def get_add_url(self):
         return None

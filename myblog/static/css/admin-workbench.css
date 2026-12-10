@@ -654,32 +654,117 @@ html.w-theme-dark .admin-wb-drawer-backdrop,
     color: var(--wb-danger);
 }
 
+.pagination.comment-pagination {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.comment-pagination__summary,
+.comment-pagination__total {
+    color: var(--wb-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.comment-pagination__summary strong {
+    color: var(--wb-text);
+}
+
+.comment-pagination > ul {
+    gap: 4px 0;
+}
+
+.comment-pagination .prev,
+.comment-pagination .next {
+    white-space: nowrap;
+}
+
 .comment-page-jump-form {
-    margin-top: 14px;
-    padding: 10px 12px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    background: var(--wb-surface-subtle);
-    border: 1px solid var(--wb-border);
-    border-radius: 6px;
-    color: var(--wb-text);
+    gap: 6px;
+    margin-inline-start: 8px;
+    font-size: 13px;
 }
 
 .comment-page-jump-form__label {
     color: var(--wb-muted);
+    white-space: nowrap;
 }
 
-.comment-page-jump-form__input {
-    width: 76px;
+/* 显式提高选择器权重，覆盖 Wagtail core.css 对 input[type="number"] 的 width: 100% 与 42px 高度 */
+.admin-wb-scope .comment-page-jump-form input[type="number"].comment-page-jump-form__input {
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 72px;
+    min-width: 72px;
+    max-width: 72px;
+    height: 32px;
     min-height: 32px;
     padding: 4px 8px;
+    box-sizing: border-box;
     border: 1px solid var(--wb-border);
     border-radius: 4px;
     background: var(--wb-surface-elevated);
     color: var(--wb-text);
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
+    text-align: center;
+    line-height: 1.2;
+}
+
+.admin-wb-scope .comment-page-jump-form .comment-page-jump-form__submit {
+    height: 32px;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+}
+
+/* 评论列表表格可读性与窄屏防护（仅作用于评论管理工作台容器内） */
+.admin-wb-scope #listing-results table.listing th,
+.admin-wb-scope #listing-results table.listing td {
+    vertical-align: middle;
+}
+
+.admin-wb-scope #listing-results table.listing td:nth-child(5),
+.admin-wb-scope #listing-results table.listing td:nth-child(6),
+.admin-wb-scope #listing-results table.listing td:nth-child(7),
+.admin-wb-scope #listing-results table.listing td:nth-child(8),
+.admin-wb-scope #listing-results table.listing td:nth-child(9),
+.admin-wb-scope #listing-results table.listing td:last-child {
+    white-space: nowrap;
+}
+
+.admin-wb-scope #listing-results table.listing td:last-child form {
+    vertical-align: middle;
+}
+
+@media (max-width: 960px) {
+    .comment-type-tabs__queue {
+        margin-left: 0;
+    }
+
+    .admin-wb-scope .comment-results-table {
+        overflow-x: auto;
+    }
+
+    .admin-wb-scope #listing-results table.listing th:nth-child(2),
+    .admin-wb-scope #listing-results table.listing td:nth-child(2) {
+        min-width: 150px;
+    }
+
+    .admin-wb-scope #listing-results table.listing th:nth-child(4),
+    .admin-wb-scope #listing-results table.listing td:nth-child(4) {
+        min-width: 130px;
+    }
+}
+
+@media (max-width: 600px) {
+    .comment-pagination > ul {
+        flex-basis: 100%;
+        justify-content: start;
+    }
 }
 
 /* ========================================================================

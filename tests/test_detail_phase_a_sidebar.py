@@ -368,9 +368,19 @@ class DetailPhaseASidebarTests(TestCase):
         self.client.force_login(admin_user)
         with patch.object(CommentIndexView, "get_paginate_by", lambda _self, _qs: 1):
             resp = self.client.get("/admin/comments/?page_type=all&p=2")
+            fragment = self.client.get("/admin/comments/results/?page_type=all&p=1")
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode("utf-8")
         self.assertIn("comment-page-jump-form", html)
         self.assertIn("第 <strong>2</strong> / 2 页", html)
         self.assertIn('name="page_type" value="all"', html)
         self.assertIn('name="p"', html)
+        self.assertContains(fragment, 'name="page_type" value="all"')
+        for response in (resp, fragment):
+            self.assertContains(response, 'action="/admin/comments/" class="comment-page-jump-form"')
+        self.assertNotContains(resp, '<li class="next">')
+        self.assertRegex(
+            fragment.content.decode("utf-8"),
+            r'(?s)<li class="next">.*?</li>\s*<li class="comment-pagination__jump">\s*'
+            r'<form method="get"[^>]+class="comment-page-jump-form"',
+        )

@@ -1,0 +1,64 @@
+{% extends "wagtailadmin/generic/listing_results.html" %}
+{% load i18n wagtailadmin_tags %}
+
+{% block results %}
+    <div class="comment-results-table">
+        {{ block.super }}
+    </div>
+{% endblock %}
+
+{# Keep the page jump in the results fragment so search and filters refresh it too. #}
+{% block pagination %}
+    {% if is_paginated %}
+        <div class="nice-padding">
+            <nav class="pagination comment-pagination" aria-label="{% trans 'Pagination' %}">
+                <p class="comment-pagination__summary">第 <strong>{{ page_obj.number }}</strong> / {{ paginator.num_pages }} 页</p>
+                <ul>
+                    {% if page_obj.has_previous %}
+                        <li class="prev">
+                            <a href="{{ index_url }}{% querystring p=page_obj.previous_page_number %}">
+                                {% icon name="arrow-left" classname="default" %}
+                                {% trans 'Previous' %}
+                            </a>
+                        </li>
+                    {% endif %}
+                    {% for page_number in elided_page_range %}
+                        <li class="pagination__page-number{% if page_number == page_obj.number %} pagination__page-number--current{% endif %}">
+                            {% if page_number == paginator.ELLIPSIS %}
+                                <span>{{ page_number }}</span>
+                            {% else %}
+                                <a href="{{ index_url }}{% querystring p=page_number %}"{% if page_number == page_obj.number %} aria-current="page"{% endif %}>{{ page_number|intcomma }}</a>
+                            {% endif %}
+                        </li>
+                    {% endfor %}
+                    {% if page_obj.has_next %}
+                        <li class="next">
+                            <a href="{{ index_url }}{% querystring p=page_obj.next_page_number %}">
+                                {% trans 'Next' %}
+                                {% icon name="arrow-right" classname="default" %}
+                            </a>
+                        </li>
+                    {% endif %}
+                    <li class="comment-pagination__jump">
+                        <form method="get" action="{{ index_url }}" class="comment-page-jump-form">
+                            {% for key, values in request.GET.lists %}
+                                {% if key != "p" %}
+                                    {% for value in values %}
+                                        <input type="hidden" name="{{ key }}" value="{{ value }}">
+                                    {% endfor %}
+                                {% endif %}
+                            {% endfor %}
+                            <label for="comment-jump-page-input" class="comment-page-jump-form__label">跳转到第</label>
+                            <input id="comment-jump-page-input" type="number" name="p"
+                                   min="1" max="{{ paginator.num_pages }}" value="{{ page_obj.number }}"
+                                   aria-label="跳转页码" class="comment-page-jump-form__input">
+                            <span class="comment-page-jump-form__label">页</span>
+                            <button type="submit" class="button button-small button-secondary comment-page-jump-form__submit">跳转</button>
+                        </form>
+                    </li>
+                </ul>
+                <p class="comment-pagination__total">共 {{ items_count|intcomma }} 条评论</p>
+            </nav>
+        </div>
+    {% endif %}
+{% endblock %}
