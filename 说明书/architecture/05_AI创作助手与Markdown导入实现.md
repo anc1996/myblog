@@ -37,7 +37,7 @@
    - 提供密钥管理命令：`python manage.py generate_ai_encryption_key` 与 `python manage.py rotate_ai_channel_keys`（行级锁零停机轮换）。
 2. **站点 AI 总开关与路由（`/admin/content-ai/settings/`，仅 `is_superuser` 可访问，已移除 Wagtail 原生 `@register_setting` 防绕过）**：
    - `ai_enabled` 总开关一票否决（关闭或数据库查询异常时一律 Fail-Closed 禁外发，绝不偷调旧环境变量）；
-   - 纯文本与视觉识图渠道/模型彻底解耦，级联下拉选择（如选定 `cpa gemini` → `gemini-3.8-flash-tiered`）；
+   - 纯文本与视觉识图渠道/模型彻底解耦，级联下拉选择（如选定文本渠道 → `gemini-3.5-flash-lite`）；
    - **SSRF 全链路硬防线**：`PinnedSSRFNetworkBackend` 每次 TCP 建连前校验 DNS 全部 IP 并直接钉死合法 IP（保留原始 `Host` 与 TLS SNI），永久封禁 `169.254.0.0/16`、`fe80::/10`、`0.0.0.0/8` 与 3xx 重定向；仅当服务端显式开启 `CONTENT_AI_ALLOW_PRIVATE_ENDPOINTS=1` 且命中白名单 CIDR 时允许内网自建端点。
 
 ---

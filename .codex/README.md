@@ -50,10 +50,7 @@ Sol 主代理负责需求、后端功能与相关测试；已是 Sol 主代理�
 - Argon：`01a1a486-9241-72b1-ad40-3af4fff37de3`
 
 主会话修订后，Terra 定向复读确认上述三项文档问题已补齐；这不等于业务并发或集成验收通过。
-本轮四个任务均已完整返回并关闭，详细设计见[六项技术审查与推荐方案](../说明书/myblog_六项技术审查与推荐方案_2026-11-04.md)。
-
-此前出现过 Flash 任务选中 Sol、Terra 容量失败、Argon 未调用的记录，只代表当时那次尝试，
-不能覆盖上表的本轮结果。主会话仍由宿主选择，角色配置不会改变已经运行的主会话身份。
+本轮四个任务均已完整返回并关闭，详细设计见[六项技术审查与推荐方案](../说明书/archive/myblog_六项技术审查与推荐方案_2026-11-04.md)与[PostgreSQL 切换记录](../说明书/archive/myblog_PostgreSQL切换记录_2026-11-04.md)。
 
 派发参数以当前工具清单为准，优先使用具名角色；显式覆盖模型前核对工具支持情况。
 每次核对实际选择、完整返回和任务证据；生成 agent ID、HTTP 200 或代理自报身份都不够。
@@ -74,24 +71,4 @@ ai-memory 标记为 `default/anc1996-myblog`，与旧项目 `default/wagtailblog
 只有明确要求保存时写持久知识；正式项目规则留在 AGENTS.md。
 Handoff 仅用于明确结束或用户要求下次接续，不在派发时消费或创建。
 
-Windows 编辑、WSL2 执行 Python/检查/测试。2026-11-04 用户决定关系数据库全面改用 PostgreSQL，
-服务使用 `postgres:18.6-trixie`，已完成镜像校验、启动、默认管理员认证、两个 UTF8 空库检查与 Windows TCP 连通检查；
-settings 3 项和服务脚本 8 项离线测试通过；修复测试隔离后，6 个真实凭据文件与 2 个客户端 env 测试前后哈希不变。
-四服务读写、PostgreSQL 临时回滚/条件唯一索引、两库严格 Django/Wagtail 检查及中文临时 GIN 探针通过；
-dev 与 `.env.test` 的 `manage.py check --database default --fail-level WARNING` 均为 0 issues。
-`postgres.E005` 已通过注册 `django.contrib.postgres` 修复，两库严格重跑为 0 issues / 0 silenced。
-项目驱动改为 `psycopg[binary]==3.3.7`，旧站共享 Conda 中的 MySQL 包不卸载。
-settings 接入 `.env.local` 或 `MYBLOG_ENV_FILE=.env.test`，进程环境优先，
-数据库键为 `POSTGRES_DB/HOST/PORT/USER/PASSWORD`。
-`POSTGRES_TEST_DB` 默认 `test_myblog`，与手工探针库 `myblog_test` 分开。
-PostgreSQL 管理员为 `postgres`，MongoDB 仍为 `root`；密码仅在本地 env 沿用。
-客户端 env 已删除 `MYSQL_*` / `MINIO_*` 键；旧 MySQL 已确认归属、停止并设 `restart=no`，容器、卷和回退备份保留。
-测试覆盖凭据事件、备份恢复与临时目录隔离修复见[切换记录](../说明书/myblog_PostgreSQL切换记录_2026-11-04.md)；
-`prepare` 仅允许空 secrets 目录首次、单实例串行准备，禁止覆盖已有凭据；
-多文件写入非原子，中途失败须人工检查部分文件，不保证并发或中断安全。
-不得因配置已写入就运行首次迁移；先处理方案列出的 P0 阻断项。
-PostgreSQL 支持条件唯一索引，旧 MySQL W036 是历史问题；
-统一锁、幂等、批准 Revision 核对及真实 PostgreSQL 并发测试仍须完成。
-应用迁移、完整搜索集成、性能测试和恢复演练尚未执行。
-最新 `pip check` 仍仅报告一条冲突：`wagtailblog2==0.1.0` 要求 Wagtail 8.0.1，已安装为 8.1。
-8 个改动 Python 文件语法编译、5 份 Codex TOML 解析、Compose config 及差异格式检查通过。
+> **注**：Windows 编辑、WSL2（`/root/anaconda3/envs/wagtailblog-test/bin/python`）执行校验与测试；全站存储拓扑、运维命令与待办清单请以根目录 `AGENTS.md`、`说明书/README.md` 及 `说明书/ROADMAP.md` 为准。
