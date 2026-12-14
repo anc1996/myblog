@@ -14,6 +14,7 @@ import contextvars
 import json
 import uuid
 from contextlib import contextmanager
+from copy import deepcopy
 from functools import cache, wraps
 from django.db import models, transaction
 from django.core.exceptions import PermissionDenied
@@ -21,12 +22,15 @@ from wagtail.models import Page
 
 
 def guard_draft_trial_action(
-    page, action, *, user=None, recursive=False, revision=None, include_history=False, include_live=False
+    page, action, *, user=None, recursive=False, revision=None, include_history=False, include_live=False,
+    recycled_paths=(),
 ):
     """Ask the concrete page's protection protocol; flags never disable it."""
     def check(node):
         seen = set()
         while node is not None:
+            if recycled_paths and node.path.startswith(recycled_paths):
+                raise PermissionDenied("已移入回收站的页面及其子树不能复制或创建别名。")
             if node.pk in seen:
                 raise PermissionDenied("无法核对循环别名的交互式 HTML 状态。")
             seen.add(node.pk)
@@ -55,13 +59,55 @@ def guard_draft_trial_action(
 @cache
 def install_trial_page_action_guards():
     """Wagtail's native actions may be called without a Page override or admin hook."""
+    from wagtail.actions.convert_alias import ConvertAliasPageAction
     from wagtail.actions.copy_page import CopyPageAction
     from wagtail.actions.create_alias import CreatePageAliasAction
     from wagtail.actions.publish_page_revision import PublishPageRevisionAction
     from wagtail.actions.unpublish_page import UnpublishPageAction
     from django.contrib.auth import get_user_model
     from wagtail.models import Revision, Workflow, WorkflowState
+    from content_lifecycle.permissions import _get_recycled_path_prefixes
     from media_library.references import validate_page_image_refs
+
+    @contextmanager
+    def copy_external_fields(action):
+        # Wagtail's CopyView and recursive copy call _copy_page, not the model's
+        # copy(). Copy history per node so normal pages in a mixed tree keep it.
+        original = action._copy_page
+        requested_history = action.copy_revisions
+
+        def copy_node(page, to=None, update_attrs=None, exclude_fields=None, _mpnode_attrs=None):
+            previous_history = action.copy_revisions
+            external = hasattr(page.specific_class, "hydrate_from_mongo")
+            action.copy_revisions = requested_history and not external
+            try:
+                if external:
+                    # Wagtail applies these again just before save_revision(), even
+                    # for excluded fields. Only the copy form and translation keys are safe.
+                    if set(update_attrs or ()) - {"title", "slug", "locale"}:
+                        raise PermissionDenied("复制时只允许指定标题、路径和语言。")
+                    # Recursive nodes are fresh specific instances from the locked tree.
+                    if _mpnode_attrs is None:
+                        page = page.specific_class.objects.get(pk=page.pk)
+                    page = page.get_external_copy_snapshot()
+                    # No source revision or UUID is carried into the new page.
+                    exclude_fields = [*(exclude_fields or []), "document_uuid", "live_revision"]
+                result = original(
+                    page, to=to, update_attrs=update_attrs, exclude_fields=exclude_fields, _mpnode_attrs=_mpnode_attrs,
+                )
+                if external:
+                    # Wagtail asked for the copy's snapshot before it had any
+                    # revisions. Do not keep that hydration flag after a reload.
+                    result.__dict__.pop("_hydrated_from_revision", None)
+                return result
+            finally:
+                action.copy_revisions = previous_history
+
+        action._copy_page = copy_node
+        try:
+            yield
+        finally:
+            del action._copy_page
 
     def protect_tree(action_class):
         original = action_class.execute
@@ -75,16 +121,62 @@ def install_trial_page_action_guards():
                 source = rows.get(pk=action.page.pk)
                 if action.recursive:
                     list(source.get_descendants().select_for_update().order_by("path").values_list("pk", flat=True))
+                copying = isinstance(action, CopyPageAction)
+                destination = (action.to if copying else action.parent) or source.get_parent()
+                # Treebeard already locks the destination to insert the copy.
+                # Take that lock before reading recycle state, not after the check.
+                destination_path = (
+                    rows.values_list("path", flat=True).get(pk=destination.pk) if destination is not None else ""
+                )
+                recycled_paths = _get_recycled_path_prefixes()
+                if destination_path.startswith(recycled_paths):
+                    raise PermissionDenied("不能复制到已移入回收站的页面下。")
                 guard_draft_trial_action(
                     source, action.action_name, recursive=action.recursive,
                     include_history=getattr(action, "copy_revisions", False), include_live=True,
+                    recycled_paths=recycled_paths,
                 )
+                if copying:
+                    with copy_external_fields(action):
+                        return original(action, *args, **kwargs)
+                # publish() saves a separate object; the caller's instance may
+                # still point at a previous release, or have no live_revision yet.
+                if hasattr(source.specific_class, "hydrate_from_mongo"):
+                    action.page = source.specific
+                    if source.live and source.live_revision_id:
+                        action.page = action.page.get_external_copy_snapshot()
                 return original(action, *args, **kwargs)
 
         action_class.execute = execute
 
     protect_tree(CopyPageAction)
     protect_tree(CreatePageAliasAction)
+
+    original_convert = ConvertAliasPageAction._convert_alias
+
+    @wraps(original_convert)
+    def convert_alias(action, page, log_action, user):
+        if not hasattr(page.specific_class, "hydrate_from_mongo"):
+            return original_convert(action, page, log_action, user)
+        # Native check() has already run. Read the persisted alias before Wagtail
+        # clears alias_of, and roll back the conversion if the initial revision fails.
+        with transaction.atomic():
+            current = Page.objects.select_for_update().get(pk=page.pk).specific
+            if not current.alias_of_id or current.alias_of_id != page.alias_of_id:
+                raise PermissionDenied("别名关系已变化，不能转换。")
+            guard_draft_trial_action(
+                current, "convert_alias", include_live=True, recycled_paths=_get_recycled_path_prefixes(),
+            )
+            snapshot = current.get_external_copy_snapshot()
+            for field in ("intro", "body"):
+                if hasattr(snapshot, field):
+                    setattr(current, field, getattr(snapshot, field))
+            converted = original_convert(action, current, log_action, user)
+            # The admin's after_convert_alias_page hook receives the original instance.
+            page.refresh_from_db()
+            return converted
+
+    ConvertAliasPageAction._convert_alias = convert_alias
 
     original_publish_check = PublishPageRevisionAction.check
     original_publish_execute = PublishPageRevisionAction.execute
@@ -836,12 +928,54 @@ class CustomBasePage(Page):
             pass
         return super().delete(*args, **kwargs)
 
+    def _checked_copy_fields(self, content):
+        """按实际源页校验指针；缺少哈希会让存储层跳过完整性检查。"""
+        from wagtail.fields import StreamField
+
+        pointers = content.get("_external_field_pointers", [])
+        if not isinstance(pointers, list):
+            raise PermissionDenied("复制所选版本的外置字段列表无效。")
+        allowed = {f.name for f in self._meta.fields if isinstance(f, StreamField)}
+        fields = set()
+        for pointer in pointers:
+            if not isinstance(pointer, dict) or (
+                pointer.get("document_uuid") != str(self.document_uuid)
+                or not pointer.get("content_hash") or not pointer.get("version_id")
+                or pointer.get("field_name") not in allowed or pointer["field_name"] in fields
+            ):
+                raise PermissionDenied("外置字段归属或版本校验信息无效。")
+            fields.add(pointer["field_name"])
+        return fields
+
+    def get_external_copy_snapshot(self):
+        """封面、图集、正文必须来自同一份版本，不能拼接草稿和正式数据。"""
+        revision = self.live_revision if self.live else self.latest_revision
+        if revision is None or (self.alias_of_id and not self.live):
+            raise PermissionDenied("页面没有可复制的版本。")
+        if ((not self.alias_of_id and str(revision.object_id) != str(self.pk))
+                or revision.content_type_id != self.content_type_id
+                or (self.live and revision.approved_go_live_at is not None)):
+            raise PermissionDenied("复制所选版本不属于源页面或尚未发布。")
+        content = revision.content if isinstance(revision.content, dict) else json.loads(revision.content)
+        # with_content_json verifies the persisted alias chain and its source pointers.
+        if not self.alias_of_id:
+            fields = self._checked_copy_fields(content)
+        snapshot = self.with_content_json(content, for_copy=True)
+        if self.alias_of_id:
+            if snapshot.live_revision_id != revision.pk:
+                raise PermissionDenied("别名与源页面的正式版本不一致。")
+            fields = snapshot._alias_external_fields
+            snapshot.slug = self.slug
+        if any(not getattr(snapshot, name, None) for name in fields):
+            raise PermissionDenied("外置字段未完整还原，不能复制。")
+        # Revision JSON predates publication. Aliases need the current pointer;
+        # ordinary copies explicitly exclude it and create their own revision.
+        snapshot.live_revision_id = self.live_revision_id
+        return snapshot
+
     def copy(self, *args, **kwargs):
         """复制守卫：排除已回收子页面，并确保新副本分配全新 document_uuid"""
-        from content_lifecycle.views import _ensure_page_hydrated
-
         guard_draft_trial_action(self, "copy", include_live=True)
-        _ensure_page_hydrated(self)
         exclude_fields = kwargs.get("exclude_fields") or []
         if "document_uuid" not in exclude_fields:
             exclude_fields = list(exclude_fields) + ["document_uuid"]
@@ -873,26 +1007,65 @@ class CustomBasePage(Page):
             validate_page_image_refs(self, self.collect_media_references(), protected=self.private_image_page_is_protected())
         return super().save(*args, **kwargs)
 
+    def _get_live_alias_revision(self):
+        """沿数据库中的同类型别名链核对正式版本，拒绝回收节点和循环。"""
+        from content_lifecycle.permissions import _get_recycled_path_prefixes
+        from wagtail.models import Revision
+
+        model = type(self)
+        node = model.objects.filter(pk=self.pk, alias_of_id=self.alias_of_id).first()
+        if node is None or node.alias_of_id is None:
+            raise PermissionDenied("无法确认页面是有效的别名。")
+        recycled_paths = _get_recycled_path_prefixes()
+        seen = set()
+        while node is not None and node.pk not in seen and not node.path.startswith(recycled_paths):
+            seen.add(node.pk)
+            if node.alias_of_id is None:
+                if node.live and node.live_revision_id:
+                    revision = Revision.objects.for_instance(node).filter(
+                        pk=node.live_revision_id, content_type_id=node.content_type_id,
+                        approved_go_live_at__isnull=True,
+                    ).first()
+                    if revision is not None:
+                        return node, revision
+                break
+            node = model.objects.filter(pk=node.alias_of_id).first()
+        raise PermissionDenied("无法确认别名源页的当前发布版本。")
+
     def update_aliases(self, *, revision=None, _content=None, _updated_ids=None):
         """别名同步守卫：未上线页面（如未来排期）不唤醒别名；排除处于回收站中的别名"""
+        from wagtail.models import Revision
+
+        # Wagtail passes an empty list and the pre-publication alias on recursion.
+        _updated_ids = set(_updated_ids or ())
+        if self.pk in _updated_ids:
+            return []
+        _updated_ids.add(self.pk)
+        if self.alias_of_id and hasattr(self, "hydrate_from_mongo"):
+            self = type(self).objects.get(pk=self.pk, alias_of_id=self.alias_of_id)
+            if revision is None or self.live_revision_id != revision.pk:
+                return []
         if not self.live:
             return []
         specific = self.specific
+        has_aliases = self.aliases.exists()
         if (
             hasattr(specific, "can_publish_interactive_html")
             and hasattr(specific, "_resolve_interactive_html_actor")
-            and not self.aliases.exists()
+            and not has_aliases
             and specific.can_publish_interactive_html(
                 specific._resolve_interactive_html_actor(), revision=revision
             )
         ):
             return []
         guard_draft_trial_action(self, "update_aliases", revision=revision)
+        if not has_aliases:
+            return []
+        if revision is not None and not self.alias_of_id and hasattr(self, "hydrate_from_mongo"):
+            _content = Revision.objects.for_instance(self).get(pk=revision.pk).content
         recycled_alias_ids = set(
             RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
         )
-        if _updated_ids is None:
-            _updated_ids = set()
         _updated_ids.update(recycled_alias_ids)
         return super().update_aliases(revision=revision, _content=_content, _updated_ids=_updated_ids)
 
@@ -901,7 +1074,19 @@ class CustomBasePage(Page):
         Wagtail 官方反序列化入口基类守卫：
         从快照还原时强制保护实例级关键状态字段，防止历史 Revision 覆盖掉当前页面的 document_uuid 或 is_recycled。
         """
-        obj = super().with_content_json(content)
+        if self.alias_of_id and hasattr(self, "hydrate_from_mongo"):
+            source, revision = self._get_live_alias_revision()
+            if content != revision.content:
+                raise PermissionDenied("别名只能同步源页面的当前发布版本。")
+            fields = source._checked_copy_fields(content)
+            # Wagtail reuses this JSON for siblings. The stored live_revision
+            # inside it predates publication and may still point to the old release.
+            obj = super().with_content_json(deepcopy(content))
+            obj.live_revision_id = revision.pk
+            obj._alias_source_document_uuid = source.document_uuid
+            obj._alias_external_fields = fields
+        else:
+            obj = super().with_content_json(content)
         obj.document_uuid = getattr(self, "document_uuid", getattr(obj, "document_uuid", None))
         obj.is_recycled = getattr(self, "is_recycled", getattr(obj, "is_recycled", False))
         return obj

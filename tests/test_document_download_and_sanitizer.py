@@ -3,7 +3,7 @@
 与 HTML 净化器受控 download 属性放行的离线回归测试。
 """
 
-import io
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
@@ -11,40 +11,23 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from content_blocks.sanitizer import sanitize_html
 from media_library.delivery import serve_media_asset
 from media_library.forms import validate_document_upload
+from media_library.models import CustomDocument
+from media_library.storage import ProtectedRustFSStorage
 
 
-class _TrackingFile:
-    """带关闭计数跟踪的内存二进制流，用于验证 206/416 分段路径不会泄露句柄。"""
+class _TrackingStorage(FileSystemStorage):
+    """记录网关实际打开的文件，避免用上一次请求的关闭状态判断本次请求。"""
 
-    def __init__(self, payload: bytes, name: str):
-        self._payload = payload
-        self.name = name
-        self.size = len(payload)
-        self._buf = io.BytesIO(payload)
-        self.closed = False
-
-    def open(self, mode="rb"):
-        self.closed = False
-        self._buf = io.BytesIO(self._payload)
-        return self
-
-    def seek(self, pos: int, whence: int = io.SEEK_SET):
-        return self._buf.seek(pos, whence)
-
-    def tell(self):
-        return self._buf.tell()
-
-    def read(self, length: int = -1) -> bytes:
-        return self._buf.read(length)
-
-    def close(self):
-        self.closed = True
-        self._buf.close()
+    def _open(self, name, mode="rb"):
+        handle = super()._open(name, mode)
+        self.opened.append(handle)
+        return handle
 
 
 class DocumentDownloadAndSanitizerTests(SimpleTestCase):
@@ -75,7 +58,12 @@ class DocumentDownloadAndSanitizerTests(SimpleTestCase):
     def test_document_gateway_sets_rfc5987_attachment_headers_for_get_head_206_416_and_accel(self):
         doc_uuid = uuid4()
         payload = b"# Course Notes\n" + b"0123456789" * 5
-        tracked = _TrackingFile(payload, name="documents/课程 笔记_abc123.md")
+        storage = _TrackingStorage(location=self.enterContext(TemporaryDirectory()))
+        storage.opened = []
+        name = "documents/课程 笔记_abc123.md"
+        storage.save(name, ContentFile(payload))
+        tracked = CustomDocument(file=name, collection_id=None).file
+        tracked.storage = storage
         fake_doc = SimpleNamespace(
             public_id=doc_uuid,
             title="课程笔记",
@@ -96,6 +84,7 @@ class DocumentDownloadAndSanitizerTests(SimpleTestCase):
             self.assertEqual(res_get["Content-Security-Policy"], "default-src 'none'")
             self.assertEqual(res_get["Cache-Control"], "private, no-store")
             res_get.close()
+            self.assertTrue(storage.opened[0].closed)
 
             # 2. HEAD
             req_head = self.factory.head(f"/media-gateway/document/{doc_uuid}/")
@@ -109,22 +98,24 @@ class DocumentDownloadAndSanitizerTests(SimpleTestCase):
             req_206 = self.factory.get(f"/media-gateway/document/{doc_uuid}/", HTTP_RANGE="bytes=0-9")
             res_206 = serve_media_asset(req_206, "document", doc_uuid)
             self.assertEqual(res_206.status_code, 206)
-            if getattr(res_206, "streaming", False):
-                b"".join(res_206.streaming_content)
-                res_206.close()
-            self.assertTrue(tracked.closed, "206 分段响应后必须关闭底层文件流")
+            self.assertEqual(b"".join(res_206.streaming_content), payload[:10])
+            res_206.close()
+            self.assertEqual(len(storage.opened), 2)
+            self.assertTrue(storage.opened[-1].closed, "206 分段响应后必须关闭底层文件流")
             self.assertEqual(res_206["X-Content-Type-Options"], "nosniff")
             self.assertEqual(res_206["Content-Security-Policy"], "default-src 'none'")
             self.assertIn("attachment;", res_206["Content-Disposition"])
 
-            # 4. 416 Range 越界：同样关闭文件流
+            # 4. 416 Range 越界：只查元数据，不应打开新的文件流。
             req_416 = self.factory.get(f"/media-gateway/document/{doc_uuid}/", HTTP_RANGE="bytes=9999-")
             res_416 = serve_media_asset(req_416, "document", doc_uuid)
             self.assertEqual(res_416.status_code, 416)
-            self.assertTrue(tracked.closed)
+            self.assertEqual(len(storage.opened), 2)
+            self.assertTrue(all(handle.closed for handle in storage.opened))
 
             # 5. X-Accel-Redirect 模式：中文与空格路径需百分号编码，且附带下载头
-            with override_settings(USE_X_ACCEL_REDIRECT=True):
+            tracked.storage = ProtectedRustFSStorage(bucket_name="test-default", endpoint_url="http://unit-test.invalid")
+            with override_settings(USE_X_ACCEL_REDIRECT=True, S3_BUCKET="test-default"):
                 res_accel = serve_media_asset(req_get, "document", doc_uuid)
                 self.assertEqual(res_accel.status_code, 200)
                 self.assertEqual(

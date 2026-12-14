@@ -373,7 +373,7 @@ class GuidePage(CustomBasePage):
             data["_external_field_pointers"] = pending
         return data
 
-    def with_content_json(self, content):
+    def with_content_json(self, content, *, for_copy=False):
         """Wagtail 8.1 官方反序列化入口：按指针精准从 MongoDB 还原正文（严格抛出哈希错误）"""
         content_dict = content if isinstance(content, dict) else json.loads(content)
         obj = super().with_content_json(content)
@@ -394,6 +394,8 @@ class GuidePage(CustomBasePage):
                             version_id=version_id,
                             expected_hash=expected_hash,
                         )
+                        if for_copy and not isinstance(res.payload, list):
+                            raise ValueError("指南正文版本格式无效，不能复制。")
                         if res and res.payload:
                             obj.body = GuideStreamBlock().to_python(res.payload)
             finally:

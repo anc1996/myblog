@@ -398,20 +398,9 @@ def guard_page_publish_lifecycle(request, page):
 
 @hooks.register("before_convert_alias_page")
 def hydrate_source_before_convert_alias(request, page):
-    """别名转为普通页面前从源页生效版本水合外置字段，确保初始 Revision 完整持久化正文。"""
-    alias_of = getattr(page, "alias_of", None)
-    if alias_of is None:
-        return None
-    source = alias_of.specific
-    guard_draft_trial_action(source, "convert_alias", include_live=True)
-    guard_draft_trial_action(page, "convert_alias", include_live=True)
-    from content_lifecycle.views import _ensure_page_hydrated
-
-    _ensure_page_hydrated(source, force_public=bool(getattr(source, "live", False)))
-    for field_name in ("intro", "body"):
-        if hasattr(page, field_name) and hasattr(source, field_name):
-            setattr(page, field_name, getattr(source, field_name))
-    return None
+    """确认页保留预检；实际水合由原生转换动作在锁内统一执行。"""
+    if page.alias_of_id:
+        guard_draft_trial_action(page, "convert_alias", include_live=True)
 
 
 @hooks.register("before_copy_page")

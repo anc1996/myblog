@@ -1,13 +1,18 @@
 from copy import deepcopy
+from unittest import skipUnless
+from unittest.mock import patch
 
 from django.core.exceptions import PermissionDenied
+from django.core.management import call_command
 from django.db import connection
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
+from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.actions.copy_page import CopyPageAction
 from wagtail.actions.create_alias import CreatePageAliasAction
 from wagtail.models import GroupApprovalTask, Page, Revision, Workflow, WorkflowTask
+from wagtail.signals import page_published
 
 from blog.models import BlogPage
 from content_blocks.blocks import interactive_html
@@ -75,6 +80,92 @@ class ProductionDraftLifecycleTests(fixtures.InteractiveHTMLFixture, TestCase):
         self.assertIsNotNone(page.copy(to=self.section, update_attrs={'slug': 'normal-copy'}, keep_live=False).pk)
         alias = page.create_alias(parent=self.section, update_slug='normal-alias')
         self.assertEqual(alias.alias_of_id, page.pk)
+
+    def _record_publications(self, page):
+        published_revisions = []
+
+        def record(sender, instance, revision, **kwargs):
+            if instance.pk == page.pk:
+                published_revisions.append(revision.pk)
+
+        page_published.connect(record, sender=BlogPage, weak=False)
+        self.addCleanup(page_published.disconnect, record, sender=BlogPage)
+        return published_revisions
+
+    @skipUnless(WAGTAIL_VERSION[:3] >= (8, 1, 1), '首次排期不发发布信号是 Wagtail 8.1.1 修复')
+    def test_first_schedule_does_not_publish_or_sync_alias_until_due(self):
+        page = self._new_page(body=[('markdown', '草稿正文')])
+        self.section.add_child(instance=page)
+        page.save_revision(user=self.admin)
+        alias = page.create_alias(parent=self.section, update_slug='scheduled-alias', user=self.admin)
+        old_title = alias.title
+        published = self._record_publications(page)
+        due = timezone.now() + timezone.timedelta(days=1)
+        page.title = '首次排期'
+        page.go_live_at = due
+        scheduled = page.save_revision(user=self.admin)
+
+        scheduled.publish(user=self.admin)
+        call_command('publish_scheduled')
+        page.refresh_from_db()
+        alias.refresh_from_db()
+        scheduled.refresh_from_db()
+        self.assertEqual(scheduled.approved_go_live_at, due)
+        self.assertFalse(page.live)
+        self.assertIsNone(page.live_revision_id)
+        self.assertFalse(alias.live)
+        self.assertEqual(alias.title, old_title)
+        self.assertIsNone(alias.go_live_at)
+        self.assertEqual(published, [])
+
+        with patch.object(timezone, 'now', return_value=due + timezone.timedelta(seconds=1)):
+            call_command('publish_scheduled')
+        page.refresh_from_db()
+        alias.refresh_from_db()
+        scheduled.refresh_from_db()
+        self.assertIsNone(scheduled.approved_go_live_at)
+        self.assertTrue(page.live)
+        self.assertEqual(page.live_revision_id, scheduled.pk)
+        self.assertTrue(alias.live)
+        self.assertEqual(alias.title, '首次排期')
+        self.assertEqual(published, [scheduled.pk])
+
+    def test_rescheduling_and_unscheduling_keep_the_live_revision_and_alias(self):
+        page = self._new_page(body=[('markdown', '已发布正文')])
+        self.section.add_child(instance=page)
+        live = page.save_revision(user=self.admin)
+        live.publish(user=self.admin)
+        page.refresh_from_db()
+        alias = page.create_alias(parent=self.section, update_slug='live-alias', user=self.admin)
+        old_title = alias.title
+        published = self._record_publications(page)
+        due = timezone.now() + timezone.timedelta(days=1)
+        page.title = '排期新版'
+        page.go_live_at = due
+        scheduled = page.save_revision(user=self.admin)
+        scheduled.publish(user=self.admin)
+        scheduled.refresh_from_db()
+        self.assertEqual(scheduled.approved_go_live_at, due)
+        page.refresh_from_db()
+        alias.refresh_from_db()
+        self.assertEqual(page.live_revision_id, live.pk)
+        self.assertEqual(alias.title, old_title)
+        self.assertEqual(published, [])
+
+        url = reverse('wagtailadmin_pages:revisions_unschedule', args=[page.pk, scheduled.pk])
+        self.client.force_login(self.admin)
+        self.assertEqual(self.client.post(url).status_code, 302)
+        with patch.object(timezone, 'now', return_value=due + timezone.timedelta(seconds=1)):
+            call_command('publish_scheduled')
+        page.refresh_from_db()
+        alias.refresh_from_db()
+        scheduled.refresh_from_db()
+        self.assertIsNone(scheduled.approved_go_live_at)
+        self.assertTrue(page.live)
+        self.assertEqual(page.live_revision_id, live.pk)
+        self.assertTrue(alias.live)
+        self.assertEqual(alias.title, old_title)
+        self.assertEqual(published, [])
 
     def test_ordinary_article_still_saves_through_the_production_editor(self):
         page = self._new_page(body=[('markdown', '原正文')])

@@ -12,13 +12,16 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image as PILImage
+from wagtail.actions.convert_alias import ConvertAliasPageAction
+from wagtail.actions.copy_page import CopyPageAction
+from wagtail.actions.create_alias import CreatePageAliasAction
 from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import Collection, Locale, Page, Site
 from wagtail.rich_text import RichText
@@ -29,9 +32,10 @@ from comments.services import CommentService
 from content_lifecycle.models import RecycleBatch
 from content_lifecycle.permissions import ensure_author_role_infrastructure
 from content_lifecycle.recycle import RecycleService
+from external_content.contracts import VersionNotFoundError
 from guides.models import GuideIndexPage, GuidePage, GuidePageAuthor, GuideRelatedPage, GuideTopic
 from home.models import HomePage
-from media_library.models import Audio, CustomDocument, CustomImage, Video, VisibilityChoices
+from media_library.models import Audio, CustomDocument, CustomImage, MediaReferenceRecord, Video, VisibilityChoices
 from people.models import Person
 from portfolio.models import PortfolioIndexPage, ProjectPage, ProjectPagePerson
 from site_settings.models import NavigationSettings
@@ -104,8 +108,12 @@ class LifecycleAndArgonFixesTests(TestCase):
 
     def test_01_copy_published_pages_without_draft_preserves_mongo_body(self):
         blog = BlogPage(title="Orig Blog", slug=f"ob-{uuid4().hex[:6]}", owner=self.author_a, authored_on=date(2026, 7, 1))
+        image = CustomImage.objects.create(
+            title="Copy body image", file=_make_png("copy-body.png"),
+            uploaded_by_user=self.author_a, visibility=VisibilityChoices.PUBLIC,
+        )
         blog.intro = [("rich_text", RichText("<p>COPY_INTRO_KEEP</p>"))]
-        blog.body = [("markdown", "COPY_BODY_KEEP_BLOG")]
+        blog.body = [("markdown", "COPY_BODY_KEEP_BLOG"), ("image", {"image": image})]
         self.blog_index.add_child(instance=blog)
         BlogPagePerson.objects.create(page=blog, person=self.person_a, role="primary_author")
         blog.save_revision(user=self.author_a).publish(user=self.author_a)
@@ -133,6 +141,21 @@ class LifecycleAndArgonFixesTests(TestCase):
         copied_ui = BlogPage.objects.get(slug=new_slug)
         ui_obj = copied_ui.get_latest_revision_as_object()
         self.assertIn("COPY_BODY_KEEP_BLOG", str(ui_obj.body))
+        self.assertIn("COPY_INTRO_KEEP", str(ui_obj.intro))
+        self.assertRedirects(res, reverse("wagtailadmin_explore", args=[self.blog_index.pk]), fetch_redirect_response=False)
+        self.assertFalse(copied_ui.live)
+        self.assertEqual(copied_ui.owner_id, self.author_a.pk)
+        self.assertEqual(len({blog.document_uuid, copied_api.document_uuid, copied_ui.document_uuid}), 3)
+        for copied in (copied_api, copied_ui):
+            revision = copied.latest_revision
+            self.assertEqual(copied.revisions.count(), 1)
+            self.assertEqual(
+                {ptr["document_uuid"] for ptr in revision.content["_external_field_pointers"]},
+                {str(copied.document_uuid)},
+            )
+            self.assertTrue(MediaReferenceRecord.objects.filter(
+                page_id=copied.pk, revision_id=revision.pk, asset_id=image.public_id, field_name="body",
+            ).exists())
 
         # 3. ProjectPage copy()
         proj = ProjectPage(title="Orig Proj", slug=f"op-{uuid4().hex[:6]}", owner=self.author_a, authored_on=date(2026, 7, 1))
@@ -147,6 +170,254 @@ class LifecycleAndArgonFixesTests(TestCase):
         )
         self.assertIn("COPY_PROJ_BODY_KEEP", str(copied_proj.get_latest_revision_as_object().body))
 
+    def test_copy_uses_one_snapshot_for_body_cover_and_gallery(self):
+        old, new = [
+            CustomImage.objects.create(
+                title=name, file=_make_png(f"{name}.png"), uploaded_by_user=self.superuser,
+                visibility=VisibilityChoices.PUBLIC,
+            )
+            for name in ("old-cover", "new-cover")
+        ]
+        page = BlogPage(title="Old title", slug="snapshot-source", live=False, featured_image=old)
+        self.blog_index.add_child(instance=page)
+        BlogPageGalleryImage.objects.create(page=page, image=old)
+        page.title = "Snapshot title"
+        page.featured_image = new
+        page.gallery_images.set([BlogPageGalleryImage(page=page, image=new)])
+        page.body = [("markdown", "SNAPSHOT_BODY")]
+        revision = page.save_revision()
+        for live in (False, True):
+            if live:
+                revision.publish()
+                page.refresh_from_db()
+                page.title = "Unapproved title"
+                page.featured_image = old
+                page.gallery_images.set([BlogPageGalleryImage(page=page, image=old)])
+                page.body = [("markdown", "UNAPPROVED_BODY")]
+                page.save_revision()
+                BlogPage.objects.filter(pk=page.pk).update(featured_image=old)
+                BlogPageGalleryImage.objects.filter(page=page).update(image=old)
+            copied = page.copy(
+                to=self.blog_index, keep_live=live, update_attrs={"slug": f"snapshot-copy-{int(live)}"},
+            )
+            snapshot = copied.latest_revision.as_object()
+            self.assertEqual(snapshot.title, "Snapshot title")
+            self.assertEqual(snapshot.featured_image_id, new.pk)
+            self.assertEqual(snapshot.gallery_images.get().image_id, new.pk)
+            self.assertIn("SNAPSHOT_BODY", str(snapshot.body))
+            self.assertNotIn("UNAPPROVED_BODY", str(snapshot.body))
+            refs = MediaReferenceRecord.objects.filter(page_id=copied.pk, revision_id=copied.latest_revision_id)
+            self.assertEqual(set(refs.values_list("asset_id", flat=True)), {new.public_id})
+
+    def test_copy_rejects_identity_overrides_even_when_skipping_permissions(self):
+        page = BlogPage(title="Identity source", slug="identity-source", live=False)
+        self.blog_index.add_child(instance=page)
+        revision = page.save_revision()
+        for field, value in (
+            ("owner", self.author_a), ("owner_id", self.author_a.pk), ("document_uuid", uuid4()),
+            ("alias_of_id", page.pk), ("latest_revision_id", revision.pk), ("live_revision_id", revision.pk),
+            ("_prepared_external_pointers", []),
+        ):
+            with self.subTest(field=field), self.assertRaises(PermissionDenied):
+                CopyPageAction(
+                    page, to=self.blog_index, keep_live=False, user=self.superuser,
+                    update_attrs={"slug": "forged-copy", field: value},
+                ).execute(skip_permission_checks=True)
+            self.assertFalse(Page.objects.filter(slug="forged-copy").exists())
+
+    def test_missing_mongo_version_aborts_entire_recursive_copy(self):
+        for parent, child in (
+            (self.portfolio_index, ProjectPage(
+                title="Project", slug="missing-project", live=False, body=[("markdown", "PROJECT_BODY")],
+            )),
+            (self.guide_index, GuidePage(
+                title="Guide", slug="missing-guide", topic=self.topic_a, live=False,
+                body=[("step", {"step_number": "1", "title": "Step", "content": RichText("<p>Guide</p>")})],
+            )),
+        ):
+            parent.add_child(instance=child)
+            revision = child.save_revision()
+            pointer = revision.content["_external_field_pointers"][0]
+            for key, invalid in (("document_uuid", str(uuid4())), ("content_hash", "")):
+                original = pointer[key]
+                pointer[key] = invalid
+                revision.save(update_fields=["content"])
+                with self.subTest(child=child.slug, key=key), self.assertRaises(PermissionDenied):
+                    child.copy(to=parent, keep_live=False, update_attrs={"slug": "invalid-pointer"})
+                self.assertFalse(Page.objects.filter(slug="invalid-pointer").exists())
+                pointer[key] = original
+            pointer["version_id"] = uuid4().hex
+            revision.save(update_fields=["content"])
+            with self.subTest(child=child.slug), self.assertRaises(VersionNotFoundError):
+                parent.copy(recursive=True, to=self.home, keep_live=False, update_attrs={"slug": "failed-tree"})
+            self.assertFalse(Page.objects.filter(slug="failed-tree").exists())
+
+    def test_recursive_base_page_copy_hydrates_each_node_without_copying_external_history(self):
+        parent = BlogIndexPage(title="Copy parent", slug="copy-parent")
+        self.home.add_child(instance=parent)
+        for title in ("Parent old", "Parent current"):
+            parent.title = title
+            parent.save_revision().publish()
+        child = BlogPage(
+            title="External child", slug="external-child", body=[("markdown", "CHILD_LIVE_BODY")],
+        )
+        parent.add_child(instance=child)
+        child.save_revision().publish()
+        child.body = [("markdown", "CHILD_PRIVATE_DRAFT")]
+        child.save_revision()
+
+        copied = Page.objects.get(pk=parent.pk).copy(
+            recursive=True, to=self.home, update_attrs={"slug": "copied-parent"},
+        )
+        copied_child = copied.get_children().get(slug=child.slug).specific
+        self.assertEqual(copied.revisions.count(), 3)  # Non-external page: two historical revisions and the new one.
+        self.assertEqual(copied_child.revisions.count(), 1)
+        self.assertNotEqual(copied_child.document_uuid, child.document_uuid)
+        self.assertTrue(copied_child.live)
+        copied_body = str(copied_child.live_revision.as_object().body)
+        self.assertIn("CHILD_LIVE_BODY", copied_body)
+        self.assertNotIn("CHILD_PRIVATE_DRAFT", copied_body)
+
+    def test_recursive_copy_and_alias_cannot_bypass_recycled_child_guard(self):
+        child = BlogPage(title="Recycled child", slug="recycled-copy-child")
+        self.blog_index.add_child(instance=child)
+        RecycleService.recycle_page_or_subtree(child, actor=self.superuser)
+        # Test the entry alone as well as the model flag, including a stale generic Page instance.
+        BlogPage.objects.filter(pk=child.pk).update(is_recycled=False)
+        parent = Page.objects.get(pk=self.blog_index.pk)
+        target = Page.objects.get(pk=self.home.pk)
+        attempts = (
+            lambda: parent.copy(
+                recursive=True, to=target, update_attrs={"slug": "blocked-copy"},
+            ),
+            lambda: CopyPageAction(
+                parent, recursive=True, to=target, update_attrs={"slug": "blocked-copy"},
+            ).execute(skip_permission_checks=True),
+            lambda: parent.create_alias(recursive=True, parent=target, update_slug="blocked-alias"),
+            lambda: CreatePageAliasAction(
+                parent, recursive=True, parent=target, update_slug="blocked-alias",
+            ).execute(skip_permission_checks=True),
+        )
+        for attempt in attempts:
+            with self.assertRaises(PermissionDenied):
+                attempt()
+            self.assertFalse(target.get_children().filter(slug__in=["blocked-copy", "blocked-alias"]).exists())
+
+    def test_alias_publishes_only_the_current_source_revision(self):
+        source = BlogPage(
+            title="Alias source", slug="alias-source", live=False,
+            body=[("markdown", "ALIAS_FIRST_DRAFT")],
+        )
+        self.blog_index.add_child(instance=source)
+        first_draft = source.save_revision()
+        alias = source.create_alias(parent=self.blog_index, update_slug="alias-live")
+        chained = alias.create_alias(parent=self.blog_index, update_slug="alias-chained")
+        with self.assertRaises(PermissionDenied):
+            alias.copy(to=self.blog_index, keep_live=False, update_attrs={"slug": "empty-alias-copy"})
+        self.assertFalse(Page.objects.filter(slug="empty-alias-copy").exists())
+        self.client.force_login(self.superuser)
+        self.assertEqual(self.client.post(
+            reverse("wagtailadmin_pages:convert_alias", args=[alias.pk]), HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        ).status_code, 403)
+        alias.refresh_from_db()
+        self.assertEqual(alias.alias_of_id, source.pk)
+        source.body = [("markdown", "ALIAS_PUBLIC_BODY")]
+        published = source.save_revision()
+        source.body = [("markdown", "ALIAS_LATER_PRIVATE_DRAFT")]
+        later_draft = source.save_revision()
+        published.publish()
+
+        client = Client(HTTP_HOST="localhost")
+        for item in (alias, chained):
+            item.refresh_from_db()
+            self.assertTrue(item.live)
+            self.assertEqual(item.live_revision_id, published.pk)
+            self.assertFalse(item.revisions.exists())
+            self.assertNotEqual(item.document_uuid, source.document_uuid)
+            response = client.get(item.get_url())
+            self.assertContains(response, "ALIAS_PUBLIC_BODY")
+            self.assertNotContains(response, "ALIAS_LATER_PRIVATE_DRAFT")
+            for draft in (first_draft, later_draft):
+                with self.assertRaises(PermissionDenied):
+                    item.with_content_json(draft.content)
+
+        other = BlogPage(title="Other source", slug="alias-other", body=[("markdown", "OTHER_PUBLIC_BODY")])
+        self.blog_index.add_child(instance=other)
+        foreign = other.save_revision()
+        foreign.publish()
+        for item in (alias, source, other):
+            incompatible = published if item.pk == other.pk else foreign
+            with self.assertRaises(PermissionDenied):
+                item.with_content_json(incompatible.content)
+        source.alias_of_id = other.pk  # An in-memory alias claim cannot authorize foreign pointers.
+        with self.assertRaises(PermissionDenied):
+            source.with_content_json(foreign.content)
+
+        Page.objects.filter(pk=alias.pk).update(live_revision=foreign)
+        response = client.get(alias.get_url())
+        self.assertNotContains(response, "OTHER_PUBLIC_BODY")
+        self.assertNotContains(response, "ALIAS_LATER_PRIVATE_DRAFT")
+
+    def test_guide_and_project_alias_copy_tracks_republished_source(self):
+        for parent, source in (
+            (self.guide_index, GuidePage(title="Guide", slug="guide-source", topic=self.topic_a, live=False)),
+            (self.portfolio_index, ProjectPage(title="Project", slug="project-source", live=False)),
+        ):
+            with self.subTest(model=type(source).__name__):
+                parent.add_child(instance=source)
+                for marker in ("FIRST_RELEASE", "SECOND_RELEASE", "PRIVATE_DRAFT"):
+                    if isinstance(source, GuidePage):
+                        source.body = [("step", {
+                            "step_number": "1", "title": marker, "content": RichText("<p>Step</p>"),
+                        })]
+                    else:
+                        source.body = [("markdown", marker)]
+                    revision = source.save_revision(user=self.superuser)
+                    if marker == "PRIVATE_DRAFT":
+                        break
+                    revision.publish(user=self.superuser)
+                    source.refresh_from_db()
+                    if marker == "FIRST_RELEASE":
+                        alias = source.create_alias(parent=parent, update_slug="tracked-alias", user=self.superuser)
+
+                alias.refresh_from_db()
+                self.assertEqual(alias.live_revision_id, source.live_revision_id)
+                self.assertFalse(alias.revisions.exists())
+                copied = alias.copy(to=parent, keep_live=False, update_attrs={"slug": "tracked-copy"})
+                body = str(copied.latest_revision.as_object().body.get_prep_value())
+                self.assertIn("SECOND_RELEASE", body)
+                self.assertNotIn("FIRST_RELEASE", body)
+                self.assertNotIn("PRIVATE_DRAFT", body)
+
+    def test_direct_convert_alias_action_hydrates_persisted_alias(self):
+        source = BlogPage(title="Direct source", slug="direct-source", live=False)
+        source.intro = [("rich_text", RichText("<p>DIRECT_PUBLIC_INTRO</p>"))]
+        source.body = [("markdown", "DIRECT_PUBLIC_BODY")]
+        self.blog_index.add_child(instance=source)
+        source.save_revision(user=self.superuser).publish(user=self.superuser)
+        source.refresh_from_db()
+        alias = source.create_alias(parent=self.blog_index, update_slug="direct-alias", user=self.superuser)
+        source.body = [("markdown", "DIRECT_PRIVATE_DRAFT")]
+        source.save_revision(user=self.superuser)
+
+        # No admin view or before_convert_alias_page hook runs on a direct action.
+        row = BlogPage.objects.get(pk=alias.pk)
+        self.assertFalse(row.body)
+        ConvertAliasPageAction(row, user=self.superuser).execute(skip_permission_checks=True)
+        row.refresh_from_db()
+        self.assertIsNone(row.alias_of_id)
+        self.assertEqual(row.document_uuid, alias.document_uuid)
+        self.assertNotEqual(row.document_uuid, source.document_uuid)
+        self.assertEqual(row.live_revision_id, row.latest_revision_id)
+        snapshot = row.live_revision.as_object()
+        self.assertIn("DIRECT_PUBLIC_BODY", str(snapshot.body))
+        self.assertIn("DIRECT_PUBLIC_INTRO", str(snapshot.intro))
+        self.assertNotIn("DIRECT_PRIVATE_DRAFT", str(snapshot.body))
+        self.assertEqual(
+            {p["document_uuid"] for p in row.live_revision.content["_external_field_pointers"]},
+            {str(row.document_uuid)},
+        )
+
     def test_02_convert_alias_view_preserves_source_body_in_mongo_revision(self):
         blog = BlogPage(title="Source For Alias", slug=f"sfa-{uuid4().hex[:6]}", owner=self.superuser, authored_on=date(2026, 7, 1))
         blog.body = [("markdown", "ALIAS_CONVERT_BODY_KEEP")]
@@ -155,6 +426,18 @@ class LifecycleAndArgonFixesTests(TestCase):
 
         alias = blog.create_alias(parent=self.blog_index, update_slug=f"al-{uuid4().hex[:6]}", user=self.superuser)
         self.assertIsNotNone(alias.alias_of_id)
+        blog.refresh_from_db()
+        self.assertEqual(alias.live_revision_id, blog.live_revision_id)
+        blog.body = [("markdown", "ALIAS_CONVERT_BODY_KEEP_SYNCED")]
+        blog.save_revision(user=self.superuser).publish(user=self.superuser)
+        alias.refresh_from_db()
+        blog.body = [("markdown", "ALIAS_CONVERT_PRIVATE_DRAFT")]
+        blog.save_revision(user=self.superuser)
+        chained = alias.create_alias(parent=self.blog_index, update_slug="another-alias", user=self.superuser)
+        self.assertEqual(chained.alias_of_id, alias.pk)
+        copied = chained.copy(to=self.blog_index, keep_live=False, update_attrs={"slug": "ordinary-copy"})
+        self.assertIn("ALIAS_CONVERT_BODY_KEEP_SYNCED", str(copied.latest_revision.as_object().body))
+        self.assertIsNone(copied.alias_of_id)
 
         client = Client()
         client.force_login(self.superuser)
@@ -165,6 +448,8 @@ class LifecycleAndArgonFixesTests(TestCase):
         self.assertIsNone(converted.alias_of_id)
         rev_obj = converted.live_revision.as_object()
         self.assertIn("ALIAS_CONVERT_BODY_KEEP", str(rev_obj.body))
+        self.assertIn("ALIAS_CONVERT_BODY_KEEP_SYNCED", str(rev_obj.body))
+        self.assertNotIn("ALIAS_CONVERT_PRIVATE_DRAFT", str(rev_obj.body))
 
     def test_03_revisions_compare_live_uses_live_revision_not_draft_scalars(self):
         blog = BlogPage(title="LIVE_TITLE_V1", slug=f"cmp-{uuid4().hex[:6]}", owner=self.author_a, authored_on=date(2026, 7, 1))

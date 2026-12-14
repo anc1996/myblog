@@ -16,13 +16,14 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.safestring import mark_safe
 from modelcluster.fields import ParentalKey
 from modelcluster.contrib.taggit import ClusterTaggableManager
 from taggit.models import TaggedItemBase
-from wagtail.models import Orderable, Page
+from wagtail.models import Orderable, Page, Revision
 from wagtail.fields import RichTextField, StreamField
 from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel
 
@@ -291,17 +292,22 @@ class BlogPage(CustomBasePage):
         if self._state.adding:
             return False
 
-        from wagtail.models import Revision
-
         revisions = Revision.objects.for_instance(self).only("id", "content")
-        if include_history:
-            return any(self._revision_has_interactive_html(item) for item in revisions.iterator())
-
         # A stale Page instance must not be allowed to overwrite a newer protected draft.
-        state = Page.objects.filter(pk=self.pk).values_list("latest_revision_id", "live_revision_id").first()
+        state = Page.objects.filter(pk=self.pk).values_list(
+            "latest_revision_id", "live_revision_id", "alias_of_id",
+        ).first()
         if state is None:
             raise InteractiveHTMLUnavailable("无法核对页面的当前版本，已拒绝操作。")
-        ids = {item for item in (state if include_live else state[:1]) if item is not None}
+        latest_id, live_id, alias_id = state
+        if alias_id and live_id and (include_live or include_history):
+            source, live = self._get_live_alias_revision()
+            if live.pk != live_id or latest_id:
+                raise InteractiveHTMLUnavailable("别名持有无效的版本指针。")
+            return source._revision_has_interactive_html(live)
+        if include_history:
+            return any(self._revision_has_interactive_html(item) for item in revisions.iterator())
+        ids = {item for item in (latest_id, live_id if include_live else None) if item is not None}
         if not ids:
             return False
         selected = list(revisions.filter(pk__in=ids))
@@ -402,6 +408,17 @@ class BlogPage(CustomBasePage):
         from external_content.store import MongoContentStore
         store = None
         try:
+            if self.alias_of_id:
+                # An alias has no drafts or own field versions. Never hydrate
+                # through an unchecked alias.live_revision foreign key.
+                if self.live and self.live_revision_id:
+                    source, revision = self._get_live_alias_revision()
+                    if self.live_revision_id == revision.pk:
+                        snapshot = source.with_content_json(revision.content)
+                        if snapshot.private_image_page_is_protected():
+                            raise InteractiveHTMLUnavailable("别名不可读取交互式 HTML。")
+                        self.intro, self.body = snapshot.intro, snapshot.body
+                return
             store = MongoContentStore()
             data = get_effective_page_content(self, access_context=access_context, store=store)
             if data and not data.get("error"):
@@ -411,7 +428,7 @@ class BlogPage(CustomBasePage):
                 if data.get("body"):
                     body_block = BlogBodyBlocks()
                     self.body = body_block.to_python(data["body"])
-        except InteractiveHTMLUnavailable:
+        except PermissionDenied:
             # Do not let an editor save an empty replacement for an unsupported body.
             raise
         except Exception as exc:
@@ -481,7 +498,7 @@ class BlogPage(CustomBasePage):
             data["_external_field_pointers"] = pending
         return data
 
-    def with_content_json(self, content):
+    def with_content_json(self, content, *, for_copy=False):
         """
         Wagtail 8.1 官方反序列化入口重写：
         从 Revision content 字典中解析 _external_field_pointers，精准从 MongoDB 还原正文积木。
@@ -493,7 +510,8 @@ class BlogPage(CustomBasePage):
         from blog.blocks import BlogIntroBlocks, BlogBodyBlocks
 
         content_dict = content if isinstance(content, dict) else json.loads(content)
-        obj = super().with_content_json(content)
+        obj = super().with_content_json(content_dict)
+        document_uuid = obj._alias_source_document_uuid if self.alias_of_id else obj.document_uuid
 
         pointers_list = content_dict.get("_external_field_pointers", [])
         reject_interactive_html(content_dict.get("intro"))
@@ -510,7 +528,7 @@ class BlogPage(CustomBasePage):
                     version_id = item["version_id"]
                     expected_hash = item.get("content_hash")
                     if (
-                        doc_uuid != obj.document_uuid or field_name not in {"intro", "body"}
+                        doc_uuid != document_uuid or field_name not in {"intro", "body"}
                         or field_name in seen_fields or not expected_hash
                     ):
                         raise InteractiveHTMLUnavailable("外置版本指针不属于当前页面或存在重复字段。")
@@ -539,6 +557,8 @@ class BlogPage(CustomBasePage):
         if marker is not None and marker is not obj.private_image_page_is_protected():
             raise InteractiveHTMLUnavailable("交互式 HTML 版本标记与已水合的正文不一致。")
         obj._protected_interactive_html_revision = obj.private_image_page_is_protected()
+        if (for_copy or self.alias_of_id) and obj._protected_interactive_html_revision:
+            raise InteractiveHTMLUnavailable("不可复制或同步交互式 HTML。")
         obj._hydrated_from_revision = True
         return obj
 

@@ -258,6 +258,9 @@ class OwnershipCopyView(CopyView):
 
     def post(self, request, page_id, *args, **kwargs):
         form = self.get_form()
+        # Wagtail 8.1.1 隐藏无权递归的选项；不能把伪造的递归请求当成单页复制。
+        if "copy_subpages" in request.POST and "copy_subpages" not in form.fields:
+            raise PermissionDenied("当前页面不允许复制子页。")
         # 先解析目标、检查原始选项；CopyForm.clean() 可能返回表单错误或根本不含该选项。
         try:
             parent_field = form["new_parent_page"]

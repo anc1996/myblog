@@ -155,7 +155,7 @@ class ExternalStreamPageMixin:
         finally:
             self._pending_external_pointers = None
 
-    def with_content_json(self, content):
+    def with_content_json(self, content, *, for_copy=False):
         import json
         from uuid import UUID
         from external_content.store import MongoContentStore
@@ -181,11 +181,15 @@ class ExternalStreamPageMixin:
                         version_id=version_id,
                         expected_hash=expected_hash,
                     )
+                    if for_copy and not isinstance(res.payload, list):
+                        raise ValueError("作品正文版本格式无效，不能复制。")
                     if res and hasattr(res, "payload"):
                         if field_name == "body":
                             block = PortfolioStreamBlock()
                             obj.body = block.to_python(res.payload)
             except Exception as exc:
+                if for_copy:
+                    raise
                 logger.error("Failed to hydrate project body from MongoDB: %s", exc)
             finally:
                 if store:

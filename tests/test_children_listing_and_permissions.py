@@ -21,16 +21,21 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.exceptions import PermissionDenied
 from django.core.management import call_command
+from django.db import connection
 from django.http import Http404
 from django.test import Client, RequestFactory, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from wagtail.actions.copy_page import CopyPageAction
+from wagtail.actions.create_alias import CreatePageAliasAction
 from wagtail.models import GroupPagePermission, Page, PageViewRestriction, Site
 from wagtail.permissions import policy_registry
 
 from blog.models import BlogIndexPage, BlogPage, BlogPagePerson
 from content_ai.services import authorize_page_ai_action
 from content_lifecycle.access import AccessContext, AccessMode
+from content_lifecycle.models import RecycleEntry
 from content_lifecycle.recycle import RecycleService
 from discovery.contracts import QuerySpec
 from discovery.models import PublishedSearchDocument
@@ -40,6 +45,7 @@ from home.models import HomePage
 from markdown_import.permissions import list_allowed_parents, validate_import_target_parent
 from people.models import Person
 from portfolio.models import PortfolioIndexPage, ProjectPage
+from taxonomy.models import TagIndexPage
 
 User = get_user_model()
 
@@ -510,6 +516,134 @@ class RestrictedAuthorNestedPermissionsTests(TestCase):
             rev.publish()
         page.refresh_from_db()
         return page
+
+    def test_editor_and_superuser_can_copy_only_the_parent_or_its_entire_tree(self):
+        source = self._make_blog(self.col_1, "复制父页", self.mixed_user)
+        child = self._make_blog(source, "复制子页", self.author_b)
+        leaf = self._make_blog(self.col_1, "复制叶页", self.author_b)
+        for actor, prefix in ((self.mixed_user, "editor"), (self.superuser, "admin")):
+            self.client.force_login(actor)
+            for page, suffix, recursive in (
+                (leaf, "leaf", False), (source, "parent", False), (source, "tree", True),
+            ):
+                with self.subTest(actor=prefix, copy=suffix):
+                    url = reverse("wagtailadmin_pages:copy", args=[page.pk])
+                    response = self.client.get(url)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual("copy_subpages" in response.context["form"].fields, page == source)
+                    slug = f"{prefix}-{suffix}"
+                    data = {"new_title": slug, "new_slug": slug, "new_parent_page": self.col_1.pk}
+                    if recursive:
+                        data["copy_subpages"] = "on"
+                    self.assertRedirects(
+                        self.client.post(url, data),
+                        reverse("wagtailadmin_explore", args=[self.col_1.pk]),
+                        fetch_redirect_response=False,
+                    )
+                    copied = Page.objects.get(slug=slug)
+                    self.assertFalse(copied.live)
+                    self.assertEqual(
+                        list(copied.get_children().values_list("slug", flat=True)),
+                        [child.slug] if recursive else [],
+                    )
+
+    def test_recursive_copy_reads_recycle_entries_once_per_check(self):
+        source = self._make_blog(self.col_1, "复制权限查询范围", self.mixed_user)
+        child = self._make_blog(source, "子文章", self.author_a)
+        grandchild = self._make_blog(child, "孙文章", self.author_b)
+        perms = source.permissions_for_user(self.mixed_user)
+        with CaptureQueriesContext(connection) as queries:
+            self.assertTrue(perms.can_copy(recursive=True))
+        reads = [q["sql"] for q in queries if RecycleEntry._meta.db_table in q["sql"]]
+        self.assertEqual(len(reads), 1, reads)
+
+        # 同一个 tester 重新鉴权也必须看到刚发生的回收。
+        RecycleService.recycle_page_or_subtree(grandchild, self.superuser)
+        self.assertFalse(perms.can_copy(recursive=True))
+        self.assertTrue(perms.can_copy())
+
+    def test_model_copy_veto_applies_to_the_page_and_its_ancestors(self):
+        tag_index = TagIndexPage(title="不可复制的标签页", slug="copy-veto")
+        self.home.add_child(instance=tag_index)
+        perms = Page.objects.get(pk=tag_index.pk).permissions_for_user(self.superuser)
+        self.assertTrue(perms.can_edit())
+        self.assertFalse(perms.can_copy())
+        self.assertFalse(self.home.permissions_for_user(self.superuser).can_copy(recursive=True))
+
+    def test_editor_cannot_force_hidden_recursive_option_or_downgrade_to_single_copy(self):
+        source = self._make_blog(self.col_1, "不能递归的父页", self.mixed_user)
+        child = self._make_blog(source, "回收的子页", self.author_b)
+        RecycleService.recycle_page_or_subtree(child, self.superuser)
+        self.client.force_login(self.mixed_user)
+        url = reverse("wagtailadmin_pages:copy", args=[source.pk])
+        data = {
+            "new_title": "不得降级", "new_slug": "blocked-recursive",
+            "new_parent_page": self.col_1.pk, "copy_subpages": "on",
+        }
+        for extra in ({}, {"alias": "on"}):
+            with self.subTest(extra=extra):
+                response = self.client.post(url, {**data, **extra}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+                self.assertEqual(response.status_code, 403)
+                self.assertFalse(Page.objects.filter(slug=data["new_slug"]).exists())
+
+    def test_recursive_permissions_block_recycled_descendant_for_editor_and_superuser(self):
+        source = self._make_blog(self.col_1, "带回收子页的父页", self.mixed_user)
+        child = self._make_blog(source, "已回收子页", self.author_b)
+        RecycleService.recycle_page_or_subtree(child, self.superuser)
+
+        for actor in (self.mixed_user, self.superuser):
+            with self.subTest(actor=actor.pk):
+                perms = source.permissions_for_user(actor)
+                self.assertTrue(perms.can_copy(recursive=False))
+                self.assertTrue(perms.can_copy_to(self.col_1))
+                self.assertFalse(perms.can_copy(recursive=True))
+                self.assertFalse(perms.can_copy_to(self.col_1, recursive=True))
+                with self.assertRaises(PermissionDenied):
+                    CopyPageAction(
+                        source, user=actor, to=self.col_1, recursive=True, keep_live=False,
+                        update_attrs={"slug": "blocked-recycled-copy"},
+                    ).execute()
+                with self.assertRaises(PermissionDenied):
+                    CreatePageAliasAction(
+                        source, user=actor, parent=self.col_1, recursive=True,
+                        update_slug="blocked-recycled-alias",
+                    ).execute()
+        self.assertFalse(Page.objects.filter(slug__in=["blocked-recycled-copy", "blocked-recycled-alias"]).exists())
+
+    def test_recursive_copy_checks_the_original_page_behind_a_descendant_alias(self):
+        source = self._make_blog(self.col_1, "带别名的父页", self.mixed_user)
+        original = self._make_blog(self.col_unauth, "未授权原页", self.author_b)
+        alias = original.create_alias(parent=source, update_slug="nested-alias", user=self.superuser)
+
+        self.assertTrue(alias.permissions_for_user(self.mixed_user).can_edit())
+        self.assertFalse(original.permissions_for_user(self.mixed_user).can_edit())
+        self.assertFalse(source.permissions_for_user(self.mixed_user).can_copy_to(self.col_1, recursive=True))
+        self.assertTrue(source.permissions_for_user(self.superuser).can_copy_to(self.col_1, recursive=True))
+
+        RecycleService.recycle_page_or_subtree(original, self.superuser)
+        alias.refresh_from_db()
+        self.assertFalse(alias.permissions_for_user(self.superuser).can_copy())
+        self.assertFalse(source.permissions_for_user(self.superuser).can_copy_to(self.col_1, recursive=True))
+
+    def test_restricted_author_form_hides_recursive_and_alias_options(self):
+        source = self._make_blog(self.col_1, "受限作者父页", self.author_a)
+        self._make_blog(source, "受限作者本人子页", self.author_a)
+        perms = source.permissions_for_user(self.author_a)
+        self.assertTrue(perms.can_copy(recursive=False))
+        self.assertFalse(perms.can_copy(recursive=True))
+        self.assertFalse(perms.can_copy_to(self.col_1, recursive=True))
+
+        self.client.force_login(self.author_a)
+        url = reverse("wagtailadmin_pages:copy", args=[source.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue({"copy_subpages", "alias", "publish_copies"}.isdisjoint(response.context["form"].fields))
+        data = {"new_title": "受限作者副本", "new_slug": "restricted-copy", "new_parent_page": self.col_1.pk}
+        for option in ("copy_subpages", "alias"):
+            with self.subTest(option=option):
+                response = self.client.post(url, {**data, option: "on"}, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+                self.assertEqual(response.status_code, 403)
+                self.assertFalse(Page.objects.filter(slug="restricted-copy").exists())
 
     def test_05_restricted_author_own_vs_other_article_and_import_ai_guards(self):
         """受限作者可在本人名下文章建子页/导入/AI 新建，严禁在他人文章或无 add 权子树本人文章下操作。"""

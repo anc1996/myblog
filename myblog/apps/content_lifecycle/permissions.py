@@ -14,6 +14,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q
+from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.models import (
     Collection,
     GroupCollectionPermission,
@@ -507,6 +508,9 @@ class OwnershipPagePermissionTester(PagePermissionTester):
             return False
         if self._is_recycled() or self._has_recycled_ancestor():
             return False
+        return self._can_edit_after_recycle_check()
+
+    def _can_edit_after_recycle_check(self):
         if self._is_full_editor():
             return super().can_edit()
         return ("add" in self.permissions) and self._is_own_creatable()
@@ -606,23 +610,56 @@ class OwnershipPagePermissionTester(PagePermissionTester):
             return False
         return super().can_unlock()
 
-    def can_copy(self):
-        if self._is_recycled() or self._has_recycled_ancestor():
+    def _can_copy_page(self, page, recycled_paths):
+        seen = set()
+        while True:
+            if not page.path or page.depth == 1 or page.pk in seen or page.path.startswith(recycled_paths):
+                return False
+            # 保留内存中已标记的回收状态，不为延迟加载的子页另查一遍字段。
+            if vars(page).get("is_recycled"):
+                return False
+            # 前缀已覆盖回收记录和各模型的回收标志，避免逐页重复查询。
+            tester = self if page is self.page else page.permissions_for_user(self.user)
+            if type(tester) is OwnershipPagePermissionTester:
+                if not tester._can_edit_after_recycle_check():
+                    return False
+            elif not tester.can_edit():
+                return False
+            model_can_copy = getattr(page.specific_deferred, "can_copy", None)
+            if model_can_copy is not None and not model_can_copy():
+                return False
+            if not page.alias_of_id:
+                return True
+            # 别名及其来源链均须通过相同的检查。
+            seen.add(page.pk)
+            page = page.alias_of
+
+    def can_copy(self, recursive=False):
+        if not self.user.is_active or self.page_is_root or (recursive and not self._is_full_editor()):
             return False
-        return self.can_edit()
+        # 仅在本次鉴权内共享；表单校验及写入锁内的复核必须各自读取最新状态。
+        recycled_paths = _get_recycled_path_prefixes()
+        if not self._can_copy_page(self.page, recycled_paths):
+            return False
+        if not recursive:
+            return True
+        # 超管也逐页检查：Wagtail 的递归复制不会跳过原树中的回收占位。
+        return all(
+            self._can_copy_page(page, recycled_paths)
+            for page in self.page.get_descendants().prefetch_workflow_states().iterator(chunk_size=200)
+        )
 
     def can_copy_to(self, destination, recursive=False):
-        if destination is None or not self.user.is_active:
-            return False
-        if not self.can_copy():
+        if destination is None or not self.user.is_active or is_page_or_ancestor_recycled(destination):
             return False
         # 跨子树混合权限双侧封堵：只要源页或目标父页任一侧处于受限作者模式，均按受限作者规则拦截
         dest_is_restricted = user_is_restricted_author_for_page(self.user, destination)
         if self._is_full_editor() and not dest_is_restricted:
-            if is_page_or_ancestor_recycled(destination):
+            # 8.1 的父类仍只调用 can_copy()；新版则会传入 recursive。
+            if recursive and WAGTAIL_VERSION[:3] < (8, 1, 1) and not self.can_copy(recursive=True):
                 return False
             return super().can_copy_to(destination, recursive=recursive)
-        if recursive:
+        if recursive or not self.can_copy():
             return False
         specific_cls = self.page.specific_class
         if specific_cls is None or not getattr(specific_cls, "author_creatable", False):

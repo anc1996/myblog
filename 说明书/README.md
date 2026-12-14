@@ -1,7 +1,7 @@
 # myblog 项目工程与技术说明书总入口
 
-> **更新日期**：2026-12-10
-> **当前规模**：**20 个业务子应用**（仓库内 `myblog/apps/`）、**87 份自动化测试文件**（`tests/test_*.py`）、Django 6.1 + Wagtail 8.1 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。
+> **更新日期**：2026-12-14
+> **当前规模**：**20 个业务子应用**（仓库内 `myblog/apps/`）、**87 份自动化测试文件**（`tests/test_*.py`）。项目依赖：Django 6.1 + Wagtail 8.1.1 至 8.2 之前的版本 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。实际部署版本见[运维指南](operations/01_原生部署与三库联合备份恢复指南.md)。
 > **文档管理原则**：主目录仅保留反映当前最新代码的**活文档（As-Built）**、**实操手册（Runbook）**与**唯一待办清单（`ROADMAP.md`）**；已完成的历史过程 RFC 统一收进 `archive/` 只读留底，每次改动代码后直接同步更新对应活文档。
 
 ---
@@ -30,21 +30,27 @@
 
 ---
 
-## 二、 常用验证命令速查（WSL2 `wagtailblog-test` 环境）
+## 二、 常用验证命令速查（WSL2）
+
+本机升级验证使用独立环境 `myblog-wagtail811`。共享的 `wagtailblog-test` 仍为 Wagtail 8.0，仅用于旧版对照，不能代替 8.1.1 验收。
 
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py check
+py=/root/.virtualenvs/myblog-wagtail811/bin/python
+"$py" -m pip check
+MYBLOG_ENV_FILE=.env.test "$py" -B manage.py check
 ```
 
-全量测试包含旧站迁入（ETL）的隔离检查。仅设置 `.env.test` 不够：当前该配置的 MongoDB 仍是 `myblog_dev`，ETL 会拒绝在这个库上测试。首次运行使用全新的 PostgreSQL 和 MongoDB 测试库名，且只为本次进程设置，不改 `.env.test`：
+全量测试包含旧站迁入（ETL）的隔离检查。`.env.test` 的 MongoDB 默认仍是 `myblog_dev`。先准备独立 Redis 实例与专用测试桶，设置下列 `QA_` 变量，再用新库名运行。不要复用生产或日常开发资源。
 
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog
 test_db="test_myblog_full_$(date +%Y%m%d%H%M%S)_$$"
 MYBLOG_ENV_FILE=.env.test DJANGO_SETTINGS_MODULE=myblog.settings.dev \
   POSTGRES_TEST_DB="$test_db" MONGO_NAME="$test_db" \
-  /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests --keepdb --noinput
+  REDIS_HOST=127.0.0.1 REDIS_PORT="${QA_REDIS_PORT:?请指定独立测试端口}" REDIS_PASSWORD="${QA_REDIS_PASSWORD-}" \
+  S3_BUCKET="${QA_BUCKET:?请指定测试桶}" S3_PRIVATE_BUCKET="" \
+  /root/.virtualenvs/myblog-wagtail811/bin/python -B manage.py test tests --noinput
 ```
 
-`--keepdb` 保留 Django 的 PostgreSQL 测试库；MongoDB 测试数据也不会由 Django 自动清理。记录本次库名，后续另行确认清理，不删除共享开发库或生产库。提交 `ac876d0` 曾按上述隔离方式全量验证 **742 项通过**。若需检查模型定义是否缺少迁移，在获得授权后再运行 `makemigrations --check --dry-run`；这不等于对生产执行迁移。
+该命令结束后 Django 会销毁本轮 PostgreSQL 测试库，不会清理 MongoDB 和测试桶。记录本次库名与桶名，清理前另行确认。避免复用已被事务测试清空的 `--keepdb` 库，否则可能缺少初始页面树。

@@ -14,6 +14,7 @@ from botocore.exceptions import ClientError
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, SuspiciousFileOperation, ValidationError
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
@@ -427,6 +428,8 @@ class PrivatePublicationConcurrencyTests(PrivateImageFixture, TransactionTestCas
     def setUp(self):
         if connection.vendor != "postgresql":
             self.skipTest("Requires independent PostgreSQL connections and real Page row locks")
+        # 前序事务测试清库后，缓存中的 ContentType 主键可能已失效。
+        ContentType.objects.clear_cache()
         super().setUp()
         Person.objects.get_or_create(
             slug="anonymous",
