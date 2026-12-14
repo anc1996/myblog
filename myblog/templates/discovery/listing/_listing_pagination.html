@@ -86,11 +86,15 @@
     </nav>
 
     {% if view_model.pagination.page_links or view_model.pagination.max_jump_page %}
+    {% if not view_model.hide_single_page_tools or view_model.pagination.total_pages is None or view_model.pagination.total_pages > 1 %}
     <div class="listing-pagination-tools">
       <form method="get" action="{{ view_model.canonical_url|default:'' }}" class="listing-tool-form listing-jump-page-form">
         {% if view_model.view_mode == "children" %}
           <input type="hidden" name="view" value="children">
         {% endif %}
+        {% for key, value in view_model.preserved_params %}
+          <input type="hidden" name="{{ key }}" value="{{ value }}">
+        {% endfor %}
         <label class="listing-pagination-label" for="listing-jump-page-input">跳至</label>
         <input
           type="number"
@@ -109,6 +113,9 @@
         {% if view_model.view_mode == "children" %}
           <input type="hidden" name="view" value="children">
         {% endif %}
+        {% for key, value in view_model.preserved_params %}
+          <input type="hidden" name="{{ key }}" value="{{ value }}">
+        {% endfor %}
         <label class="listing-pagination-label" for="listing-seek-date-input">定位日期</label>
         <input
           type="date"
@@ -131,6 +138,7 @@
       >直达最早</a>
       {% endif %}
     </div>
+    {% endif %}
     {% endif %}
   </div>
 </div>

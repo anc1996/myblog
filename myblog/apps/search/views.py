@@ -370,18 +370,18 @@ def _resolve_active_author_options(request, slugs: list[str]) -> list[dict[str, 
     ]
 
 
-def _resolve_tag_tokens(raw_tokens: list[str]) -> tuple[list[int], list[dict[str, Any]], bool]:
+def _resolve_tag_tokens(raw_tokens: list[str]) -> tuple[list[int], list[dict[str, Any]], list[str]]:
     """
     将 tag_id 或小写 tag_slug/名称解析为规范化标签分组与展开后的所有 tag_ids。
-    返回: (all_tag_ids, selected_groups, has_unmatched)
+    保留未匹配的参数值，供重建 URL 和逐项移除。
     """
     if not raw_tokens:
-        return [], [], False
+        return [], [], []
 
     all_tag_ids: list[int] = []
     selected_groups: list[dict[str, Any]] = []
     seen_norm_keys: set[str] = set()
-    has_unmatched = False
+    unmatched_tokens: list[str] = []
 
     for tok in raw_tokens:
         matched_rows: list[dict[str, Any]] = []
@@ -409,8 +409,6 @@ def _resolve_tag_tokens(raw_tokens: list[str]) -> tuple[list[int], list[dict[str
                 )
                 if not any(r["tag_id"] == tid for r in matched_rows):
                     matched_rows.insert(0, base_row)
-            else:
-                matched_rows = [{"tag_id": tid, "tag_name": f"#{tid}", "tag_slug": str(tid)}]
         else:
             pub_matches = list(
                 PublishedSearchTag.objects.filter(
@@ -446,7 +444,7 @@ def _resolve_tag_tokens(raw_tokens: list[str]) -> tuple[list[int], list[dict[str
                         })
 
         if not matched_rows:
-            has_unmatched = True
+            unmatched_tokens.append(tok)
             continue
 
         # 选出最优显示名称与规范 URL token
@@ -477,7 +475,7 @@ def _resolve_tag_tokens(raw_tokens: list[str]) -> tuple[list[int], list[dict[str
             "tag_ids": group_ids,
         })
 
-    return all_tag_ids, selected_groups, has_unmatched
+    return all_tag_ids, selected_groups, unmatched_tokens
 
 
 def _build_search_url(
@@ -487,6 +485,7 @@ def _build_search_url(
     set_params: dict[str, Any] | None = None,
     remove_keys: set[str] | None = None,
     remove_tag_norm_key: str | None = None,
+    remove_unmatched_tag_token: str | None = None,
     toggle_tag: dict[str, Any] | None = None,
     remove_author_slug: str | None = None,
     toggle_author: str | None = None,
@@ -513,6 +512,10 @@ def _build_search_url(
         "seek_direction": base_state.get("seek_direction", ""),
     }
     tag_groups = [dict(g) for g in base_state.get("tag_groups", [])]
+    unmatched_tag_tokens = [
+        token for token in base_state.get("unmatched_tag_tokens", [])
+        if token != remove_unmatched_tag_token
+    ]
     author_slugs = list(base_state.get("author_slugs", []))
 
     if reset_pagination:
@@ -525,6 +528,7 @@ def _build_search_url(
         for rk in remove_keys:
             if rk == "tag":
                 tag_groups = []
+                unmatched_tag_tokens = []
             elif rk == "author":
                 author_slugs = []
             elif rk in ("title_only",):
@@ -590,17 +594,17 @@ def _build_search_url(
         pairs.append(("author_role", state["author_role"]))
     for g in tag_groups:
         pairs.append(("tag", g["token"]))
+    pairs.extend(("tag", token) for token in unmatched_tag_tokens)
     if state["year"]:
         pairs.append(("year", str(state["year"])))
     if state["month"]:
         pairs.append(("month", str(state["month"])))
     if state["days"]:
         pairs.append(("days", str(state["days"])))
-    else:
-        if state["date_from"]:
-            pairs.append(("date_from", state["date_from"]))
-        if state["date_to"]:
-            pairs.append(("date_to", state["date_to"]))
+    if state["date_from"]:
+        pairs.append(("date_from", state["date_from"]))
+    if state["date_to"]:
+        pairs.append(("date_to", state["date_to"]))
     if state["sort"]:
         pairs.append(("sort", state["sort"]))
     if state["page_size"] and state["page_size"] != DEFAULT_PAGE_SIZE:
@@ -622,6 +626,55 @@ def _build_search_url(
     return f"{base_url}?{qs}" if qs else base_url
 
 
+def _empty_search_context(
+    canonical_url: str,
+    base_state: dict[str, Any],
+    scope_keys: set[str],
+    clear_filters_url: str,
+) -> dict[str, str]:
+    """仅在无结果且查询成功时，根据筛选类别提供一个可执行建议。"""
+    action_label = ""
+    remove_keys: set[str] = set()
+    time_keys = {"year", "month", "days", "date_range"}
+    author_keys = {"author", "author_role"}
+
+    if not scope_keys:
+        if base_state["expand"] == "off":
+            hint = "当前已关闭同义词扩展，可以尝试恢复同义词搜索。"
+            action_label, remove_keys = "恢复同义词搜索", {"expand"}
+        elif base_state["query"]:
+            hint = "没有找到相关内容，试试缩短关键词或换一种说法。"
+        else:
+            hint = "暂无可浏览的内容。"
+    elif scope_keys == {"title_only"}:
+        hint = "标题中没有找到匹配内容，可以试试搜索全文。"
+        action_label, remove_keys = "搜索全文", {"title_only"}
+    elif scope_keys <= time_keys:
+        hint = "当前时间范围内没有匹配内容。"
+        action_label, remove_keys = "移除日期限制", {"year", "month", "days", "date_from", "date_to"}
+    elif scope_keys == {"tag"}:
+        hint = "当前标签下没有匹配内容。"
+        action_label, remove_keys = "移除标签筛选", {"tag"}
+    elif scope_keys <= author_keys:
+        hint = "当前作者或角色下没有匹配内容。"
+        action_label, remove_keys = "清除作者条件", author_keys
+    else:
+        return {
+            "empty_hint": "当前筛选条件下没有匹配内容，试试减少筛选条件。",
+            "empty_action_label": "清空筛选",
+            "empty_action_url": clear_filters_url,
+        }
+
+    return {
+        "empty_hint": hint,
+        "empty_action_label": action_label,
+        "empty_action_url": (
+            _build_search_url(canonical_url, base_state, remove_keys=remove_keys)
+            if remove_keys else ""
+        ),
+    }
+
+
 def search(request):
     """全站统一中文搜索与组合筛选入口"""
     author_discovery_enabled = getattr(settings, "AUTHOR_DISCOVERY_ENABLED", True)
@@ -637,8 +690,9 @@ def search(request):
     title_only = title_only_raw in TRUE_VALUES
 
     raw_tag_tokens = _parse_tag_tokens(request)
-    tag_ids, selected_tag_groups, has_unmatched_tag = _resolve_tag_tokens(raw_tag_tokens)
-    effective_tag_ids = tag_ids if tag_ids else ([-1] if has_unmatched_tag else [])
+    tag_ids, selected_tag_groups, unmatched_tag_tokens = _resolve_tag_tokens(raw_tag_tokens)
+    # 多标签仍按任一匹配；只有完全未匹配时返回零结果，而非放宽为全站。
+    effective_tag_ids = tag_ids or ([-1] if unmatched_tag_tokens else [])
     active_tag_ids_set = set(tag_ids)
     active_tag_norm_keys = {g["norm_key"] for g in selected_tag_groups}
 
@@ -741,6 +795,7 @@ def search(request):
         "title_only": title_only,
         "type": type_key,
         "tag_groups": selected_tag_groups,
+        "unmatched_tag_tokens": unmatched_tag_tokens,
         "author_slugs": selected_author_slugs,
         "author_role": selected_author_role,
         "year": year,
@@ -845,12 +900,12 @@ def search(request):
         )
         count_meta = build_count_meta(value=0, kind="lower_bound")
 
-    # SEARCH-MODE-02: 模式 A 命中少于 5 条时的手动展开判断
-    a_count = len([it for it in items if it.match_mode == "A"])
+    # 未启用分词扩展且当前页有原句命中时，用已有总数排除小页造成的误判。
     show_expand_button = (
-        (1 <= a_count < 5)
+        total_count < 5
         and not secondary_used
         and bool(search_query)
+        and any(it.match_mode == "A" for it in items)
     )
     show_expand_url = (
         _build_search_url(
@@ -866,6 +921,14 @@ def search(request):
     # 构建用于 _listing_pagination.html 的非分页查询串
     pagination_base_url = _build_search_url(canonical_url, base_state, reset_pagination=True)
     pagination_query_string = pagination_base_url.split("?", 1)[1] if "?" in pagination_base_url else ""
+    excluded_params = {"page", "cursor", "seek_date", "seek_direction", "partial", "format"}
+    total_pages = pagination_payload.get("total_pages")
+    show_search_pagination = not (
+        not error_message
+        and pagination_payload.get("mode") == "shallow_page"
+        and isinstance(total_pages, int)
+        and total_pages <= 1
+    )
 
     pagination_vm = {
         "items": items,
@@ -876,6 +939,13 @@ def search(request):
         "previous_cursor": previous_cursor,
         "canonical_url": canonical_url,
         "query_string": pagination_query_string,
+        "hide_single_page_tools": True,
+        "preserved_params": [
+            (key, value)
+            for key, values in request.GET.lists()
+            if key not in excluded_params
+            for value in values
+        ],
         "active_filters": {
             "seek_date": seek_date.isoformat() if seek_date else "",
         },
@@ -1045,14 +1115,30 @@ def search(request):
                 reset_pagination=True,
             ),
         })
+    for token in unmatched_tag_tokens:
+        active_filter_pills.append({
+            "key": "tag",
+            "label": "未匹配标签",
+            "value": f"#{token}",
+            "remove_url": _build_search_url(
+                canonical_url, base_state, remove_unmatched_tag_token=token
+            ),
+        })
     if year:
         active_filter_pills.append({
             "key": "year",
             "label": "年份",
-            "value": f"{year} 年",
+            "value": f"{year} 年 {month} 月" if month else f"{year} 年",
             "remove_url": _build_search_url(
                 canonical_url, base_state, remove_keys={"year", "month"}, reset_pagination=True
             ),
+        })
+    elif month:
+        active_filter_pills.append({
+            "key": "month",
+            "label": "月份",
+            "value": f"{month} 月",
+            "remove_url": _build_search_url(canonical_url, base_state, remove_keys={"month"}),
         })
     if days:
         days_label_map = dict(DAYS_OPTIONS)
@@ -1064,7 +1150,7 @@ def search(request):
                 canonical_url, base_state, remove_keys={"days"}, reset_pagination=True
             ),
         })
-    elif parsed_date_from or parsed_date_to:
+    if parsed_date_from or parsed_date_to:
         df_txt = parsed_date_from.isoformat() if parsed_date_from else "不限"
         dt_txt = parsed_date_to.isoformat() if parsed_date_to else "至今"
         active_filter_pills.append({
@@ -1084,6 +1170,14 @@ def search(request):
                 canonical_url, base_state, remove_keys={"sort"}, reset_pagination=True
             ),
         })
+
+    for pill in active_filter_pills:
+        pill["is_scope"] = pill["key"] not in {"query", "sort"}
+    active_filter_count = sum(pill["is_scope"] for pill in active_filter_pills)
+    has_scope_filters = active_filter_count > 0
+    clear_filters_url = _build_search_url(
+        canonical_url, {"query": search_query, "sort": explicit_sort}
+    )
 
     # 6. 为结果卡片构造友好的类型中文名与标签跳转链接
     item_page_ids = [it.page_id for it in items]
@@ -1140,11 +1234,14 @@ def search(request):
             "authors": doc_authors_map.get(it.page_id, []),
         })
 
-    selected_tag_tokens = [g["token"] for g in selected_tag_groups]
     selected_tag_options = [
         {"value": g["token"], "label": f"#{g['label']}"}
         for g in selected_tag_groups
+    ] + [
+        {"value": token, "label": f"未匹配标签 ({token})"}
+        for token in unmatched_tag_tokens
     ]
+    selected_tag_tokens = [option["value"] for option in selected_tag_options]
     active_filters_state = {
         "query": search_query,
         "title_only": title_only,
@@ -1155,12 +1252,20 @@ def search(request):
         "author_options": selected_author_options,
         "author_role": selected_author_role,
         "year": year_str if year else "",
+        "month": str(month) if month else "",
         "days": days,
+        "days_options": days_options,
         "date_from": parsed_date_from.isoformat() if parsed_date_from else "",
         "date_to": parsed_date_to.isoformat() if parsed_date_to else "",
         "sort": effective_sort,
         "explicit_sort": explicit_sort,
+        "secondary": secondary,
+        "expand": expand,
+        "page_size": page_size,
         "seek_date": seek_date.isoformat() if seek_date else "",
+        "active_filter_count": active_filter_count,
+        "has_scope_filters": has_scope_filters,
+        "clear_filters_url": clear_filters_url,
     }
 
     try:
@@ -1182,23 +1287,10 @@ def search(request):
         tag_directory_url = ""
 
     # 仅在真正执行了搜索查询且查询成功时提供搜索统计上下文，避免参数报错请求或空浏览污染搜索词统计
-    has_search_scope_filters = bool(
-        title_only
-        or type_key
-        or tag_ids
-        or has_unmatched_tag
-        or selected_author_slugs
-        or selected_author_role
-        or year
-        or month
-        or days
-        or parsed_date_from
-        or parsed_date_to
-    )
     analytics_search_executed = bool(result is not None and http_status == 200 and search_query)
     analytics_search_query = search_query if analytics_search_executed else ""
     analytics_search_total = total_count if analytics_search_executed else None
-    analytics_search_scoped = has_search_scope_filters if analytics_search_executed else False
+    analytics_search_scoped = has_scope_filters if analytics_search_executed else False
 
     context = {
         "search_query": search_query,
@@ -1231,25 +1323,37 @@ def search(request):
         "author_lookup_url": author_lookup_url,
         "author_discovery_enabled": author_discovery_enabled,
         "selected_year": str(year) if year else "",
+        "selected_month": active_filters_state["month"],
         "selected_days": days,
         "date_from": parsed_date_from.isoformat() if parsed_date_from else "",
         "date_to": parsed_date_to.isoformat() if parsed_date_to else "",
         "effective_sort": effective_sort,
+        "explicit_sort": explicit_sort,
+        "secondary": secondary,
+        "expand": expand,
+        "page_size": page_size,
         "type_options": type_options,
         "tag_facet_items": tag_facet_items,
         "author_facet_items": author_facet_items,
         "year_facet_items": year_facet_items,
         "days_options": days_options,
         "active_filter_pills": active_filter_pills,
+        "active_filter_count": active_filter_count,
+        "has_scope_filters": has_scope_filters,
+        "clear_filters_url": clear_filters_url,
         "reset_url": canonical_url,
         "canonical_url": canonical_url,
         "pagination_vm": pagination_vm,
+        "show_search_pagination": show_search_pagination,
         "error_message": error_message,
         "http_status": http_status,
         "analytics_search_query": analytics_search_query,
         "analytics_search_total": analytics_search_total,
         "analytics_search_scoped": analytics_search_scoped,
     }
+    if not error_message and not items:
+        scope_keys = {pill["key"] for pill in active_filter_pills if pill["is_scope"]}
+        context.update(_empty_search_context(canonical_url, base_state, scope_keys, clear_filters_url))
 
     is_ajax = bool(
         request.headers.get("X-Listing-Response") == "fragment-v1"

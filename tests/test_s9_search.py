@@ -20,12 +20,14 @@ S9 全站统一中文搜索 (PostgreSQL 18 + Jieba) 与组合筛选单元测试�
 """
 
 import os
+import re
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlencode, urlparse
 from uuid import uuid4
 
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 
@@ -578,3 +580,294 @@ class S9SearchAndDiscoveryTests(TestCase):
         payload_422 = resp_ajax_422.json()
         self.assertIn("超出直跳窗口上限", payload_422["error_message"])
         self.assertIn("超出直跳窗口上限", payload_422["html"])
+
+    @override_settings(AUTHOR_DISCOVERY_ENABLED=True)
+    def test_11_search_advanced_filters_are_collapsed_with_ssr_controls(self):
+        response = self.client.get("/search/", {"query": "待检索关键词"})
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn('name="query"', html)
+        self.assertIn('value="待检索关键词"', html)
+        details = [
+            (opening, content)
+            for opening, content in re.findall(r"(<details\b[^>]*>)(.*?)</details>", html, re.S)
+            if 'name="title_only"' in content
+        ]
+        self.assertEqual(len(details), 1)
+        opening, content = details[0]
+        self.assertNotRegex(opening, r"\sopen(?=[\s=>])")
+        self.assertIn("<summary", content)
+        for control in ("author", "author_role", "tag", "date_from", "date_to"):
+            self.assertIn(f'name="{control}"', content)
+
+    def test_12_search_pagination_hides_only_known_single_shallow_page(self):
+        keyword = f"分页边界{uuid4().hex[:8]}"
+        page = self._create_and_publish_blog_page(keyword, tags=[keyword])
+        tag = page.tags.get(name=keyword).slug
+        params = {"query": keyword, "type": "blog_page"}
+        single = self.client.get("/search/", params)
+        self.assertEqual(single.status_code, 200)
+        self.assertEqual(single.context["pagination_vm"]["pagination"]["total_pages"], 1)
+        self.assertIs(single.context["pagination_vm"]["hide_single_page_tools"], True)
+        self.assertIs(single.context["show_search_pagination"], False)
+        self.assertNotContains(single, "listing-jump-page-form")
+        self.assertNotContains(single, "listing-seek-date-form")
+
+        for positioning in ({"seek_date": "2026-05-01"}, {"seek_direction": "oldest"}):
+            with self.subTest(positioning=positioning):
+                positioned = self.client.get("/search/", {**params, **positioning})
+                self.assertEqual(positioned.status_code, 200)
+                self.assertEqual(positioned.context["pagination_vm"]["pagination"]["total_pages"], 1)
+                self.assertIs(positioned.context["show_search_pagination"], True)
+
+        self._create_and_publish_blog_page(f"{keyword}续篇", tags=[keyword])
+        multiple = self.client.get("/search/", {**params, "page_size": 1})
+        self.assertEqual(multiple.status_code, 200)
+        self.assertEqual(multiple.context["pagination_vm"]["pagination"]["total_pages"], 2)
+        self.assertIs(multiple.context["show_search_pagination"], True)
+        self.assertContains(multiple, "listing-jump-page-form")
+        self.assertContains(multiple, "listing-seek-date-form")
+        cursor = multiple.context["next_cursor"]
+        self.assertTrue(cursor)
+        deep = self.client.get("/search/", {**params, "page_size": 1, "cursor": cursor})
+        self.assertEqual(deep.context["pagination_vm"]["pagination"]["mode"], "cursor")
+        self.assertIs(deep.context["show_search_pagination"], True)
+
+        # 调低探测阈值，用真实查询制造只有下限、没有总页数的列表。
+        with patch("discovery.query.COUNT_PROBE_LIMIT", 1):
+            unknown = self.client.get("/search/", {"tag": tag, "page_size": 1})
+        self.assertEqual(unknown.status_code, 200)
+        self.assertIsNone(unknown.context["pagination_vm"]["pagination"]["total_pages"])
+        self.assertIs(unknown.context["show_search_pagination"], True)
+        self.assertContains(unknown, "listing-jump-page-form")
+        self.assertContains(unknown, "listing-seek-date-form")
+
+    @override_settings(AUTHOR_DISCOVERY_ENABLED=True)
+    def test_13_search_scope_pills_remove_only_the_selected_condition(self):
+        from taggit.models import Tag
+
+        tag_a = Tag.objects.create(name="UX范围标签甲", slug="ux-scope-a")
+        tag_b = Tag.objects.create(name="UX范围标签乙", slug="ux-scope-b")
+        unknown_a, unknown_b = "ux-unmatched-a", "ux-unmatched-b"
+        authors = ["ux-author-a", "ux-author-b"]
+        params = {
+            "query": "筛选计数", "sort": "authored_desc", "author": authors, "author_role": "major",
+            "tag": [tag_a.slug, tag_b.slug, unknown_a, unknown_b],
+            "month": "5", "days": "7", "date_from": "2026-05-01", "date_to": "2026-05-31",
+        }
+        response = self.client.get("/search/", {
+            **params, "page": "2", "cursor": "old-cursor", "seek_date": "2026-05-10",
+            "seek_direction": "oldest",
+        })
+        self.assertEqual(response.status_code, 200)
+        ctx = response.context
+        self.assertIs(type(ctx["active_filter_count"]), int)
+        self.assertEqual(ctx["active_filter_count"], 10)
+        self.assertIs(ctx["has_scope_filters"], True)
+        pills = {(p["key"], p["value"]): p for p in ctx["active_filter_pills"]}
+        expected_removals = {
+            ("query", "筛选计数"): {"query": None},
+            ("sort", "成文日期：新 → 旧"): {"sort": None},
+            ("author", f"未匹配作者 ({authors[0]})"): {"author": [authors[1]]},
+            ("author", f"未匹配作者 ({authors[1]})"): {"author": [authors[0]]},
+            ("author_role", "主笔 / 主要作者"): {"author_role": None},
+            ("tag", f"#{tag_a.name}"): {"tag": [tag_b.slug, unknown_a, unknown_b]},
+            ("tag", f"#{tag_b.name}"): {"tag": [tag_a.slug, unknown_a, unknown_b]},
+            ("tag", f"#{unknown_a}"): {"tag": [tag_a.slug, tag_b.slug, unknown_b]},
+            ("tag", f"#{unknown_b}"): {"tag": [tag_a.slug, tag_b.slug, unknown_a]},
+            ("month", "5 月"): {"month": None},
+            ("days", "近 7 天"): {"days": None},
+            ("date_range", "2026-05-01 ~ 2026-05-31"): {"date_from": None, "date_to": None},
+        }
+        self.assertEqual(set(pills), set(expected_removals))
+        for pill_id, removals in expected_removals.items():
+            with self.subTest(pill=pill_id):
+                pill = pills[pill_id]
+                self.assertIs(pill["is_scope"], pill_id[0] not in {"query", "sort"})
+                expected = {
+                    key: value if isinstance(value, list) else [value]
+                    for key, value in (params | removals).items() if value is not None
+                }
+                self.assertEqual(parse_qs(urlparse(pill["remove_url"]).query), expected)
+        self.assertEqual(pills["tag", f"#{unknown_a}"]["label"], "未匹配标签")
+
+    def test_14_clear_scope_preserves_keyword_and_explicit_sort_unlike_reset(self):
+        params = {
+            "query": "筛选保留", "sort": "authored_asc", "title_only": "1", "type": "guide",
+            "year": "2026", "month": "5", "secondary": "words", "expand": "off", "page_size": "5",
+            "seek_direction": "oldest",
+        }
+        response = self.client.get("/search/", params)
+        self.assertEqual(response.status_code, 200)
+        ctx = response.context
+        self.assertEqual(ctx["reset_url"], "/search/")
+        clear_url = urlparse(ctx["clear_filters_url"])
+        self.assertEqual(clear_url.path, ctx["reset_url"])
+        self.assertEqual(parse_qs(clear_url.query), {"query": ["筛选保留"], "sort": ["authored_asc"]})
+        year_pill = next(pill for pill in ctx["active_filter_pills"] if pill["key"] == "year")
+        self.assertEqual(year_pill["value"], "2026 年 5 月")
+        self.assertTrue({"year", "month"}.isdisjoint(parse_qs(urlparse(year_pill["remove_url"]).query)))
+
+        response_default_sort = self.client.get("/search/", {"query": "筛选保留"})
+        self.assertEqual(response_default_sort.context["active_filter_count"], 0)
+        self.assertIs(response_default_sort.context["has_scope_filters"], False)
+        self.assertEqual(
+            parse_qs(urlparse(response_default_sort.context["clear_filters_url"]).query),
+            {"query": ["筛选保留"]},
+        )
+
+    @override_settings(AUTHOR_DISCOVERY_ENABLED=True)
+    def test_15_search_empty_hint_and_action_follow_the_actual_scope(self):
+        keyword = "肯定不命中的测试关键词"
+        cases = (
+            ({}, "暂无可浏览的内容。", "", set()),
+            ({"query": keyword}, "没有找到相关内容，试试缩短关键词或换一种说法。", "", set()),
+            ({"query": keyword, "expand": "off", "sort": "authored_asc"},
+             "当前已关闭同义词扩展，可以尝试恢复同义词搜索。", "恢复同义词搜索", {"expand"}),
+            ({"query": keyword, "title_only": "1", "expand": "off"},
+             "标题中没有找到匹配内容，可以试试搜索全文。", "搜索全文", {"title_only"}),
+            ({"query": keyword, "date_from": "2026-05-01", "date_to": "2026-05-20"},
+             "当前时间范围内没有匹配内容。", "移除日期限制", {"date_from", "date_to"}),
+            ({"query": keyword, "year": "2026", "month": "5", "days": "7"},
+             "当前时间范围内没有匹配内容。", "移除日期限制", {"year", "month", "days"}),
+            ({"tag": "ux-no-matching-tag"},
+             "当前标签下没有匹配内容。", "移除标签筛选", {"tag"}),
+            ({"query": keyword, "author": "ux-no-matching-author", "author_role": "co_author"},
+             "当前作者或角色下没有匹配内容。", "清除作者条件", {"author", "author_role"}),
+            ({"query": keyword, "type": "guide"},
+             "当前筛选条件下没有匹配内容，试试减少筛选条件。", "清空筛选", {"type"}),
+            ({"query": keyword, "type": "guide", "days": "30", "expand": "off"},
+             "当前筛选条件下没有匹配内容，试试减少筛选条件。", "清空筛选", {"type", "days", "expand"}),
+        )
+        for params, hint, action, removed in cases:
+            with self.subTest(params=params):
+                response = self.client.get("/search/", params)
+                self.assertEqual(response.status_code, 200)
+                ctx = response.context
+                self.assertEqual(ctx["items"], [])
+                self.assertEqual(ctx["empty_hint"], hint)
+                self.assertEqual(ctx["empty_action_label"], action)
+                self.assertContains(response, hint)
+                self.assertNotContains(response, "切换分词搜索")
+                if action:
+                    action_url = ctx["empty_action_url"]
+                    self.assertEqual(urlparse(action_url).path, "/search/")
+                    self.assertEqual(
+                        parse_qs(urlparse(action_url).query),
+                        {key: [value] for key, value in params.items() if key not in removed},
+                    )
+                    self.assertContains(response, action)
+                    if action == "清空筛选":
+                        self.assertEqual(action_url, ctx["clear_filters_url"])
+                else:
+                    self.assertEqual(ctx["empty_action_url"], "")
+
+    def test_16_related_search_copy_and_expand_threshold_use_total_hits(self):
+        keyword = f"相关内容{uuid4().hex[:8]}"
+        for i in range(4):
+            self._create_and_publish_blog_page(f"{keyword}第{i + 1}篇")
+        params = {"query": keyword, "page_size": 1}
+        few = self.client.get("/search/", params)
+        self.assertEqual(few.status_code, 200)
+        self.assertEqual(few.context["total_count"], 4)
+        self.assertEqual(len(few.context["items"]), 1)
+        self.assertIs(few.context["show_expand_button"], True)
+        self.assertEqual(
+            parse_qs(urlparse(few.context["show_expand_url"]).query).get("secondary"), ["words"]
+        )
+        self.assertContains(few, "查找相关内容")
+        self.assertNotContains(few, "模式 B")
+        self.assertNotContains(few, "未达到 5 条")
+
+        self._create_and_publish_blog_page(f"{keyword}第5篇")
+        enough = self.client.get("/search/", params)
+        self.assertEqual(enough.status_code, 200)
+        self.assertEqual(enough.context["total_count"], 5)
+        self.assertEqual(len(enough.context["items"]), 1)
+        self.assertEqual(enough.context["items"][0].match_mode, "A")
+        self.assertIs(enough.context["show_expand_button"], False)
+        self.assertEqual(enough.context["show_expand_url"], "")
+        self.assertNotContains(enough, "查找相关内容")
+
+    def test_17_search_ajax_state_matches_ssr_and_keeps_unmatched_tag(self):
+        token = "ux-no-such-tag"
+        params = {
+            "query": "AJAX筛选同步", "tag": token, "month": "05", "days": "30",
+            "secondary": "words", "expand": "off", "page_size": "2",
+        }
+        full = self.client.get("/search/", params)
+        self.assertEqual(full.status_code, 200)
+        ajax = self.client.get("/search/", params, HTTP_X_LISTING_RESPONSE="fragment-v1")
+        self.assertEqual(ajax.status_code, 200)
+        payload = ajax.json()
+        self.assertEqual(payload["canonical_url"], "/search/")
+        self.assertFalse(payload["cursor_reset"])
+        self.assertIsNone(payload["error_message"])
+        self.assertEqual(payload["total_count"], 0)
+        self.assertIn("未匹配标签", payload["html"])
+        normalized_params = {key: [value] for key, value in (params | {"month": "5"}).items()}
+        self.assertEqual(parse_qs(urlparse(payload["full_url"]).query), normalized_params)
+
+        state = payload["active_filters"]
+        self.assertEqual(state["tags"], [token])
+        self.assertEqual(state["tag_options"], [{"value": token, "label": f"未匹配标签 ({token})"}])
+        self.assertInHTML(f'<option value="{token}" selected>未匹配标签 ({token})</option>', full.content.decode())
+        self.assertEqual(state["active_filter_count"], 3)
+        self.assertIs(state["has_scope_filters"], True)
+        for field in ("active_filter_count", "has_scope_filters", "days_options", "clear_filters_url"):
+            self.assertEqual(state[field], full.context[field])
+        self.assertEqual([option["key"] for option in state["days_options"] if option["is_active"]], ["30"])
+        self.assertEqual(state["month"], "5")
+        self.assertEqual(state["secondary"], "words")
+        self.assertEqual(state["expand"], "off")
+        self.assertEqual(state["page_size"], 2)
+        no_month = self.client.get("/search/?format=partial").json()["active_filters"]
+        self.assertEqual(no_month["month"], "")
+
+    @override_settings(AUTHOR_DISCOVERY_ENABLED=True)
+    def test_18_search_get_pagination_forms_keep_multi_values_and_errors_keep_their_own_message(self):
+        from people.models import Person
+
+        keyword = f"无脚本分页{uuid4().hex[:8]}"
+        person = Person.objects.create(name="分页测试作者", slug="ux-pagination-author")
+        for i in range(2):
+            page = self._create_and_publish_blog_page(f"{keyword}第{i + 1}篇", tags=["UX分页甲", "UX分页乙"])
+            page.authors.create(person=person, role="primary_author", sort_order=0)
+            page.save_revision().publish()
+        tags = list(page.tags.order_by("slug").values_list("slug", flat=True))
+        filters = [
+            ("query", keyword), ("tag", tags[0]), ("tag", tags[1]), ("author", person.slug),
+            ("author", "ux-other-author"), ("sort", "authored_desc"), ("page_size", "1"),
+        ]
+        params = filters + [
+            ("page", "2"), ("seek_date", "2026-05-01"), ("seek_direction", "date"),
+            ("cursor", ""), ("partial", "0"), ("format", "html"),
+        ]
+        url = f"/search/?{urlencode(params)}"
+        positioned = self.client.get(url)
+        self.assertEqual(positioned.status_code, 200)
+        self.assertEqual(positioned.context["pagination_vm"]["preserved_params"], filters)
+        self.assertIs(positioned.context["show_search_pagination"], True)
+        html = positioned.content.decode()
+        for form_class in ("listing-jump-page-form", "listing-seek-date-form"):
+            form = re.search(rf'<form\b[^>]*\b{form_class}\b[^>]*>.*?</form>', html, re.S)
+            self.assertIsNotNone(form)
+            for name, value in filters:
+                self.assertInHTML(f'<input type="hidden" name="{name}" value="{value}">', form[0], count=1)
+            self.assertNotRegex(form[0], r'<input\s+type="hidden"\s+name="(?:page|cursor|seek_date|seek_direction|partial|format)"')
+
+        for params, status, message in (
+            ({"author": "invalid/slug"}, 400, "无效的作者筛选参数"),
+            ({"page": "105"}, 422, "超出直跳窗口上限"),
+        ):
+            with self.subTest(status=status):
+                response = self.client.get("/search/", {"query": keyword, **params})
+                self.assertContains(response, message, status_code=status)
+                self.assertNotContains(response, "search-empty-state", status_code=status)
+                self.assertIs(response.context["show_search_pagination"], True)
+                for key in ("empty_hint", "empty_action_url", "empty_action_label"):
+                    self.assertNotIn(key, response.context)
+                partial = self.client.get("/search/", {"query": keyword, **params, "format": "partial"})
+                self.assertEqual(partial.status_code, status)
+                self.assertIn(message, partial.json()["error_message"])
+                self.assertNotIn("search-empty-state", partial.json()["html"])

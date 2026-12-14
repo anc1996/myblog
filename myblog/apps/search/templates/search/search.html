@@ -7,14 +7,13 @@
 {% block analytics_meta %}{% analytics_entry_meta entry_kind="search" entry_key="site_search" search_query=analytics_search_query search_total=analytics_search_total search_scoped=analytics_search_scoped %}{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/pages/search.css' %}?v=20261126a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/pages/search.css' %}?v=20261215a">
 {% endblock %}
 
 {% block content %}
 <div class="search-container">
     <header class="search-page-header">
-        <h1>全站搜索与内容发现</h1>
-        <p class="search-page-desc">支持中文原句、分词与同义词检索，并可与内容类型、多标签及成文日期自由组合筛选。</p>
+        <h1>全站搜索</h1>
     </header>
 
     <form id="search-filter-form" action="{{ canonical_url }}" method="get" class="search-filter-card">
@@ -25,8 +24,20 @@
             {% if selected_year %}
             <input type="hidden" name="year" value="{{ selected_year }}">
             {% endif %}
+            {% if selected_month %}
+            <input type="hidden" name="month" value="{{ selected_month }}">
+            {% endif %}
             {% if selected_days %}
             <input type="hidden" name="days" value="{{ selected_days }}">
+            {% endif %}
+            {% if secondary == "words" %}
+            <input type="hidden" name="secondary" value="words">
+            {% endif %}
+            {% if expand == "off" or expand == "on" %}
+            <input type="hidden" name="expand" value="{{ expand }}">
+            {% endif %}
+            {% if page_size and page_size != 20 %}
+            <input type="hidden" name="page_size" value="{{ page_size }}">
             {% endif %}
         </div>
 
@@ -61,97 +72,124 @@
                 </select>
             </div>
 
-            <div class="search-form-actions">
-                <a href="{{ reset_url }}" id="search-reset-btn" class="ui-btn ui-btn-outline">重置</a>
-            </div>
-        </div>
+            <details id="search-advanced-filters" class="search-advanced-details">
+                <summary class="ui-btn ui-btn-outline search-filter-toggle{% if active_filter_count %} has-active-filters{% endif %}">
+                    {% include "includes/_ui_icon.html" with name="list" %}
+                    <span>筛选</span>
+                    <span id="search-filter-count" class="search-filter-count"{% if not active_filter_count %} hidden{% endif %}>{% if active_filter_count %}{{ active_filter_count }}{% endif %}</span>
+                    <span class="search-filter-caret" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-right" %}</span>
+                </summary>
 
-        <div class="search-form-advanced">
-            <div class="search-advanced-checks">
-                <label class="ui-check-label" for="search-title-only-check">
-                    <input
-                        type="checkbox"
-                        class="ui-check-input"
-                        id="search-title-only-check"
-                        name="title_only"
-                        value="1"
-                        {% if title_only %}checked{% endif %}
-                    >
-                    <span>仅搜标题</span>
-                </label>
-            </div>
+                <div class="search-form-advanced">
+                    <div class="search-advanced-row search-advanced-row--primary">
+                        <div class="search-advanced-checks">
+                            <label class="ui-check-label" for="search-title-only-check">
+                                <input
+                                    type="checkbox"
+                                    class="ui-check-input"
+                                    id="search-title-only-check"
+                                    name="title_only"
+                                    value="1"
+                                    {% if title_only %}checked{% endif %}
+                                >
+                                <span>仅搜标题</span>
+                            </label>
+                        </div>
 
-            {% if author_discovery_enabled %}
-            <div class="search-author-filter-group">
-                <select
-                    id="search-author-select"
-                    name="author"
-                    multiple
-                    class="ui-select"
-                    data-ui-select
-                    data-ui-select-remote="{{ author_lookup_url }}"
-                    data-placeholder="按作者筛选（输入名字搜索，支持多选）"
-                    aria-label="按作者筛选"
-                >
-                    {% for au in selected_author_options %}
-                    <option value="{{ au.slug }}" selected>{{ au.label }}</option>
-                    {% endfor %}
-                </select>
+                        {% if author_discovery_enabled %}
+                        <div class="search-author-filter-group">
+                            <select
+                                id="search-author-select"
+                                name="author"
+                                multiple
+                                class="ui-select"
+                                data-ui-select
+                                data-ui-select-remote="{{ author_lookup_url }}"
+                                data-placeholder="按作者筛选（输入名字搜索，支持多选）"
+                                aria-label="按作者筛选"
+                            >
+                                {% for au in selected_author_options %}
+                                <option value="{{ au.slug }}" selected>{{ au.label }}</option>
+                                {% endfor %}
+                            </select>
 
-                <select
-                    id="search-author-role-select"
-                    name="author_role"
-                    class="ui-select"
-                    data-ui-select
-                    data-placeholder="贡献角色"
-                    aria-label="作者贡献角色"
-                >
-                    {% for r_val, r_label in author_role_options %}
-                    <option value="{{ r_val }}"{% if selected_author_role == r_val %} selected{% endif %}>{{ r_label }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            {% endif %}
+                            <select
+                                id="search-author-role-select"
+                                name="author_role"
+                                class="ui-select"
+                                data-ui-select
+                                data-placeholder="贡献角色"
+                                aria-label="作者贡献角色"
+                            >
+                                {% for r_val, r_label in author_role_options %}
+                                <option value="{{ r_val }}"{% if selected_author_role == r_val %} selected{% endif %}>{{ r_label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        {% endif %}
 
-            <div class="search-tag-filter-group">
-                <select
-                    id="search-tag-select"
-                    name="tag"
-                    multiple
-                    class="ui-select"
-                    data-ui-select
-                    data-ui-select-remote="{{ tag_lookup_url }}"
-                    data-placeholder="按标签筛选（输入标签名搜索，支持多选）"
-                    aria-label="按标签筛选"
-                >
-                    {% for tg_opt in selected_tag_options %}
-                    <option value="{{ tg_opt.value }}" selected>{{ tg_opt.label }}</option>
-                    {% endfor %}
-                </select>
-            </div>
+                        <div class="search-tag-filter-group">
+                            <select
+                                id="search-tag-select"
+                                name="tag"
+                                multiple
+                                class="ui-select"
+                                data-ui-select
+                                data-ui-select-remote="{{ tag_lookup_url }}"
+                                data-placeholder="按标签筛选（输入标签名搜索，支持多选）"
+                                aria-label="按标签筛选"
+                            >
+                                {% for tg_opt in selected_tag_options %}
+                                <option value="{{ tg_opt.value }}" selected>{{ tg_opt.label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
 
-            <div class="listing-date-range">
-                <span class="listing-date-label">成文日期：</span>
-                <input
-                    type="date"
-                    id="search-date-from"
-                    name="date_from"
-                    class="ui-input ui-date-input"
-                    data-ui-date="single"
-                    placeholder="开始日期"
-                    value="{{ date_from }}"
-                >
-                <span class="listing-date-label">至</span>
-                <input
-                    type="date"
-                    id="search-date-to"
-                    name="date_to"
-                    class="ui-input ui-date-input"
-                    data-ui-date="single"
-                    placeholder="结束日期"
-                    value="{{ date_to }}"
-                >
-            </div>
+                    <div class="search-advanced-row search-advanced-row--time">
+                        <div id="search-quick-days" class="search-quick-days" role="group" aria-label="快捷时间范围">
+                            <span class="search-strip-label">时间范围：</span>
+                            {% for d in days_options %}
+                            <a
+                                href="{{ d.url }}"
+                                class="search-chip-btn search-ajax-link{% if d.is_active %} is-active{% endif %}"
+                                data-search-days="{{ d.key }}"
+                            >{{ d.label }}</a>
+                            {% endfor %}
+                        </div>
+
+                        <div class="listing-date-range">
+                            <span class="listing-date-label">成文日期：</span>
+                            <input
+                                type="date"
+                                id="search-date-from"
+                                name="date_from"
+                                class="ui-input ui-date-input"
+                                data-ui-date="single"
+                                placeholder="开始日期"
+                                value="{{ date_from }}"
+                            >
+                            <span class="listing-date-label">至</span>
+                            <input
+                                type="date"
+                                id="search-date-to"
+                                name="date_to"
+                                class="ui-input ui-date-input"
+                                data-ui-date="single"
+                                placeholder="结束日期"
+                                value="{{ date_to }}"
+                            >
+                        </div>
+
+                        <div class="search-advanced-footer">
+                            <a href="{{ reset_url }}" id="search-reset-btn" class="ui-btn ui-btn-sm ui-btn-outline" data-search-reset="1">
+                                {% include "includes/_ui_icon.html" with name="reset" %}
+                                <span>全部重置</span>
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            </details>
         </div>
     </form>
 
@@ -162,5 +200,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'search/js/search_controller.js' %}?v=20261128a" defer></script>
+<script src="{% static 'search/js/search_controller.js' %}?v=20261215a" defer></script>
 {% endblock %}

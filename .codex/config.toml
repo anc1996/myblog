@@ -18,9 +18,9 @@ config_file = "agents/pm.toml"
 description = "后端功能实现、重大方案设计与交付复核（gpt-6.2-sol / high）"
 config_file = "agents/sol.toml"
 
-[agents.carbon]
-description = "重大方案高阶逻辑审核与红队破壁（gemini-4-carbon-3=high，默认只读）"
-config_file = "agents/carbon.toml"
+[agents.astra]
+description = "全项目整体方案设计与前后端方案高阶逻辑审核（gpt-6.3-astra / high，默认只读）"
+config_file = "agents/astra.toml"
 
 [agents.neon]
 description = "前端设计与代码实现（gemini-4-neon-3=high）"

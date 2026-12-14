@@ -9,7 +9,8 @@ import json
 
 from django.contrib.auth.models import Group
 from django.core.management import call_command
-from django.test import RequestFactory, TestCase
+from django.template.loader import render_to_string
+from django.test import RequestFactory, SimpleTestCase, TestCase
 from django.utils import timezone
 from wagtail.models import PageViewRestriction, Site
 
@@ -28,7 +29,7 @@ from discovery.models import (
     ArchiveDailyCount,
     PublishedSearchDocument,
 )
-from discovery.pagination import build_page_links
+from discovery.pagination import build_page_links, build_pagination_payload
 from discovery.timeline import timeline_view
 from home.models import HomePage
 
@@ -439,3 +440,68 @@ class PaginationAndCalendarArchiveTests(TestCase):
         ):
             js_text = (project_root / rel).read_text(encoding="utf-8")
             self.assertIn("getAttribute('data-page')" if "'" in js_text and "getAttribute('data-page')" in js_text else 'getAttribute("data-page")', js_text, msg=f"{rel} 未优先处理 data-page")
+
+
+class ListingPaginationTemplateTests(SimpleTestCase):
+    def render_pagination(self, *, count_kind="exact", total_count=1, **view_model):
+        pagination = build_pagination_payload(
+            mode="shallow_page",
+            current_page=1,
+            page_size=20,
+            total_count=total_count,
+            count_kind=count_kind,
+            has_next=count_kind == "lower_bound" or total_count > 20,
+            has_previous=False,
+            next_cursor=None,
+            previous_cursor=None,
+        )
+        return render_to_string("discovery/listing/_listing_pagination.html", {
+            "view_model": {
+                "canonical_url": "/search/",
+                "total_count": total_count,
+                "pagination": pagination,
+                **view_model,
+            },
+        })
+
+    def test_single_page_tools_can_be_hidden_without_changing_default(self):
+        for flags, show_tools in (
+            ({"hide_single_page_tools": True}, False),
+            ({"hide_single_page_tools": False}, True),
+            ({}, True),
+        ):
+            with self.subTest(flags=flags):
+                html = self.render_pagination(**flags)
+                self.assertIn("listing-pagination-wrap", html)
+                for form_class in ("listing-jump-page-form", "listing-seek-date-form"):
+                    self.assertEqual(form_class in html, show_tools)
+
+    def test_unknown_and_multiple_pages_keep_tools_and_render_each_preserved_value(self):
+        for count_kind, total_count in (("lower_bound", 1), ("exact", 21)):
+            with self.subTest(count_kind=count_kind):
+                html = self.render_pagination(
+                    count_kind=count_kind,
+                    total_count=total_count,
+                    hide_single_page_tools=True,
+                    preserved_params=[
+                        ("query", 'C++ & "Django"'),
+                        ("tag", "django"),
+                        ("tag", "wagtail"),
+                        ("author", "author-a"),
+                        ("author", "author-b"),
+                    ],
+                )
+                self.assertIn("listing-jump-page-form", html)
+                self.assertIn("listing-seek-date-form", html)
+                for name, escaped_value in (
+                    ("query", "C++ &amp; &quot;Django&quot;"),
+                    ("tag", "django"),
+                    ("tag", "wagtail"),
+                    ("author", "author-a"),
+                    ("author", "author-b"),
+                ):
+                    self.assertInHTML(
+                        f'<input type="hidden" name="{name}" value="{escaped_value}">',
+                        html,
+                        count=2,
+                    )

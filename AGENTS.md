@@ -158,10 +158,10 @@ Git commit 或 push 不等于功能验收；必须按实际测试证据报告状
 - 项目级配置将主代理默认设为 `gpt-6.2-sol` / `medium`；复杂后端和高风险任务可按需使用 `high`，极复杂问题再考虑 `xhigh`。实际主会话仍以宿主选择及配置优先级为准，当前会话不会因修改配置而切换模型。
 - 后端功能、接口及相关测试由 Sol 实施；前端设计、模板、样式与交互代码由 Neon 实施。若主代理本身是 Sol 且能直接完成后端任务，不重复派发同模型子代理；模型不可用时先报告，不能静默换型号。
 - Hydrogen 负责测试执行、只读检索、日志和文档辅助，不承担后端功能或前端设计与代码实现。按任务选择必要档位与代理，不为小任务机械组织多代理；实际派发仍以用户授权及当前工具支持为前提。
-- 角色定义在 `.codex/config.toml` 与 `.codex/agents/`（已停用 `gemini-4-argon`、`gpt-6.1-terra` 与 `gemini-3.8-flash-tiered`）。宿主 Antigravity 映射的 Gemini/Claude 模型通过数字后缀表达推理档位（`-1`=`low`、`-2`=`medium`、`-3`=`high`、`-4`=`xhigh`；不保留原名且不传 `model_reasoning_effort`，其中 `gemini-4-carbon` 无 `-4`），GPT 系列保留原生 `model_reasoning_effort`。按任务复杂度分层配置如下：
+- 角色定义在 `.codex/config.toml` 与 `.codex/agents/`（已停用 `gemini-4-argon`、`gpt-6.1-terra`、`gemini-3.8-flash-tiered`，并将原 `carbon` 替换为 `astra`）。宿主 Antigravity 映射的 Gemini/Claude 模型通过数字后缀表达推理档位（`-1`=`low`、`-2`=`medium`、`-3`=`high`、`-4`=`xhigh`；不保留原名且不传 `model_reasoning_effort`），GPT 系列保留原生 `model_reasoning_effort`。按任务复杂度分层配置如下：
   - `pm`（`gpt-6.2-sol` / `medium`）：需求分析、任务定级与框架调研（C 级复杂需求可按需升 `high`）；
   - `sol`（`gpt-6.2-sol` / `high`）：后端功能实现、C 级重大方案设计与交付证据复核（极复杂并发可按需升 `xhigh`）；
-  - `carbon`（`gemini-4-carbon-3`，即 `high`）：C 级重大方案事前高阶逻辑审核与红队反例破壁（默认只读；轻量复核可按需降用 `gemini-4-carbon-2`）；
+  - `astra`（`gpt-6.3-astra` / `high`）：所有项目的前端与后端整体方案设计与事前高阶逻辑审核（替代原 `carbon`，默认只读）；
   - `neon`（`gemini-4-neon-3`，即 `high`）：前端设计与代码实现；简单前端任务可按实际工具支持使用 `gemini-4-neon-2`，特别复杂时按需使用 `gemini-4-neon-4`；
   - `gemini`（`gemini-4-hydrogen-2`，即 `medium`，默认子代理）：只读检索、测试辅助、日志整理与指定文档整理；
   - `runner`（`gemini-4-hydrogen-1`，即 `low`）：批量自动化测试执行、日志探针与静态门禁检查（高通量低推理）；
@@ -172,8 +172,8 @@ Git commit 或 push 不等于功能验收；必须按实际测试证据报告状
   2. **需求分析与定级**（`pm` 或主代理）：明确范围、不做项、待拍板决策与验收标准，并定级为 A / B / C 三档。
   3. **方案设计与审核**：
      - **A 级（日常小改 / Bug 修复 / 简单接口调用）**：免写方案文档，明确改点与验收条件后直接进入实施；
-     - **B 级（前端改版 / 常规功能 / 公共组件）**：前端方案由 `neon` 负责，后端方案由 Sol 负责；跨前后端先明确接口，由主代理复核后交用户确认；
-     - **C 级（架构重组 / 数据库改表 / 性能优化 / 数据迁移 / 权限与跨存储）**：由 `sol` 撰写方案 → `carbon` 红队逻辑审核 → 修订定稿后交用户拍板。
+     - **B 级（前端改版 / 常规功能 / 公共组件）**：由 `astra`（`gpt-6.3-astra` / `high`）负责整体方案设计或对前端/后端方案执行事前审核；跨前后端明确接口与文件归属后实施；
+     - **C 级（架构重组 / 数据库改表 / 性能优化 / 数据迁移 / 权限与跨存储）**：由 `astra`（`gpt-6.3-astra` / `high`）设计或对 `sol`/`neon` 方案执行事前高阶逻辑与红队审核 → 修订定稿后交用户拍板。
   4. **编码实施**：后端功能、接口和相关测试由 Sol 实施；前端设计和代码由 `neon` 实施。跨前后端任务先确认接口与文件归属；禁止同一代理自审自己完成的高风险变更。
   5. **测试与代码复核**：`runner` 或主代理在 WSL2 `wagtailblog-test` 串行运行 `check`、`makemigrations --check --dry-run`、定向测试与 `git diff --check`；前端改动必做真实浏览器桌面与 `390x844` 手机浅/深双主题核验；C 级或涉及权限/事务/删除的代码补丁由 `reviewer`（`gemini-4-neon-2`）独立复核。
   6. **验收与受控交付**：先向用户汇报修改文件、实测结果与未测盲区并提供预览；仅在用户明确授权后执行目标库 `migrate`、`git commit` 与 `git push origin main`。

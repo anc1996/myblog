@@ -1,16 +1,5 @@
-{# 全站搜索动态局部内容：快捷时间、顶部类型切换、已选条件胶囊、结果列表、千万级分页与右侧组合筛选 #}
+{# 全站搜索动态局部内容：类型切换、已选范围筛选芯片、结果列表、按需分页与右侧相关筛选 #}
 <div class="search-toolbar-strip">
-    <div class="search-quick-days" role="group" aria-label="快捷时间范围">
-        <span class="search-strip-label">时间范围：</span>
-        {% for d in days_options %}
-        <a
-            href="{{ d.url }}"
-            class="search-chip-btn search-ajax-link{% if d.is_active %} is-active{% endif %}"
-            data-search-days="{{ d.key }}"
-        >{{ d.label }}</a>
-        {% endfor %}
-    </div>
-
     <nav class="search-type-tabs" aria-label="内容类型切换">
         {% for t in type_options %}
         <a
@@ -25,22 +14,24 @@
     </nav>
 </div>
 
-{% if active_filter_pills %}
+{% if has_scope_filters %}
 <div class="search-active-pills" aria-label="当前生效筛选条件">
-    <span class="search-strip-label">已选条件：</span>
+    <span class="search-strip-label">已选筛选：</span>
     {% for pill in active_filter_pills %}
-    <span class="search-active-pill">
-        <span class="search-pill-label">{{ pill.label }}：</span>
-        <strong class="search-pill-value">{{ pill.value }}</strong>
-        <a
-            href="{{ pill.remove_url }}"
-            class="search-pill-remove search-ajax-link"
-            title="移除 {{ pill.label }}：{{ pill.value }}"
-            aria-label="移除 {{ pill.label }}：{{ pill.value }}"
-        >&times;</a>
-    </span>
+        {% if pill.is_scope %}
+        <span class="search-active-pill">
+            <span class="search-pill-label">{{ pill.label }}：</span>
+            <strong class="search-pill-value">{{ pill.value }}</strong>
+            <a
+                href="{{ pill.remove_url }}"
+                class="search-pill-remove search-ajax-link"
+                title="移除 {{ pill.label }}：{{ pill.value }}"
+                aria-label="移除 {{ pill.label }}：{{ pill.value }}"
+            >{% include "includes/_ui_icon.html" with name="close" %}</a>
+        </span>
+        {% endif %}
     {% endfor %}
-    <a href="{{ reset_url }}" class="search-clear-all search-ajax-link" data-search-reset="1">重置全部筛选</a>
+    <a href="{{ clear_filters_url|default:reset_url }}" class="search-clear-all search-ajax-link">清空筛选</a>
 </div>
 {% endif %}
 
@@ -53,12 +44,12 @@
         {% endif %}
 
         {% if cursor_reset %}
-        <div class="ui-alert ui-alert-info search-alert" role="alert">
+        <div class="ui-alert ui-alert-info search-alert" role="alert" data-cursor-reset="1">
             <div class="ui-alert-body"><strong>提示：</strong> 内容刚刚有更新，已为您自动刷新回最新结果第 1 页。</div>
         </div>
         {% endif %}
 
-        <div class="search-summary-bar">
+        <div class="search-summary-bar" aria-live="polite">
             {% if search_query %}
                 <p class="search-summary-text">
                     搜索 “<strong>{{ search_query }}</strong>” {% if title_only %}<span class="search-title-only-tag">仅搜标题</span> {% endif %}共找到 <strong>{{ total_count }}</strong> 条结果
@@ -140,14 +131,14 @@
 
             {% if show_expand_button %}
             <div class="search-expand-box">
-                <p class="search-expand-note">当前仅显示完整原句匹配（共 {{ items|length }} 条），未达到 5 条。</p>
-                <a href="{{ show_expand_url }}" class="ui-btn ui-btn-primary search-ajax-link">
-                    点击继续查看包含相关分词的更多结果（模式 B）
-                </a>
+                <p class="search-expand-note">还想看看其他相关内容？</p>
+                <a href="{{ show_expand_url }}" class="ui-btn ui-btn-primary search-ajax-link">查找相关内容</a>
             </div>
             {% endif %}
 
+            {% if show_search_pagination %}
             {% include "discovery/listing/_listing_pagination.html" with view_model=pagination_vm %}
+            {% endif %}
         {% elif not error_message %}
             <div class="search-empty-state">
                 {% if search_query %}
@@ -155,86 +146,98 @@
                 {% else %}
                     <p class="search-empty-title">当前筛选条件下暂无已发布内容</p>
                 {% endif %}
-                <small class="search-empty-hint">可以尝试放宽日期区间、取消部分标签或重置全部筛选条件。</small>
+                <p class="search-empty-hint">{{ empty_hint|default:"可以尝试放宽日期区间、取消部分标签或重置全部筛选条件。" }}</p>
+                {% if empty_action_url and empty_action_label %}
+                <div class="search-empty-actions">
+                    <a href="{{ empty_action_url }}" class="ui-btn ui-btn-sm ui-btn-outline search-ajax-link">{{ empty_action_label }}</a>
+                </div>
+                {% endif %}
             </div>
         {% else %}
+            {% if show_search_pagination %}
             {% include "discovery/listing/_listing_pagination.html" with view_model=pagination_vm %}
+            {% endif %}
         {% endif %}
     </div>
 
     <aside class="search-facets-pane" aria-label="组合筛选面板">
-        <div class="search-facet-header">
-            <h4 class="search-facet-heading">组合筛选</h4>
-            {% if active_filter_pills %}
-            <a href="{{ reset_url }}" class="search-facet-reset search-ajax-link" data-search-reset="1">清空</a>
-            {% endif %}
-        </div>
+        <details class="search-facets-details" data-search-facets-details>
+            <summary class="search-facets-summary">
+                <span class="search-facets-summary-title">
+                    {% include "includes/_ui_icon.html" with name="tag" %}
+                    <span class="search-facet-heading">相关筛选</span>
+                </span>
+                <span class="search-facets-summary-caret" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-right" %}</span>
+            </summary>
 
-        {% if tag_facet_items %}
-        <div class="search-facet-group">
-            <div class="search-facet-title-row">
-                <strong class="search-facet-title">热门标签（前 20 个）</strong>
-                {% if has_more_tags and tag_directory_url %}
-                <a href="{{ tag_directory_url }}" class="search-more-tags-link">更多 ({{ total_tag_facets_count }}) &rarr;</a>
+            <div class="search-facets-body">
+                {% if tag_facet_items %}
+                <div class="search-facet-group">
+                    <div class="search-facet-title-row">
+                        <strong class="search-facet-title">热门标签（前 20 个）</strong>
+                        {% if has_more_tags and tag_directory_url %}
+                        <a href="{{ tag_directory_url }}" class="search-more-tags-link">更多 ({{ total_tag_facets_count }}) &rarr;</a>
+                        {% endif %}
+                    </div>
+                    <ul class="search-facet-list">
+                        {% for tg in tag_facet_items %}
+                        <li>
+                            <a
+                                href="{{ tg.url }}"
+                                class="search-facet-link search-ajax-link{% if tg.is_active %} is-active{% endif %}"
+                            >
+                                <span>#{{ tg.name }}</span>
+                                <span class="search-facet-badge">{{ tg.count }}</span>
+                            </a>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    {% if has_more_tags and tag_directory_url %}
+                    <div class="search-facet-footer">
+                        <a href="{{ tag_directory_url }}" class="ui-btn ui-btn-sm ui-btn-outline search-facet-more-btn">查看全部 {{ total_tag_facets_count }} 个标签 &rarr;</a>
+                    </div>
+                    {% endif %}
+                </div>
+                {% endif %}
+
+                {% if author_discovery_enabled and author_facet_items %}
+                <div class="search-facet-group">
+                    <strong class="search-facet-title">活跃作者（支持多选）</strong>
+                    <ul class="search-facet-list">
+                        {% for au in author_facet_items %}
+                        <li>
+                            <a
+                                href="{{ au.url }}"
+                                class="search-facet-link search-ajax-link{% if au.is_active %} is-active{% endif %}"
+                            >
+                                <span class="search-facet-author-label">{% if au.is_anonymous %}{% include "includes/_ui_icon.html" with name="user" %}{% endif %}<span>{{ au.label }}</span></span>
+                                <span class="search-facet-badge">{{ au.count }}</span>
+                            </a>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
+                {% endif %}
+
+                {% if year_facet_items %}
+                <div class="search-facet-group">
+                    <strong class="search-facet-title">年份归档</strong>
+                    <ul class="search-facet-list">
+                        {% for yr in year_facet_items %}
+                        <li>
+                            <a
+                                href="{{ yr.url }}"
+                                class="search-facet-link search-ajax-link{% if yr.is_active %} is-active{% endif %}"
+                            >
+                                <span>{{ yr.year }} 年</span>
+                                <span class="search-facet-badge">{{ yr.count }}</span>
+                            </a>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                </div>
                 {% endif %}
             </div>
-            <ul class="search-facet-list">
-                {% for tg in tag_facet_items %}
-                <li>
-                    <a
-                        href="{{ tg.url }}"
-                        class="search-facet-link search-ajax-link{% if tg.is_active %} is-active{% endif %}"
-                    >
-                        <span>#{{ tg.name }}</span>
-                        <span class="search-facet-badge">{{ tg.count }}</span>
-                    </a>
-                </li>
-                {% endfor %}
-            </ul>
-            {% if has_more_tags and tag_directory_url %}
-            <div class="search-facet-footer">
-                <a href="{{ tag_directory_url }}" class="ui-btn ui-btn-sm ui-btn-outline search-facet-more-btn">查看全部 {{ total_tag_facets_count }} 个标签 &rarr;</a>
-            </div>
-            {% endif %}
-        </div>
-        {% endif %}
-
-        {% if author_discovery_enabled and author_facet_items %}
-        <div class="search-facet-group">
-            <strong class="search-facet-title">活跃作者（支持多选）</strong>
-            <ul class="search-facet-list">
-                {% for au in author_facet_items %}
-                <li>
-                    <a
-                        href="{{ au.url }}"
-                        class="search-facet-link search-ajax-link{% if au.is_active %} is-active{% endif %}"
-                    >
-                        <span class="search-facet-author-label">{% if au.is_anonymous %}{% include "includes/_ui_icon.html" with name="user" %}{% endif %}<span>{{ au.label }}</span></span>
-                        <span class="search-facet-badge">{{ au.count }}</span>
-                    </a>
-                </li>
-                {% endfor %}
-            </ul>
-        </div>
-        {% endif %}
-
-        {% if year_facet_items %}
-        <div class="search-facet-group">
-            <strong class="search-facet-title">年份归档</strong>
-            <ul class="search-facet-list">
-                {% for yr in year_facet_items %}
-                <li>
-                    <a
-                        href="{{ yr.url }}"
-                        class="search-facet-link search-ajax-link{% if yr.is_active %} is-active{% endif %}"
-                    >
-                        <span>{{ yr.year }} 年</span>
-                        <span class="search-facet-badge">{{ yr.count }}</span>
-                    </a>
-                </li>
-                {% endfor %}
-            </ul>
-        </div>
-        {% endif %}
+        </details>
     </aside>
 </div>
