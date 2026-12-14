@@ -7,7 +7,7 @@ model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 
 [agents]
-max_threads = 3
+max_threads = 5
 default_subagent_model = "gemini-4-hydrogen-2"
 
 [agents.pm]
