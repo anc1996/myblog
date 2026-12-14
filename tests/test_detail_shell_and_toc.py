@@ -383,7 +383,7 @@ class DetailShellAndTocTests(TestCase):
             project.serve(req)
 
     def test_homepage_carousel_and_listing_ui_hooks(self):
-        """首页渲染 Splide 轮播容器，列表筛选栏包含 Tom Select 与 Flatpickr 挂载钩子"""
+        """首页仅在精选超过三条时挂载 Splide，列表筛选保留原有 UI 钩子。"""
         blog_idx = BlogIndexPage(title="技术专栏", slug=f"col-{uuid4().hex[:6]}")
         self.home.add_child(instance=blog_idx)
         blog_idx.save_revision().publish()
@@ -400,9 +400,11 @@ class DetailShellAndTocTests(TestCase):
         home_resp = self.home.serve(home_req)
         home_resp.render()
         home_html = home_resp.content.decode("utf-8")
+        self.assertNotIn("精选内容导览", home_html)
         self.assertNotIn("data-ui-carousel", home_html)
+        self.assertNotIn("splide__slide", home_html)
 
-        # 经主编提名并批准进入 home_carousel 后，首页正式渲染 Splide 轮播容器
+        # 单条已批准精选展示静态卡片，不挂载轮播。
         User = get_user_model()
         editor = User.objects.create_superuser(
             username=f"ed-{uuid4().hex[:6]}",
@@ -413,9 +415,27 @@ class DetailShellAndTocTests(TestCase):
         home_resp2 = self.home.serve(home_req)
         home_resp2.render()
         home_html2 = home_resp2.content.decode("utf-8")
-        self.assertIn("data-ui-carousel", home_html2)
-        self.assertIn("splide__slide", home_html2)
-        self.assertIn("轮播展示文章", home_html2)
+        self.assertNotIn("data-ui-carousel", home_html2)
+        self.assertNotIn("splide__slide", home_html2)
+        self.assertRegex(
+            home_html2,
+            r'(?s)<section\b[^>]*\bhome-featured-section\b[^>]*>'
+            r'(?:(?!</section>).)*home-featured-grid--single(?:(?!</section>).)*轮播展示文章',
+        )
+
+        for i in range(3):
+            next_post = BlogPage(title=f"轮播展示文章 {i + 2}", slug=f"car-{uuid4().hex[:6]}")
+            blog_idx.add_child(instance=next_post)
+            next_post.save_revision().publish()
+            self.created_pages.append(next_post)
+            next_post.refresh_from_db()
+            nominate_recommendation(self.site, next_post, "home_carousel", editor, auto_approve=True)
+
+        home_resp3 = self.home.serve(self.factory.get("/"))
+        home_resp3.render()
+        home_html3 = home_resp3.content.decode("utf-8")
+        self.assertIn("data-ui-carousel", home_html3)
+        self.assertEqual(len(re.findall(r'class="[^"]*\bsplide__slide\b[^"]*"', home_html3)), 4)
 
         idx_req = self.factory.get(blog_idx.url_path)
         idx_resp = blog_idx.serve(idx_req)

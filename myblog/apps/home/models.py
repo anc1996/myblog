@@ -1,7 +1,21 @@
 from django.db import models
 from django.db.models import Count, Exists, OuterRef, Q
 from wagtail.admin.panels import FieldPanel
+from wagtail.blocks import StreamValue
 from wagtail.models import Page
+
+
+_SUMMARY_EDGE_PUNCTUATION = " 。.,，!！?？:：;；、《》「」『』\"'“”‘’()（）【】[]"
+
+
+def resolve_display_summary(title, summary) -> str:
+    """隐藏与标题重复的摘要；归一化仅用于比较，不改写展示文本。"""
+
+    def comparison_text(text):
+        return " ".join(str(text or "").split()).strip(_SUMMARY_EDGE_PUNCTUATION)
+
+    summary = str(summary or "").strip()
+    return "" if comparison_text(title) == comparison_text(summary) else summary
 
 
 class HomePage(Page):
@@ -192,7 +206,7 @@ class HomePage(Page):
                 tag_index_url = getattr(tag_index_obj, "url", "") or ""
         context["tag_index_url"] = tag_index_url
 
-        # 1. 最新发布博客文章 (前 6 篇，严格限定当前站点根子树与公开资格)
+        # 1. 博客文章按成文日期 -authored_on、-id 取前 6 篇，严格限定站点根子树与公开资格。
         recycled_subq = RecycleEntry.objects.filter(
             page_id=OuterRef("id"),
             status__in=("recycled", "restoring"),
@@ -233,6 +247,12 @@ class HomePage(Page):
                 )
                 author_enabled = getattr(settings, "AUTHOR_DISCOVERY_ENABLED", True)
                 for art in latest_articles:
+                    intro = art.intro
+                    summary = getattr(intro, "raw_text", None) or intro
+                    if isinstance(summary, StreamValue):
+                        # 取简介积木的文本，不把 StreamValue 渲染的 HTML 当摘要。
+                        summary = "\n".join(summary.stream_block.get_searchable_content(summary))
+                    art.display_summary = resolve_display_summary(art.title, summary)
                     art.public_view_count = pv_map.get(art.id) if (pv_map is not None and art.id in pv_map) else None
                     art.display_tags = [
                         {
@@ -276,6 +296,8 @@ class HomePage(Page):
             context["featured_carousel_items"] = RecommendationService.for_placement(
                 site, "home_carousel", limit=8, request=request
             )
+            for item in context["featured_carousel_items"]:
+                item["display_summary"] = resolve_display_summary(item.title, item.summary)
             context["featured_guides"] = RecommendationService.for_placement(
                 site, "home_guides", limit=4, request=request
             )

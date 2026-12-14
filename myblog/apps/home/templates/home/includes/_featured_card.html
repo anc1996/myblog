@@ -1,0 +1,19 @@
+<article class="ui-carousel-card home-featured-card">
+    <div class="home-featured-card-body">
+        {% if item.badge %}
+        <span class="ui-carousel-card-badge home-featured-card-badge">{{ item.badge }}</span>
+        {% endif %}
+        <h3 class="ui-carousel-card-title home-featured-card-title">
+            <a href="{{ item.url }}"{% if item.page_id %} data-analytics-card="{{ item.page_id }}"{% endif %}{% if item.type_key %} data-analytics-type="{{ item.type_key }}"{% endif %}>{{ item.title }}</a>
+        </h3>
+        {% if item.display_summary %}
+        <p class="ui-carousel-card-summary home-featured-card-summary line-clamp-2">{{ item.display_summary|truncatechars:90 }}</p>
+        {% endif %}
+    </div>
+    <div class="ui-carousel-card-meta home-featured-card-meta">
+        {% if item.date_label %}
+        <span class="home-featured-card-date">成文于 {{ item.date_label }}</span>
+        {% endif %}
+        <a href="{{ item.url }}" class="home-section-more home-featured-card-more"{% if item.page_id %} data-analytics-card="{{ item.page_id }}"{% endif %}{% if item.type_key %} data-analytics-type="{{ item.type_key }}"{% endif %}>阅读 &rarr;</a>
+    </div>
+</article>
