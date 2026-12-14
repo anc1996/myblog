@@ -30,12 +30,12 @@
             return true;
         });
 
-        var items = [];
+        var allItems = [];
         galleryCards.forEach(function (card) {
             var src = card.getAttribute("data-full-src") || (card.querySelector("img") ? card.querySelector("img").src : "");
             if (!src) return;
             var thumbEl = card.querySelector("img");
-            items.push({
+            allItems.push({
                 src: src,
                 thumbSrc: (thumbEl && thumbEl.src) || src,
                 caption: card.getAttribute("data-caption") || "",
@@ -48,7 +48,7 @@
             if (!fullSrc) return;
             var wrapper = img.closest("figure");
             var capEl = wrapper ? wrapper.querySelector("figcaption") : null;
-            items.push({
+            allItems.push({
                 src: fullSrc,
                 thumbSrc: img.src || fullSrc,
                 caption: (capEl ? capEl.textContent : img.alt) || "",
@@ -56,10 +56,11 @@
             });
         });
 
-        if (items.length === 0) return;
+        if (allItems.length === 0) return;
         if (document.documentElement.dataset.cbImagesBound === "1") return;
         document.documentElement.dataset.cbImagesBound = "1";
 
+        var activeItems = [];
         var currentIdx = 0;
         var rotationDeg = 0;
         var activeViewer = null;
@@ -69,6 +70,10 @@
 
         var ROTATE_LEFT_SVG = '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>';
         var ROTATE_RIGHT_SVG = '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>';
+
+        function isInsideCollapsedBlockquote(el) {
+            return Boolean(el && typeof el.closest === "function" && el.closest(".cb-bq-collapsible.is-collapsed"));
+        }
 
         function effectiveDimensions(imgEl, deg) {
             var nw = imgEl.naturalWidth || imgEl.width || 0;
@@ -85,11 +90,11 @@
             if (!activeViewer) return;
             var nw = imgEl.naturalWidth || 0;
             var nh = imgEl.naturalHeight || 0;
-            var idxText = (currentIdx + 1) + " / " + items.length;
+            var idxText = (currentIdx + 1) + " / " + activeItems.length;
             var resText = (nw > 0 && nh > 0) ? (nw + " × " + nh) : "";
             activeViewer.setTitle(item.caption || "图片预览");
             activeViewer.setMeta(resText ? (idxText + " · " + resText) : idxText);
-            activeViewer.setCaption(item.caption || ("第 " + (currentIdx + 1) + " 张，共 " + items.length + " 张"));
+            activeViewer.setCaption(item.caption || ("第 " + (currentIdx + 1) + " 张，共 " + activeItems.length + " 张"));
         }
 
         function applyRotation(nextDeg) {
@@ -104,13 +109,13 @@
         }
 
         function renderCurrentItem(idx) {
-            if (!activeViewer) return;
-            if (idx < 0) idx = items.length - 1;
-            if (idx >= items.length) idx = 0;
+            if (!activeViewer || activeItems.length === 0) return;
+            if (idx < 0) idx = activeItems.length - 1;
+            if (idx >= activeItems.length) idx = 0;
             currentIdx = idx;
             rotationDeg = 0;
 
-            var item = items[currentIdx];
+            var item = activeItems[currentIdx];
             var wrap = document.createElement("div");
             wrap.className = "cb-stage-img-wrap";
             var img = document.createElement("img");
@@ -144,12 +149,26 @@
             img.src = item.src;
         }
 
-        function openLightbox(idx, trigger) {
+        function openLightbox(trigger) {
+            // 打开灯箱时按当前展开态动态收集画廊，排除仍处于折叠引用块内的图片以防剧透
+            if (isInsideCollapsedBlockquote(trigger)) return;
+            activeItems = allItems.filter(function (it) {
+                return !isInsideCollapsedBlockquote(it.trigger);
+            });
+            var startIdx = -1;
+            for (var k = 0; k < activeItems.length; k++) {
+                if (activeItems[k].trigger === trigger) {
+                    startIdx = k;
+                    break;
+                }
+            }
+            if (startIdx === -1) return;
+
             if (typeof inlineDismissHook === "function") inlineDismissHook();
             if (!window.CBStageViewer || typeof window.CBStageViewer.open !== "function") {
                 // 兜底：公共查看器未就绪时仅新标签打开受控网关地址
-                if (items[idx] && items[idx].src) {
-                    window.open(items[idx].src, "_blank", "noopener");
+                if (activeItems[startIdx] && activeItems[startIdx].src) {
+                    window.open(activeItems[startIdx].src, "_blank", "noopener");
                 }
                 return;
             }
@@ -164,12 +183,12 @@
                 enableFitWidth: true,
                 initialBackdrop: "dark",
                 showFooter: true,
-                hintText: items.length > 1
+                hintText: activeItems.length > 1
                     ? "滚轮缩放 · 拖拽平移 · ←/→ 切图 · 双击切换 · Esc 退出"
                     : "滚轮缩放 · 拖拽平移 · 双击切换 · Esc 退出",
                 triggerEl: trigger,
-                onPrev: items.length > 1 ? function () { renderCurrentItem(currentIdx - 1); } : null,
-                onNext: items.length > 1 ? function () { renderCurrentItem(currentIdx + 1); } : null,
+                onPrev: activeItems.length > 1 ? function () { renderCurrentItem(currentIdx - 1); } : null,
+                onNext: activeItems.length > 1 ? function () { renderCurrentItem(currentIdx + 1); } : null,
                 onClose: function () {
                     activeViewer = null;
                     activeImg = null;
@@ -179,7 +198,7 @@
                 },
             });
 
-            activeViewer.setNavVisible(items.length > 1);
+            activeViewer.setNavVisible(activeItems.length > 1);
 
             // 图片专属控制：90° 左旋 / 右旋（按决策 A 不提供显式下载按钮）
             var btnRotateLeft = window.CBStageViewer.createToolbarButton({
@@ -198,9 +217,9 @@
             activeViewer.extraSlot.appendChild(btnRotateRight);
 
             // 多图底部缩略图导览条
-            if (items.length >= 2) {
+            if (activeItems.length >= 2) {
                 activeViewer.thumbsEl.hidden = false;
-                items.forEach(function (it, i) {
+                activeItems.forEach(function (it, i) {
                     var tb = document.createElement("button");
                     tb.type = "button";
                     tb.className = "cb-stage-thumb-btn";
@@ -219,10 +238,10 @@
                 });
             }
 
-            renderCurrentItem(idx);
+            renderCurrentItem(startIdx);
         }
 
-        items.forEach(function (item, idx) {
+        allItems.forEach(function (item) {
             var el = item.trigger;
             el.style.cursor = "zoom-in";
             if (el.tagName !== "A") {
@@ -235,12 +254,12 @@
                     return;
                 }
                 if (el.closest("a")) e.preventDefault();
-                openLightbox(idx, el);
+                openLightbox(el);
             });
             el.addEventListener("keydown", function (e) {
                 if (e.key === "Enter" || e.key === " ") {
                     e.preventDefault();
-                    openLightbox(idx, el);
+                    openLightbox(el);
                 }
             });
         });
