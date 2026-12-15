@@ -248,8 +248,30 @@
             }
         }
 
-        function navigateToHash(href) {
+        var skipDrawerFocusRestore = false;
+
+        function focusHashTarget(targetEl) {
+            if (!targetEl || !targetEl.isConnected) return;
+            if (!targetEl.hasAttribute("tabindex")) {
+                targetEl.setAttribute("tabindex", "-1");
+                targetEl.addEventListener(
+                    "blur",
+                    function () {
+                        targetEl.removeAttribute("tabindex");
+                    },
+                    { once: true }
+                );
+            }
+            try {
+                targetEl.focus({ preventScroll: true });
+            } catch (_e) {
+                targetEl.focus();
+            }
+        }
+
+        function navigateToHash(href, options) {
             if (!href || href.charAt(0) !== "#") return;
+            var opts = options || {};
             var targetId = href.slice(1);
             var targetEl = document.getElementById(targetId);
             var navCheck = document.getElementById("nav-toggle-check");
@@ -258,7 +280,9 @@
             }
             var tocDialog = document.getElementById("detail-toc-dialog");
             var tocOpenBtn = shell.querySelector("[data-toc-open]");
-            if (tocDialog && tocDialog.open) {
+            var closedFromDrawer = Boolean(tocDialog && tocDialog.open);
+            if (closedFromDrawer) {
+                skipDrawerFocusRestore = true;
                 tocDialog.close();
                 if (tocOpenBtn) tocOpenBtn.setAttribute("aria-expanded", "false");
             }
@@ -270,6 +294,18 @@
             } else {
                 var targetTop = window.scrollY + targetEl.getBoundingClientRect().top - offset;
                 window.scrollTo({ top: Math.max(0, targetTop), behavior: prefersReduce ? "auto" : "smooth" });
+            }
+            if (closedFromDrawer || opts.focusTarget) {
+                focusHashTarget(targetEl);
+                window.requestAnimationFrame(function () {
+                    if (document.activeElement !== targetEl && (
+                        document.activeElement === tocOpenBtn ||
+                        document.activeElement === document.body ||
+                        document.activeElement === document.documentElement
+                    )) {
+                        focusHashTarget(targetEl);
+                    }
+                });
             }
             if (window.history && typeof window.history.pushState === "function") {
                 try {
@@ -327,6 +363,7 @@
             var isRightScrolledOut = false;
             var isPopoverOpen = false;
             var lastPopoverTrigger = null;
+            var popoverDismissedByEscape = false;
             var onboardingTimer = null;
             var onboardingHoverLock = false;
             var toastTimer = null;
@@ -712,6 +749,7 @@
                     var nextOpen = evt.newState === "open";
                     isPopoverOpen = nextOpen;
                     if (nextOpen) {
+                        popoverDismissedByEscape = false;
                         mountRightBodyToPopover();
                     } else {
                         infoPopover.removeAttribute("data-closing");
@@ -719,6 +757,15 @@
                             restoreRightBodyToAside();
                         } else {
                             scheduleDeferredRestore();
+                        }
+                        if (popoverDismissedByEscape) {
+                            popoverDismissedByEscape = false;
+                            var escRestoreTarget = (lastPopoverTrigger && lastPopoverTrigger.isConnected && lastPopoverTrigger.offsetParent !== null)
+                                ? lastPopoverTrigger
+                                : ((dockRightToggleBtn && dockRightToggleBtn.offsetParent !== null) ? dockRightToggleBtn : rightCollapseBtn);
+                            if (escRestoreTarget && escRestoreTarget.offsetParent !== null) {
+                                escRestoreTarget.focus({ preventScroll: true });
+                            }
                         }
                     }
                     updateDockCopy();
@@ -1030,10 +1077,18 @@
             window.addEventListener("resize", handleBreakpointChange, { passive: true });
 
             handleRightKeyAction = function () {
-                var trigger =
+                var activeEl = document.activeElement;
+                var defaultTrigger =
                     edgeDock && edgeDock.getAttribute("data-dock-visible") === "true"
                         ? dockRightToggleBtn
                         : rightCollapseBtn;
+                var trigger = (
+                    activeEl &&
+                    activeEl !== document.body &&
+                    activeEl !== document.documentElement &&
+                    (!infoPopover || !infoPopover.contains(activeEl)) &&
+                    activeEl.offsetParent !== null
+                ) ? activeEl : defaultTrigger;
                 handleRightToggleAction(trigger);
             };
 
@@ -1057,6 +1112,12 @@
                 }
                 if (!supportsPopover && infoPopover && infoPopover.hasAttribute("data-fallback-open")) {
                     closeInfoPopover({ restoreFocus: true });
+                } else if (supportsPopover && isInfoPopoverCurrentlyOpen()) {
+                    // 原生 popover="auto" 自行处理 Esc 关闭，仅记录按键来源以在 toggle 关闭时归还焦点，不抢占点击正文时的焦点
+                    popoverDismissedByEscape = true;
+                    window.setTimeout(function () {
+                        popoverDismissedByEscape = false;
+                    }, 120);
                 }
             };
         }
@@ -1293,6 +1354,13 @@
                     if (openBtn) {
                         openBtn.setAttribute("aria-expanded", "false");
                     }
+                    if (skipDrawerFocusRestore) {
+                        skipDrawerFocusRestore = false;
+                        return;
+                    }
+                    if (openBtn && openBtn.offsetParent !== null) {
+                        openBtn.focus({ preventScroll: true });
+                    }
                 });
             }
         }
@@ -1328,7 +1396,7 @@
                     var href = link.getAttribute("href") || "";
                     if (href.charAt(0) === "#") {
                         evt.preventDefault();
-                        navigateToHash(href);
+                        navigateToHash(href, { focusTarget: true });
                     }
                 });
             });

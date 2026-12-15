@@ -43,11 +43,13 @@
 
         <div class="search-form-top">
             <div class="listing-search-group">
+                <label for="search-query-input" class="sr-only">搜索关键词</label>
                 <input
                     type="text"
                     id="search-query-input"
                     name="query"
                     class="ui-input"
+                    aria-label="搜索关键词"
                     value="{{ search_query }}"
                     placeholder="输入关键词、原句或技术词 (如 C++、PostgreSQL 18)..."
                 >
@@ -160,22 +162,26 @@
 
                         <div class="listing-date-range">
                             <span class="listing-date-label">成文日期：</span>
+                            <label for="search-date-from" class="sr-only">成文开始日期</label>
                             <input
                                 type="date"
                                 id="search-date-from"
                                 name="date_from"
                                 class="ui-input ui-date-input"
                                 data-ui-date="single"
+                                aria-label="成文开始日期"
                                 placeholder="开始日期"
                                 value="{{ date_from }}"
                             >
                             <span class="listing-date-label">至</span>
+                            <label for="search-date-to" class="sr-only">成文结束日期</label>
                             <input
                                 type="date"
                                 id="search-date-to"
                                 name="date_to"
                                 class="ui-input ui-date-input"
                                 data-ui-date="single"
+                                aria-label="成文结束日期"
                                 placeholder="结束日期"
                                 value="{{ date_to }}"
                             >
@@ -193,6 +199,9 @@
         </div>
     </form>
 
+    <p id="search-live-status" class="sr-only" role="status" aria-atomic="true" data-search-status></p>
+    <div id="search-fetch-error" class="ui-alert ui-alert-warning search-alert" role="alert" data-search-error hidden></div>
+
     <div id="search-dynamic-container">
         {% include "search/partials/_search_content.html" %}
     </div>
@@ -200,5 +209,5 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="{% static 'search/js/search_controller.js' %}?v=20261215a" defer></script>
+<script src="{% static 'search/js/search_controller.js' %}?v=20261215b" defer></script>
 {% endblock %}

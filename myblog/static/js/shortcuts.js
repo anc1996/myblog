@@ -19,6 +19,33 @@
     let toastTimer;
     let toastAnnouncement;
     let dismissHint = () => {};
+    let lastHelpTrigger = null;
+
+    function isFocusableVisible(el) {
+        if (!el || !el.isConnected || el.hidden || el.disabled) return false;
+        if (el.closest?.("[hidden], [inert]")) return false;
+        const style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+        return Boolean(el.getClientRects && el.getClientRects().length > 0);
+    }
+
+    function restoreHelpFocus() {
+        const trigger = lastHelpTrigger;
+        lastHelpTrigger = null;
+        if (!trigger) return;
+        const permanentEntry = document.querySelector(".footer-shortcuts-btn[data-shortcuts-open]");
+        const mainContent = document.getElementById("main-content");
+        const candidates = [trigger, permanentEntry, mainContent];
+        for (const target of candidates) {
+            if (!isFocusableVisible(target)) continue;
+            try {
+                target.focus({ preventScroll: true });
+            } catch {
+                target.focus();
+            }
+            return;
+        }
+    }
 
     function readPreference(key) {
         try {
@@ -148,9 +175,13 @@
         }
     }
 
-    function openHelp() {
+    function openHelp(triggerEl) {
         const dialog = helpDialog();
         if (typeof dialog?.showModal !== "function" || isBlockingOverlayOpen()) return;
+        const activeEl = document.activeElement;
+        lastHelpTrigger = (triggerEl instanceof Element)
+            ? triggerEl
+            : ((activeEl && activeEl !== document.body && activeEl !== document.documentElement) ? activeEl : null);
         renderHelp(dialog);
         dialog.scrollTop = 0;
         const body = dialog.querySelector("[data-shortcuts-body]");
@@ -262,8 +293,9 @@
             toggle.checked = singleKeyEnabled;
             toggle.addEventListener("change", () => setSingleKeyEnabled(toggle.checked));
             dialog.querySelector("[data-shortcuts-close]").addEventListener("click", closeHelp);
+            dialog.addEventListener("close", restoreHelpFocus);
             document.querySelectorAll("[data-shortcuts-open]").forEach((button) => {
-                button.addEventListener("click", openHelp);
+                button.addEventListener("click", () => openHelp(button));
             });
         }
         initDiscoveryHint();

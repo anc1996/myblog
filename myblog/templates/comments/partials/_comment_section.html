@@ -41,7 +41,8 @@
     </div>
   {% else %}
     <div class="comment-initial-hidden" id="comments-csrf-holder">{% csrf_token %}</div>
-    <div id="comment-form-alert" class="comment-alert comment-initial-hidden" role="alert"></div>
+    <div id="comment-form-alert" class="comment-alert comment-initial-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+    <p id="comments-live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true" data-comments-status></p>
 
     {% if comment_policy.allow_comments %}
       {% if comment_policy.can_submit %}
@@ -72,12 +73,14 @@
                 当前为受控访客留言模式（禁止外链，最长 500 字，提交后需经管理员审核方可公开）。
                 如需更大字数与点赞/编辑能力，请 <a href="{% url 'identity:login' %}?next={{ request.get_full_path|urlencode }}">登录</a> 或 <a href="{% url 'identity:register' %}?next={{ request.get_full_path|urlencode }}">注册会员</a>。
               </div>
-              <input type="text" name="guest_name" class="comment-input" placeholder="您的称呼 / 昵称 (必填)" required maxlength="50">
+              <label for="comment-guest-name" class="sr-only">访客昵称</label>
+              <input type="text" id="comment-guest-name" name="guest_name" class="comment-input" aria-label="访客昵称" placeholder="您的称呼 / 昵称 (必填)" required maxlength="50">
             {% endif %}
           </div>
 
           <div class="comment-form-body" data-comment-editor-mount>
-            <textarea name="content" class="comment-textarea" rows="4" placeholder="支持 Markdown 排版、Emoji 表情与代码高亮；登录后还可插入 LaTeX 公式与 Mermaid 图表..." required maxlength="{{ comment_policy.max_chars }}"></textarea>
+            <label for="comment-content-textarea" class="sr-only">评论内容</label>
+            <textarea id="comment-content-textarea" name="content" class="comment-textarea" rows="4" aria-label="评论内容" aria-describedby="comment-form-hint" placeholder="支持 Markdown 排版、Emoji 表情与代码高亮；登录后还可插入 LaTeX 公式与 Mermaid 图表..." required maxlength="{{ comment_policy.max_chars }}"></textarea>
           </div>
 
           <div id="comment-captcha-wrapper" class="comment-captcha-wrapper" {% if not comment_policy.captcha_required %}hidden{% endif %}>
@@ -129,6 +132,6 @@
   {% endif %}
 </section>
 {% if not comment_policy.is_preview and comment_policy.has_id %}
-<script src="{% static 'comments/js/comments_widget.js' %}?v=20261125a" defer></script>
+<script src="{% static 'comments/js/comments_widget.js' %}?v=20261215a" defer></script>
 {% endif %}
 {% endif %}

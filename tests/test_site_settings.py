@@ -14,6 +14,7 @@ import json
 import uuid
 from django.conf import settings
 from django.db import transaction
+from django.template import Context, Template
 from django.test import RequestFactory, TestCase
 from wagtail.coreutils import get_supported_content_language_variant
 from wagtail.models import Collection, Locale, Page, Site
@@ -180,6 +181,58 @@ class SiteSettingsTestCase(TestCase):
         self.assertNotEqual(cond_resp_2["ETag"], etag)
 
 
+class AccountHelpEmailTests(TestCase):
+    def assert_account_help_email(self, expected):
+        self.assertEqual(SocialMediaSettings.get_account_help_email_readonly(), expected)
+        output = Template(
+            "{% load site_settings_tags %}"
+            "{% get_account_help_email as account_help_email %}"
+            "{% if account_help_email is None %}no email{% else %}{{ account_help_email }}{% endif %}"
+        ).render(Context())
+        self.assertEqual(output, "no email" if expected is None else expected)
+
+    def configure_social_links(self, *links):
+        SocialMediaSettings.objects.create(
+            social_links=[
+                ("social_link", {"platform": platform, "label": "联系", "url": url})
+                for platform, url in links
+            ],
+        )
+
+    def test_missing_settings_does_not_create_record(self):
+        self.assertFalse(SocialMediaSettings.objects.exists())
+        self.assert_account_help_email(None)
+        self.assertFalse(SocialMediaSettings.objects.exists())
+
+    def test_empty_settings_has_no_help_email(self):
+        self.configure_social_links()
+        self.assert_account_help_email(None)
+
+    def test_non_email_platform_has_no_help_email(self):
+        self.configure_social_links(("github", "mailto:dev@example.com"))
+        self.assert_account_help_email(None)
+
+    def test_invalid_email_links_are_ignored(self):
+        self.configure_social_links(
+            ("email", "https://example.com/contact"),
+            ("email", "mailto:first@example.com,second@example.com"),
+            ("email", "mailto:first@example.com;second@example.com"),
+            ("email", 'mailto:"contains,comma"@example.com'),
+            ("email", 'mailto:"contains;semicolon"@example.com'),
+            ("email", 'mailto:"contains whitespace"@example.com'),
+            ("email", "mailto:invalid@"),
+        )
+        self.assert_account_help_email(None)
+
+    def test_returns_first_valid_mailbox_without_scheme_or_query(self):
+        self.configure_social_links(
+            ("email", "mailto:invalid@"),
+            ("email", "MaIlTo:  Help@example.com  ?subject=Account%20help"),
+            ("email", "mailto:other@example.com"),
+        )
+        self.assert_account_help_email("Help@example.com")
+
+
 class SocialFooterIconsAndSecurityTests(TestCase):
     def setUp(self):
         self.home = HomePage.objects.first()
@@ -212,14 +265,15 @@ class SocialFooterIconsAndSecurityTests(TestCase):
 
         links = SocialMediaSettings.get_public_links_readonly(fallback_to_defaults=True)
         self.assertEqual(SocialMediaSettings.objects.count(), 0)
-        self.assertEqual([x["platform"] for x in links], ["github", "rss", "rss", "email"])
+        self.assertEqual([x["platform"] for x in links], ["github", "rss", "rss"])
 
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
         html = resp.content.decode("utf-8")
         self.assertIn("social-link-item--github", html)
         self.assertIn("social-link-item--rss", html)
-        self.assertIn("social-link-item--email", html)
+        self.assertNotIn("social-link-item--email", html)
+        self.assertNotIn("contact@example.com", html)
         self.assertIn('class="social-link-icon"', html)
         self.assertEqual(SocialMediaSettings.objects.count(), 0)
 

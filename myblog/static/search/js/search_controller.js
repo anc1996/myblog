@@ -30,6 +30,8 @@
     var advancedSummary = advancedFilters ? advancedFilters.querySelector('summary') : null;
     var filterCountBadge = document.getElementById('search-filter-count');
     var quickDaysContainer = document.getElementById('search-quick-days');
+    var statusRegion = document.querySelector('[data-search-status]');
+    var fetchErrorBox = document.querySelector('[data-search-error]');
 
     if (!form || !dynamicContainer) {
       return;
@@ -157,6 +159,90 @@
       } else {
         dynamicContainer.removeAttribute('aria-busy');
       }
+    }
+
+    function announceStatus(message) {
+      if (!statusRegion) return;
+      if (statusRegion._announceTimer) {
+        window.clearTimeout(statusRegion._announceTimer);
+        statusRegion._announceTimer = null;
+      }
+      statusRegion.textContent = '';
+      if (!message) return;
+      statusRegion._announceTimer = window.setTimeout(function () {
+        statusRegion.textContent = message;
+        statusRegion._announceTimer = null;
+      }, 20);
+    }
+
+    function clearFetchError() {
+      if (!fetchErrorBox) return;
+      fetchErrorBox.hidden = true;
+      fetchErrorBox.textContent = '';
+    }
+
+    function showFetchError(message) {
+      if (fetchErrorBox) {
+        fetchErrorBox.textContent = message;
+        fetchErrorBox.hidden = false;
+      }
+      announceStatus(message);
+    }
+
+    function focusElementSafely(el) {
+      if (!el || !el.isConnected) return false;
+      if (!el.hasAttribute('tabindex') && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(el.tagName)) {
+        el.setAttribute('tabindex', '-1');
+      }
+      try {
+        el.focus({ preventScroll: true });
+      } catch (_e) {
+        el.focus();
+      }
+      return true;
+    }
+
+    function buildResultAnnouncement(data) {
+      var summaryEl = dynamicContainer.querySelector('.search-summary-text');
+      var summaryText = summaryEl ? summaryEl.textContent.replace(/\s+/g, ' ').trim() : '';
+      var emptyEl = dynamicContainer.querySelector('.search-empty-title');
+      var emptyText = emptyEl ? emptyEl.textContent.replace(/\s+/g, ' ').trim() : '';
+      var parts = [];
+      if (data && data.cursor_reset) {
+        parts.push('内容刚刚有更新，已自动刷新回最新结果第 1 页。');
+      }
+      if (summaryText) {
+        parts.push(summaryText);
+      } else if (emptyText) {
+        parts.push(emptyText);
+      } else if (data && typeof data.total_count === 'number') {
+        parts.push(data.total_count > 0 ? ('共找到 ' + data.total_count + ' 条结果') : '未找到匹配内容');
+      }
+      return parts.join(' ');
+    }
+
+    function restoreFocusAfterSwap(focusContext) {
+      if (!focusContext || !focusContext.wasInsideDynamic) return;
+      var target = null;
+      if (focusContext.typeKey) {
+        target = dynamicContainer.querySelector('.search-type-tab[data-search-type="' + focusContext.typeKey + '"]');
+      }
+      if (!target && focusContext.kind === 'filter-remove') {
+        target = dynamicContainer.querySelector('.search-pill-remove')
+          || dynamicContainer.querySelector('[data-search-summary]')
+          || queryInput;
+      }
+      if (!target && focusContext.kind === 'pagination') {
+        target = dynamicContainer.querySelector('.search-result-title a')
+          || dynamicContainer.querySelector('[data-search-summary]');
+      }
+      if (!target) {
+        target = dynamicContainer.querySelector('[data-search-summary]')
+          || dynamicContainer.querySelector('.search-result-title a')
+          || dynamicContainer.querySelector('.search-empty-actions a')
+          || dynamicContainer;
+      }
+      focusElementSafely(target);
     }
 
     function appendHiddenInput(name, value) {
@@ -324,6 +410,12 @@
       var historyMode = opts.historyMode || 'none';
       var forceSyncQuery = Boolean(opts.forceSyncQuery);
       var restoreScrollY = typeof opts.restoreScrollY === 'number' ? opts.restoreScrollY : null;
+      var activeEl = document.activeElement;
+      var focusContext = {
+        wasInsideDynamic: Boolean(activeEl && dynamicContainer.contains(activeEl)),
+        kind: opts.focusKind || '',
+        typeKey: opts.focusTypeKey || '',
+      };
 
       if (historyMode === 'push') {
         saveCurrentHistorySnapshot();
@@ -335,6 +427,7 @@
       activeAbortController = new AbortController();
       var seq = ++activeRequestSeq;
 
+      clearFetchError();
       setLoading(true);
 
       fetch(url, {
@@ -356,6 +449,7 @@
         .then(function (res) {
           if (seq !== activeRequestSeq) return;
           setLoading(false);
+          clearFetchError();
 
           var data = res.data || {};
           if (typeof data.html === 'string') {
@@ -368,6 +462,8 @@
           if (data.active_filters) {
             syncFormWithState(data.active_filters, { forceQuery: forceSyncQuery });
           }
+          announceStatus(buildResultAnnouncement(data));
+          restoreFocusAfterSwap(focusContext);
 
           var targetHref = data.full_url
             ? new URL(data.full_url, window.location.origin).href
@@ -405,6 +501,7 @@
           if (err && err.name === 'AbortError') return;
           if (seq === activeRequestSeq) {
             setLoading(false);
+            showFetchError('搜索请求失败，已保留当前展示的结果，请检查网络或稍后重试。');
           }
           console.error('Search fetch failed:', err);
         });
@@ -653,9 +750,17 @@
         if (ajaxLink.getAttribute('data-search-reset') === '1') {
           userExplicitSort = false;
         }
+        var focusKind = '';
+        var focusTypeKey = '';
+        if (ajaxLink.classList.contains('search-pill-remove') || ajaxLink.classList.contains('search-clear-all')) {
+          focusKind = 'filter-remove';
+        } else if (ajaxLink.classList.contains('search-type-tab')) {
+          focusKind = 'type-tab';
+          focusTypeKey = ajaxLink.getAttribute('data-search-type') || '';
+        }
         var href = ajaxLink.getAttribute('href');
         if (href) {
-          fetchSearch(href, { historyMode: 'push' });
+          fetchSearch(href, { historyMode: 'push', focusKind: focusKind, focusTypeKey: focusTypeKey });
         }
       } else if (nextBtn) {
         e.preventDefault();
@@ -665,12 +770,12 @@
         if (nextPage) {
           fetchSearch(
             buildUrlWithOverrides({ page: nextPage, cursor: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         } else if (nextCursor) {
           fetchSearch(
             buildUrlWithOverrides({ cursor: nextCursor, page: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         }
       } else if (prevBtn) {
@@ -681,12 +786,12 @@
         if (prevPage) {
           fetchSearch(
             buildUrlWithOverrides({ page: prevPage, cursor: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         } else if (prevCursor) {
           fetchSearch(
             buildUrlWithOverrides({ cursor: prevCursor, page: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         }
       } else if (pageNumBtn) {
@@ -696,7 +801,7 @@
         if (pageVal) {
           fetchSearch(
             buildUrlWithOverrides({ page: pageVal, cursor: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         }
       } else if (oldestBtn) {
@@ -704,7 +809,7 @@
         clearTimeout(debounceTimer);
         fetchSearch(
           buildUrlWithOverrides({ seek_direction: 'oldest', cursor: null, page: null, seek_date: null }),
-          { historyMode: 'push' }
+          { historyMode: 'push', focusKind: 'pagination' }
         );
       } else {
         var navLink = e.target.closest('a[href]');
@@ -726,7 +831,7 @@
         if (pVal) {
           fetchSearch(
             buildUrlWithOverrides({ page: pVal, cursor: null, seek_date: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         }
       } else if (seekForm) {
@@ -737,7 +842,7 @@
         if (dVal) {
           fetchSearch(
             buildUrlWithOverrides({ seek_date: dVal, cursor: null, page: null, seek_direction: null }),
-            { historyMode: 'push' }
+            { historyMode: 'push', focusKind: 'pagination' }
           );
         }
       }

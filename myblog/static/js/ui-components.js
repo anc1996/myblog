@@ -253,6 +253,69 @@
         });
     }
 
+    function isFocusableVisible(el) {
+        if (!el || !el.isConnected || el.hidden || el.disabled) return false;
+        if (el.closest && el.closest("[hidden], [inert]")) return false;
+        var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+        if (style && (style.display === "none" || style.visibility === "hidden")) return false;
+        return Boolean(el.getClientRects && el.getClientRects().length > 0);
+    }
+
+    function focusFirstVisible(candidates) {
+        for (var i = 0; i < candidates.length; i++) {
+            var target = candidates[i];
+            if (!isFocusableVisible(target)) continue;
+            try {
+                target.focus({ preventScroll: true });
+            } catch (_e) {
+                target.focus();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    function announceLiveRegion(el, message) {
+        if (!el) return;
+        if (el._announceTimer) {
+            window.clearTimeout(el._announceTimer);
+            el._announceTimer = null;
+        }
+        el.textContent = "";
+        if (!message) return;
+        el._announceTimer = window.setTimeout(function () {
+            el.textContent = message;
+            el._announceTimer = null;
+        }, 20);
+    }
+
+    function resolveNativeAccessibleName(el) {
+        if (!el) return "";
+        var ariaLabel = (el.getAttribute("aria-label") || "").trim();
+        if (ariaLabel) return ariaLabel;
+        var labelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+        if (labelledBy) {
+            var parts = labelledBy.split(/\s+/).map(function (id) {
+                var node = document.getElementById(id);
+                return node ? (node.textContent || "").trim() : "";
+            }).filter(Boolean);
+            if (parts.length) return parts.join(" ");
+        }
+        if (el.labels && el.labels.length) {
+            var labelParts = Array.prototype.map.call(el.labels, function (lbl) {
+                return (lbl.textContent || "").trim();
+            }).filter(Boolean);
+            if (labelParts.length) return labelParts.join(" ");
+        }
+        if (el.id) {
+            var matchingLabel = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
+            if (matchingLabel && matchingLabel.textContent.trim()) {
+                return matchingLabel.textContent.trim();
+            }
+        }
+        return (el.getAttribute("data-placeholder") || el.getAttribute("placeholder") || "").trim();
+    }
+
     function initSiteDirectoryDrawer() {
         var dialog = document.getElementById("site-directory-dialog");
         var slot = dialog ? dialog.querySelector("[data-dir-dialog-slot]") : null;
@@ -272,6 +335,14 @@
         fallback.hidden = true;
         openBtn.hidden = false;
 
+        var filterInput = dialog.querySelector("[data-dir-filter]");
+        var expandAllBtn = dialog.querySelector("[data-dir-expand-all]");
+        var collapseAllBtn = dialog.querySelector("[data-dir-collapse-all]");
+        var emptyHint = dialog.querySelector("[data-dir-empty]");
+        var statusEl = dialog.querySelector("[data-dir-status]");
+        var hasFilterSnapshot = false;
+        var lastTriggerEl = null;
+
         function closeDrawer() {
             if (dialog.open) {
                 dialog.close();
@@ -284,6 +355,10 @@
                 closeDrawer();
                 return;
             }
+            var activeEl = document.activeElement;
+            lastTriggerEl = (activeEl && activeEl !== document.body && activeEl !== document.documentElement)
+                ? activeEl
+                : openBtn;
             closeOtherDialogs(dialog);
             var navCheck = document.getElementById("nav-toggle-check");
             if (navCheck && navCheck.checked) {
@@ -292,6 +367,9 @@
             setThemeMenuOpen(false);
             dialog.showModal();
             openBtn.setAttribute("aria-expanded", "true");
+            window.requestAnimationFrame(function () {
+                focusFirstVisible([filterInput, closeBtn]);
+            });
         });
 
         function bindDirShortcut(shortcuts) {
@@ -320,13 +398,15 @@
 
         dialog.addEventListener("close", function () {
             openBtn.setAttribute("aria-expanded", "false");
+            var restoreTarget = lastTriggerEl;
+            lastTriggerEl = null;
+            focusFirstVisible([
+                restoreTarget,
+                openBtn,
+                document.getElementById("nav-toggle-check"),
+                document.getElementById("main-content"),
+            ]);
         });
-
-        var filterInput = dialog.querySelector("[data-dir-filter]");
-        var expandAllBtn = dialog.querySelector("[data-dir-expand-all]");
-        var collapseAllBtn = dialog.querySelector("[data-dir-collapse-all]");
-        var emptyHint = dialog.querySelector("[data-dir-empty]");
-        var hasFilterSnapshot = false;
 
         function snapshotDefaultOpenState() {
             treeHost.querySelectorAll("details.site-dir-branch-details").forEach(function (det) {
@@ -351,8 +431,9 @@
         }
 
         function filterList(listEl, needle) {
-            if (!listEl) return false;
+            if (!listEl) return { anyVisible: false, matchCount: 0 };
             var anyVisible = false;
+            var matchCount = 0;
             Array.prototype.forEach.call(listEl.children, function (item) {
                 if (!item.classList || !item.classList.contains("site-dir-item")) return;
                 var rawTitle = item.getAttribute("data-dir-title");
@@ -364,41 +445,54 @@
                 var selfMatched = titleText.indexOf(needle) !== -1;
 
                 var branchDetails = null;
-                var childMatched = false;
+                var childResult = { anyVisible: false, matchCount: 0 };
                 var wrap = item.firstElementChild;
                 if (wrap) {
                     branchDetails = wrap.querySelector(":scope > details.site-dir-branch-details");
                     if (branchDetails) {
                         var subList = branchDetails.querySelector(":scope > ul.site-dir-list");
-                        childMatched = filterList(subList, needle);
+                        childResult = filterList(subList, needle);
                     }
                 }
 
-                var visible = selfMatched || childMatched;
+                var visible = selfMatched || childResult.anyVisible;
                 item.hidden = !visible;
                 if (branchDetails) {
-                    branchDetails.open = childMatched;
+                    branchDetails.open = childResult.anyVisible;
                 }
                 if (visible) {
                     anyVisible = true;
                 }
+                if (selfMatched) {
+                    matchCount += 1;
+                }
+                matchCount += childResult.matchCount;
             });
-            return anyVisible;
+            return { anyVisible: anyVisible, matchCount: matchCount };
         }
 
         function applyDirectoryFilter() {
             var needle = filterInput ? filterInput.value.trim().toLowerCase() : "";
             if (!needle) {
+                var hadFilter = hasFilterSnapshot;
                 restoreDefaultTreeState();
+                if (hadFilter) {
+                    announceLiveRegion(statusEl, "已恢复显示全部栏目");
+                }
                 return;
             }
             if (!hasFilterSnapshot) {
                 snapshotDefaultOpenState();
             }
             var rootList = treeHost.querySelector("ul.site-dir-list");
-            var hasMatch = filterList(rootList, needle);
+            var result = filterList(rootList, needle);
             if (emptyHint) {
-                emptyHint.hidden = hasMatch;
+                emptyHint.hidden = result.anyVisible;
+            }
+            if (result.matchCount > 0) {
+                announceLiveRegion(statusEl, "找到 " + result.matchCount + " 个匹配栏目");
+            } else {
+                announceLiveRegion(statusEl, "未找到匹配的栏目");
             }
         }
 
@@ -433,6 +527,8 @@
         var dialog = document.getElementById("quick-search-dialog");
         var input = dialog ? dialog.querySelector("[data-quick-search-input]") : null;
         var resultsEl = dialog ? dialog.querySelector("[data-quick-search-results]") : null;
+        var statusEl = dialog ? dialog.querySelector("[data-quick-search-status]") : null;
+        var messageEl = dialog ? dialog.querySelector("[data-quick-search-message]") : null;
         var closeBtn = dialog ? dialog.querySelector("[data-quick-search-close]") : null;
         var fullLink = dialog ? dialog.querySelector("[data-quick-search-full-link]") : null;
         var openTriggers = document.querySelectorAll("[data-quick-search-open]");
@@ -446,8 +542,11 @@
         var searchPageUrl = dialog.getAttribute("data-search-page-url") || "/search/";
         var debounceTimer = null;
         var abortController = null;
+        var requestSeq = 0;
         var selectedIndex = -1;
         var resultItems = [];
+        var lastTriggerEl = null;
+        var skipFocusRestoreOnClose = false;
 
         function isEditableTarget(target) {
             if (!target) return false;
@@ -487,12 +586,21 @@
             resultItems = [];
             selectedIndex = -1;
             input.removeAttribute("aria-activedescendant");
+            input.setAttribute("aria-expanded", "false");
+        }
+
+        function clearSelectionState() {
+            if (selectedIndex >= 0 && resultItems[selectedIndex]) {
+                resultItems[selectedIndex].classList.remove("is-selected");
+                resultItems[selectedIndex].setAttribute("aria-selected", "false");
+            }
+            selectedIndex = -1;
+            input.removeAttribute("aria-activedescendant");
         }
 
         function setSelectedIndex(nextIdx) {
             if (!resultItems.length) {
-                selectedIndex = -1;
-                input.removeAttribute("aria-activedescendant");
+                clearSelectionState();
                 return;
             }
             selectedIndex = ((nextIdx % resultItems.length) + resultItems.length) % resultItems.length;
@@ -510,10 +618,19 @@
 
         function renderMessage(text, isError) {
             clearResultsContainer();
-            var p = document.createElement("p");
-            p.className = isError ? "quick-search-status is-error" : "quick-search-status";
-            p.textContent = text;
-            resultsEl.appendChild(p);
+            resultsEl.hidden = true;
+            if (messageEl) {
+                messageEl.className = isError ? "quick-search-status is-error" : "quick-search-status";
+                messageEl.textContent = text;
+                messageEl.hidden = false;
+            } else {
+                var p = document.createElement("p");
+                p.className = isError ? "quick-search-status is-error" : "quick-search-status";
+                p.textContent = text;
+                resultsEl.hidden = false;
+                resultsEl.appendChild(p);
+            }
+            announceLiveRegion(statusEl, text);
         }
 
         function appendGroup(label, items, buildRowFn) {
@@ -547,8 +664,10 @@
             a.id = "quick-search-opt-" + idx;
             a.setAttribute("role", "option");
             a.setAttribute("aria-selected", "false");
+            a.setAttribute("tabindex", "-1");
             a.setAttribute("href", safeHref(href));
             a.addEventListener("click", function () {
+                skipFocusRestoreOnClose = true;
                 closeQuickSearch();
             });
             return a;
@@ -556,6 +675,11 @@
 
         function renderResults(payload, requestedQuery) {
             clearResultsContainer();
+            if (messageEl) {
+                messageEl.hidden = true;
+                messageEl.textContent = "";
+            }
+            resultsEl.hidden = false;
             var dirs = payload && Array.isArray(payload.directories) ? payload.directories : [];
             var arts = payload && Array.isArray(payload.articles) ? payload.articles : [];
             var tags = payload && Array.isArray(payload.tags) ? payload.tags : [];
@@ -617,7 +741,15 @@
                         : "暂无可展示的公开栏目",
                     false
                 );
+                return;
             }
+            input.setAttribute("aria-expanded", "true");
+            announceLiveRegion(
+                statusEl,
+                requestedQuery
+                    ? ("找到 " + resultItems.length + " 条快捷搜索结果")
+                    : ("已展示 " + resultItems.length + " 条快捷入口")
+            );
         }
 
         function fetchQuickSearch(query) {
@@ -625,6 +757,7 @@
                 abortController.abort();
                 abortController = null;
             }
+            var seq = ++requestSeq;
             if (typeof window.AbortController === "function") {
                 abortController = new window.AbortController();
             }
@@ -643,12 +776,12 @@
                     return resp.json();
                 })
                 .then(function (data) {
-                    if (!dialog.open) return;
+                    if (!dialog.open || seq !== requestSeq) return;
                     renderResults(data, query);
                 })
                 .catch(function (err) {
                     if (err && err.name === "AbortError") return;
-                    if (!dialog.open) return;
+                    if (!dialog.open || seq !== requestSeq) return;
                     renderMessage("快捷搜索暂时不可用，请按 Enter 前往完整搜索页", true);
                 });
         }
@@ -667,7 +800,11 @@
             }
         }
 
-        function openQuickSearch() {
+        function openQuickSearch(triggerEl) {
+            var activeEl = document.activeElement;
+            lastTriggerEl = triggerEl
+                || ((activeEl && activeEl !== document.body && activeEl !== document.documentElement) ? activeEl : null);
+            skipFocusRestoreOnClose = false;
             closeOtherDialogs(dialog);
             var navCheck = document.getElementById("nav-toggle-check");
             if (navCheck && navCheck.checked) {
@@ -690,7 +827,7 @@
                 if (dialog.open) {
                     closeQuickSearch();
                 } else {
-                    openQuickSearch();
+                    openQuickSearch(trigger);
                 }
             });
         });
@@ -706,6 +843,7 @@
         });
 
         dialog.addEventListener("close", function () {
+            requestSeq += 1;
             if (debounceTimer) {
                 clearTimeout(debounceTimer);
                 debounceTimer = null;
@@ -714,10 +852,23 @@
                 abortController.abort();
                 abortController = null;
             }
+            clearSelectionState();
+            input.setAttribute("aria-expanded", "false");
+            var shouldSkip = skipFocusRestoreOnClose;
+            var restoreTarget = lastTriggerEl;
+            skipFocusRestoreOnClose = false;
+            lastTriggerEl = null;
+            if (!shouldSkip) {
+                var fallbackCandidates = [restoreTarget, document.getElementById("nav-toggle-check")];
+                openTriggers.forEach(function (t) { fallbackCandidates.push(t); });
+                fallbackCandidates.push(document.getElementById("main-content"));
+                focusFirstVisible(fallbackCandidates);
+            }
         });
 
         input.addEventListener("input", function () {
             var q = input.value.trim();
+            clearSelectionState();
             updateFullSearchLink(q);
             if (debounceTimer) clearTimeout(debounceTimer);
             debounceTimer = setTimeout(function () {
@@ -725,7 +876,7 @@
             }, 160);
         });
 
-        dialog.addEventListener("keydown", function (evt) {
+        input.addEventListener("keydown", function (evt) {
             if (evt.isComposing || evt.keyCode === 229) return;
             if (evt.key === "ArrowDown") {
                 if (!resultItems.length) return;
@@ -739,6 +890,7 @@
                 if (selectedIndex >= 0 && resultItems[selectedIndex]) {
                     evt.preventDefault();
                     var targetHref = resultItems[selectedIndex].getAttribute("href");
+                    skipFocusRestoreOnClose = true;
                     closeQuickSearch();
                     if (targetHref && targetHref !== "#") {
                         window.location.href = targetHref;
@@ -747,6 +899,7 @@
                     var q = input.value.trim();
                     if (q) {
                         evt.preventDefault();
+                        skipFocusRestoreOnClose = true;
                         closeQuickSearch();
                         window.location.href = buildFullSearchUrl(q);
                     }
@@ -846,7 +999,16 @@
                         .catch(function () { callback(); });
                 };
             }
-            new window.TomSelect(el, config);
+            var ts = new window.TomSelect(el, config);
+            if (ts && ts.control_input) {
+                var tsLabelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+                var tsName = resolveNativeAccessibleName(el);
+                if (tsLabelledBy && !ts.control_input.getAttribute("aria-labelledby")) {
+                    ts.control_input.setAttribute("aria-labelledby", tsLabelledBy);
+                } else if (tsName && !ts.control_input.getAttribute("aria-label") && !ts.control_input.getAttribute("aria-labelledby")) {
+                    ts.control_input.setAttribute("aria-label", tsName);
+                }
+            }
         });
     }
 
@@ -858,7 +1020,9 @@
             if (el._flatpickr || el.dataset.uiMounted === "1") return;
             el.dataset.uiMounted = "1";
             var mode = el.getAttribute("data-ui-date") || "single";
-            window.flatpickr(el, {
+            var nativeLabelledBy = (el.getAttribute("aria-labelledby") || "").trim();
+            var nativeName = resolveNativeAccessibleName(el);
+            var fp = window.flatpickr(el, {
                 locale: zhLocale,
                 dateFormat: "Y-m-d",
                 mode: mode === "range" ? "range" : "single",
@@ -868,6 +1032,14 @@
                     el.dispatchEvent(new Event("change", { bubbles: true }));
                 },
             });
+            var visibleDateInput = (fp && fp.altInput) ? fp.altInput : el;
+            if (visibleDateInput) {
+                if (nativeLabelledBy && !visibleDateInput.getAttribute("aria-labelledby")) {
+                    visibleDateInput.setAttribute("aria-labelledby", nativeLabelledBy);
+                } else if (nativeName && !visibleDateInput.getAttribute("aria-label") && !visibleDateInput.getAttribute("aria-labelledby")) {
+                    visibleDateInput.setAttribute("aria-label", nativeName);
+                }
+            }
         });
     }
 

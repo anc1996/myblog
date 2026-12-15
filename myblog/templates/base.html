@@ -169,7 +169,7 @@
         {# Global stylesheets: Tokens -> Vendor -> Site CSS -> Page Extra CSS #}
         <link rel="stylesheet" type="text/css" href="{% static 'css/themes/tokens.css' %}?v=20261208a">
         {% include "includes/_ui_assets_css.html" %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261208b">
+<link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261215a">
 
         {% block extra_css %}
         {# Override this in templates to add extra stylesheets #}
@@ -183,6 +183,7 @@
     </head>
 
     <body class="{% block body_class %}{% endblock %}">
+        <a class="skip-link" href="#main-content">跳至正文</a>
         {% wagtailuserbar %}
         {% if request.in_preview_panel %}
         <div class="preview-theme-bar" data-preview-theme-bar role="region" aria-label="预览外观切换">
@@ -322,6 +323,7 @@
                     </div>
                 </div>
                 <div class="site-dir-dialog-body">
+                    <p class="sr-only" role="status" aria-atomic="true" data-dir-status></p>
                     <p class="site-dir-empty-hint" data-dir-empty hidden>未找到匹配的栏目</p>
                     <div class="site-dir-dialog-slot" data-dir-dialog-slot></div>
                 </div>
@@ -343,6 +345,10 @@
                        id="quick-search-input"
                        class="quick-search-input"
                        data-quick-search-input
+                       role="combobox"
+                       aria-autocomplete="list"
+                       aria-controls="quick-search-results"
+                       aria-expanded="false"
                        placeholder="搜索文章、栏目或标签…"
                        aria-label="快捷搜索"
                        autocomplete="off" />
@@ -350,7 +356,9 @@
                     {% include "includes/_ui_icon.html" with name="close" %}
                 </button>
             </div>
-            <div class="quick-search-results" data-quick-search-results role="listbox" aria-label="快捷搜索结果"></div>
+            <p class="sr-only" role="status" aria-atomic="true" data-quick-search-status></p>
+            <p class="quick-search-status" data-quick-search-message hidden></p>
+            <div id="quick-search-results" class="quick-search-results" data-quick-search-results role="listbox" aria-label="快捷搜索结果"></div>
             <div class="quick-search-footer">
                 <span class="quick-search-hints">
                     <kbd>&uarr;&darr;</kbd> 选择 &middot; <kbd>Enter</kbd> 打开 &middot; <kbd>Esc</kbd> 关闭
@@ -360,7 +368,7 @@
         </dialog>
 
         {# 2. 页面主体内容 #}
-        <main class="site-main-content">
+        <main id="main-content" class="site-main-content" tabindex="-1">
         {% block content %}{% endblock %}
         </main>
 

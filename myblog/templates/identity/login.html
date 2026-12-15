@@ -45,7 +45,7 @@
         <label class="identity-label" for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
         {{ form.username }}
         {% if form.username.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.username.auto_id }}_error" class="identity-error-list">
             {% for err in form.username.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -55,7 +55,7 @@
         <label class="identity-label" for="{{ form.password.id_for_label }}">{{ form.password.label }}</label>
         {{ form.password }}
         {% if form.password.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.password.auto_id }}_error" class="identity-error-list">
             {% for err in form.password.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -71,7 +71,7 @@
 
     <div class="identity-footer-link">
       <div>还没有账号？<a href="{% url 'identity:register' %}{% if next_url %}?next={{ next_url|urlencode }}{% endif %}">注册会员</a></div>
-      <div>忘记密码请联系站点管理员核实人工核密线索后重置。</div>
+      <div>{% include "identity/_account_help.html" with help_text="忘记密码请联系站点管理员核实人工核密线索后重置" fallback_text="忘记密码请联系站点管理员核实人工核密线索后重置。" %}</div>
     </div>
   </div>
 </section>

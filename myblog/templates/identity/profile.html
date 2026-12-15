@@ -60,10 +60,10 @@
           <label class="identity-label" for="{{ profile_form.nickname.id_for_label }}">{{ profile_form.nickname.label }}</label>
           {{ profile_form.nickname }}
           {% if profile_form.nickname.help_text %}
-            <span class="identity-help">{{ profile_form.nickname.help_text }}</span>
+            <span id="{{ profile_form.nickname.auto_id }}_helptext" class="identity-help">{{ profile_form.nickname.help_text }}</span>
           {% endif %}
           {% if profile_form.nickname.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ profile_form.nickname.auto_id }}_error" class="identity-error-list">
               {% for err in profile_form.nickname.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -73,10 +73,10 @@
           <label class="identity-label" for="{{ profile_form.bio.id_for_label }}">{{ profile_form.bio.label }}</label>
           {{ profile_form.bio }}
           {% if profile_form.bio.help_text %}
-            <span class="identity-help">{{ profile_form.bio.help_text }}</span>
+            <span id="{{ profile_form.bio.auto_id }}_helptext" class="identity-help">{{ profile_form.bio.help_text }}</span>
           {% endif %}
           {% if profile_form.bio.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ profile_form.bio.auto_id }}_error" class="identity-error-list">
               {% for err in profile_form.bio.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -103,10 +103,10 @@
           <label class="identity-label" for="{{ avatar_form.avatar.id_for_label }}">{{ avatar_form.avatar.label }}</label>
           {{ avatar_form.avatar }}
           {% if avatar_form.avatar.help_text %}
-            <span class="identity-help">{{ avatar_form.avatar.help_text }}</span>
+            <span id="{{ avatar_form.avatar.auto_id }}_helptext" class="identity-help">{{ avatar_form.avatar.help_text }}</span>
           {% endif %}
           {% if avatar_form.avatar.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ avatar_form.avatar.auto_id }}_error" class="identity-error-list">
               {% for err in avatar_form.avatar.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -135,7 +135,7 @@
           <label class="identity-label" for="{{ password_form.old_password.id_for_label }}">{{ password_form.old_password.label }}</label>
           {{ password_form.old_password }}
           {% if password_form.old_password.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ password_form.old_password.auto_id }}_error" class="identity-error-list">
               {% for err in password_form.old_password.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -145,10 +145,10 @@
           <label class="identity-label" for="{{ password_form.new_password.id_for_label }}">{{ password_form.new_password.label }}</label>
           {{ password_form.new_password }}
           {% if password_form.new_password.help_text %}
-            <span class="identity-help">{{ password_form.new_password.help_text }}</span>
+            <span id="{{ password_form.new_password.auto_id }}_helptext" class="identity-help">{{ password_form.new_password.help_text }}</span>
           {% endif %}
           {% if password_form.new_password.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ password_form.new_password.auto_id }}_error" class="identity-error-list">
               {% for err in password_form.new_password.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -158,7 +158,7 @@
           <label class="identity-label" for="{{ password_form.new_password_confirm.id_for_label }}">{{ password_form.new_password_confirm.label }}</label>
           {{ password_form.new_password_confirm }}
           {% if password_form.new_password_confirm.errors %}
-            <ul class="identity-error-list">
+            <ul id="{{ password_form.new_password_confirm.auto_id }}_error" class="identity-error-list">
               {% for err in password_form.new_password_confirm.errors %}<li>{{ err }}</li>{% endfor %}
             </ul>
           {% endif %}
@@ -200,6 +200,6 @@
     {% endif %}
   </div>
 
-  <p class="profile-bottom-notice">如需申请专栏作者发文权限，请联系管理员审核开通</p>
+  <p class="profile-bottom-notice">{% include "identity/_account_help.html" with help_text="如需申请专栏作者发文权限，请联系管理员审核开通" fallback_text="如需申请专栏作者发文权限，请联系管理员审核开通。" %}</p>
 </section>
 {% endblock %}

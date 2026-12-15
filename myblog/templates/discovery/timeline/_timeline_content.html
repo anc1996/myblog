@@ -236,10 +236,13 @@
       {% if active_type %}<input type="hidden" name="type" value="{{ active_type }}">{% endif %}
       <div class="listing-filter-top">
         <div class="listing-search-group">
+          <label for="timeline-scope-query" class="sr-only">期内搜索关键词</label>
           <input
             type="text"
+            id="timeline-scope-query"
             name="q"
             class="ui-input"
+            aria-label="期内搜索关键词"
             placeholder="在「{{ drill_label }}」范围内搜索标题或正文..."
             value="{{ q_term }}"
           >

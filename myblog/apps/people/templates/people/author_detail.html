@@ -112,22 +112,26 @@
 
             <div class="listing-date-range">
                 <span class="author-filter-label">成文日期：</span>
+                <label for="author-date-from" class="sr-only">成文开始日期</label>
                 <input
                     type="date"
                     id="author-date-from"
                     name="date_from"
                     class="ui-input ui-date-input"
                     data-ui-date="single"
+                    aria-label="成文开始日期"
                     placeholder="开始日期"
                     value="{{ date_from }}"
                 >
                 <span class="author-filter-label">至</span>
+                <label for="author-date-to" class="sr-only">成文结束日期</label>
                 <input
                     type="date"
                     id="author-date-to"
                     name="date_to"
                     class="ui-input ui-date-input"
                     data-ui-date="single"
+                    aria-label="成文结束日期"
                     placeholder="结束日期"
                     value="{{ date_to }}"
                 >

@@ -41,12 +41,14 @@
 
     <div class="listing-filter-top">
       <div class="listing-search-group">
-        <input type="text" name="q" id="tag-query-input" class="ui-input" placeholder="在 #{{ data.tag.name }} 下深度检索标题与正文..." value="{{ data.active_filters.q }}">
+        <label for="tag-query-input" class="sr-only">在 #{{ data.tag.name }} 标签下搜索</label>
+        <input type="text" name="q" id="tag-query-input" class="ui-input" aria-label="在 #{{ data.tag.name }} 标签下搜索" placeholder="在 #{{ data.tag.name }} 下深度检索标题与正文..." value="{{ data.active_filters.q }}">
         <button class="ui-btn ui-btn-primary" type="submit">搜索</button>
       </div>
 
       <div>
-        <select name="sort" class="ui-select" id="tag-sort-select" data-ui-select data-placeholder="选择排序方式">
+        <label for="tag-sort-select" class="sr-only">排序方式</label>
+        <select name="sort" class="ui-select" id="tag-sort-select" data-ui-select data-placeholder="选择排序方式" aria-label="排序方式">
           <option value="authored_desc" {% if data.active_filters.sort == "authored_desc" %}selected{% endif %}>成文日期：新 &rarr; 旧</option>
           <option value="authored_asc" {% if data.active_filters.sort == "authored_asc" %}selected{% endif %}>成文日期：旧 &rarr; 新</option>
           <option value="relevance" {% if data.active_filters.sort == "relevance" %}selected{% endif %}>匹配相关度优先</option>
@@ -68,9 +70,11 @@
 
       <div class="listing-date-range">
         <span class="tag-date-sep">成文日期:</span>
-        <input type="date" name="date_from" class="ui-input ui-date-input" data-ui-date="single" placeholder="开始日期" value="{{ data.active_filters.date_from }}">
+        <label for="tag-date-from" class="sr-only">成文开始日期</label>
+        <input type="date" id="tag-date-from" name="date_from" class="ui-input ui-date-input" data-ui-date="single" aria-label="成文开始日期" placeholder="开始日期" value="{{ data.active_filters.date_from }}">
         <span class="tag-date-sep">-</span>
-        <input type="date" name="date_to" class="ui-input ui-date-input" data-ui-date="single" placeholder="结束日期" value="{{ data.active_filters.date_to }}">
+        <label for="tag-date-to" class="sr-only">成文结束日期</label>
+        <input type="date" id="tag-date-to" name="date_to" class="ui-input ui-date-input" data-ui-date="single" aria-label="成文结束日期" placeholder="结束日期" value="{{ data.active_filters.date_to }}">
       </div>
     </div>
   </form>

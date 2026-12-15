@@ -15,13 +15,13 @@
         换一张
       </button>
     </div>
-    <span class="identity-help js-captcha-status">{% if captcha_payload %}请输入图中的 4 位字符（不区分大小写，180 秒内有效）{% else %}验证码暂未加载，请点击“换一张”重新获取{% endif %}</span>
+    <span id="captcha-status-{{ captcha_scope }}" class="identity-help js-captcha-status" role="status" aria-live="polite" aria-atomic="true">{% if captcha_payload %}请输入图中的 4 位字符（不区分大小写，180 秒内有效）{% else %}验证码暂未加载，请点击“换一张”重新获取{% endif %}</span>
   {% else %}
     <div class="identity-field">
       <label class="identity-label" for="{{ form.captcha_id.id_for_label }}">{{ form.captcha_id.label }}</label>
       {{ form.captcha_id }}
       {% if form.captcha_id.errors %}
-        <ul class="identity-error-list">
+        <ul id="{{ form.captcha_id.auto_id }}_error" class="identity-error-list">
           {% for err in form.captcha_id.errors %}<li>{{ err }}</li>{% endfor %}
         </ul>
       {% endif %}
@@ -33,7 +33,7 @@
       <label class="identity-label" for="{{ form.captcha_code.id_for_label }}">{{ form.captcha_code.label }}</label>
       {{ form.captcha_code }}
       {% if form.captcha_code.errors %}
-        <ul class="identity-error-list">
+        <ul id="{{ form.captcha_code.auto_id }}_error" class="identity-error-list">
           {% for err in form.captcha_code.errors %}<li>{{ err }}</li>{% endfor %}
         </ul>
       {% endif %}
@@ -45,6 +45,7 @@
              class="comment-input js-captcha-code-input"
              maxlength="16"
              autocomplete="off"
+             {% if use_visual_captcha or captcha_payload %}aria-describedby="captcha-status-{{ captcha_scope }}"{% endif %}
              placeholder="请输入图中的 4 位字符">
     {% endif %}
   </div>

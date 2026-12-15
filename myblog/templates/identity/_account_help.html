@@ -1,0 +1,3 @@
+{% load site_settings_tags %}
+{% get_account_help_email as account_help_email %}
+{% if account_help_email %}{{ help_text|default:"如需账号协助，请联系站点管理员" }}：<a href="mailto:{{ account_help_email }}">{{ account_help_email }}</a>{% else %}{{ fallback_text|default:help_text|default:"如需账号协助，请联系站点管理员。" }}{% endif %}

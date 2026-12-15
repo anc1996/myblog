@@ -15,6 +15,7 @@ from django import forms
 from django.conf import settings as django_settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import DatabaseError, models, transaction
 from django.utils import timezone
 from wagtail.admin.forms import WagtailAdminModelForm
@@ -153,12 +154,6 @@ class SocialMediaSettings(BaseSiteSetting):
                 "url": "/feeds/atom/",
                 "is_external": False,
             },
-            {
-                "platform": "email",
-                "label": "电子邮箱",
-                "url": "mailto:contact@example.com",
-                "is_external": False,
-            },
         ]
 
     @classmethod
@@ -198,6 +193,25 @@ class SocialMediaSettings(BaseSiteSetting):
         if not items and fallback_to_defaults:
             return cls.default_public_links()
         return items
+
+    @classmethod
+    def get_account_help_email_readonly(cls) -> str | None:
+        """只读返回已配置的首个有效联系邮箱，不回退到默认链接或个人邮箱。"""
+        prefix = "mailto:"
+        for link in cls.get_public_links_readonly(fallback_to_defaults=False):
+            url = link["url"]
+            if link["platform"] != "email" or not url.lower().startswith(prefix):
+                continue
+            address = url[len(prefix):].split("?", 1)[0].strip()
+            # 账号帮助只使用单个收件地址，不带原链接的查询参数。
+            if any(ch in ",;" or ch.isspace() for ch in address):
+                continue
+            try:
+                validate_email(address)
+            except ValidationError:
+                continue
+            return address
+        return None
 
 
 @register_setting(icon="doc-full")

@@ -40,6 +40,7 @@
     const countBadge = document.getElementById('comments-count-badge');
     const loadingIndicator = document.getElementById('comments-loading-indicator');
     const formAlert = document.getElementById('comment-form-alert');
+    const liveStatus = document.getElementById('comments-live-status') || section.querySelector('[data-comments-status]');
     const replyNotice = document.getElementById('comment-replying-notice');
     const replyTargetName = document.getElementById('replying-target-name');
     const cancelReplyBtn = document.getElementById('cancel-reply-btn');
@@ -142,8 +143,20 @@
       });
     }
 
+    function announceCommentStatus(msg) {
+      if (!liveStatus) return;
+      clearTimeout(announceCommentStatus._timer);
+      liveStatus.textContent = '';
+      if (!msg) return;
+      announceCommentStatus._timer = setTimeout(() => {
+        liveStatus.textContent = msg;
+      }, 20);
+    }
+
     function showAlert(msg, isSuccess = true) {
       if (!formAlert) return;
+      formAlert.setAttribute('role', isSuccess ? 'status' : 'alert');
+      formAlert.setAttribute('aria-live', isSuccess ? 'polite' : 'assertive');
       formAlert.className = `comment-alert ${isSuccess ? 'is-success' : 'is-error'}`;
       formAlert.textContent = msg;
       formAlert.style.display = 'block';
@@ -153,19 +166,26 @@
       }, 5000);
     }
 
-    function showCardFeedback(targetBtn, msg, isSuccess = false) {
+    function showCardFeedback(targetBtn, msg, isSuccess = false, options = null) {
       const card = targetBtn ? targetBtn.closest('.comment-card') : null;
       if (!card) return;
+      const silent = Boolean(options && options.silent);
       let box = card.querySelector('.comment-card-inline-alert');
       if (!box) {
         box = document.createElement('div');
-        box.setAttribute('role', 'alert');
         const footer = card.querySelector('.comment-card-footer');
         if (footer && footer.parentNode) {
           footer.insertAdjacentElement('afterend', box);
         } else {
           card.appendChild(box);
         }
+      }
+      if (silent) {
+        box.removeAttribute('role');
+        box.setAttribute('aria-live', 'off');
+      } else {
+        box.setAttribute('role', isSuccess ? 'status' : 'alert');
+        box.setAttribute('aria-live', isSuccess ? 'polite' : 'assertive');
       }
       box.className = `comment-card-inline-alert ${isSuccess ? 'is-success' : 'is-error'}`;
       box.textContent = msg;
@@ -963,15 +983,26 @@
                   dislikeBtnEl.setAttribute('aria-pressed', activeDislike ? 'true' : 'false');
                 }
               }
+              if (nextReaction === 1) {
+                announceCommentStatus(`已点赞，当前 ${data.data.like_count ?? 0} 个赞`);
+              } else if (nextReaction === -1) {
+                announceCommentStatus(`已点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
+              } else if (targetVal === 1) {
+                announceCommentStatus(`已取消点赞，当前 ${data.data.like_count ?? 0} 个赞`);
+              } else {
+                announceCommentStatus(`已取消点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
+              }
             } else {
               const errMsg = (data && data.message) || '操作失败，请先登录后重试。';
-              showCardFeedback(reactBtn, errMsg, false);
+              announceCommentStatus(errMsg);
+              showCardFeedback(reactBtn, errMsg, false, { silent: true });
             }
           })
           .catch(() => {
             if (card) card._reactInFlight = false;
             const errMsg = '网络异常，互动操作失败，请稍后重试。';
-            showCardFeedback(reactBtn, errMsg, false);
+            announceCommentStatus(errMsg);
+            showCardFeedback(reactBtn, errMsg, false, { silent: true });
           });
         return;
       }
@@ -1023,6 +1054,7 @@
         editForm.className = 'comment-inline-edit-form';
         const ta = document.createElement('textarea');
         ta.className = 'comment-textarea comment-inline-edit-textarea';
+        ta.setAttribute('aria-label', '编辑评论内容');
         ta.rows = 4;
         ta.required = true;
         ta.maxLength = maxChars;

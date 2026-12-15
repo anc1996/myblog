@@ -43,10 +43,10 @@
         <label class="identity-label" for="{{ form.username.id_for_label }}">{{ form.username.label }} *</label>
         {{ form.username }}
         {% if form.username.help_text %}
-          <span class="identity-help">{{ form.username.help_text }}</span>
+          <span id="{{ form.username.auto_id }}_helptext" class="identity-help">{{ form.username.help_text }}</span>
         {% endif %}
         {% if form.username.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.username.auto_id }}_error" class="identity-error-list">
             {% for err in form.username.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -56,10 +56,10 @@
         <label class="identity-label" for="{{ form.password.id_for_label }}">{{ form.password.label }} *</label>
         {{ form.password }}
         {% if form.password.help_text %}
-          <span class="identity-help">{{ form.password.help_text }}</span>
+          <span id="{{ form.password.auto_id }}_helptext" class="identity-help">{{ form.password.help_text }}</span>
         {% endif %}
         {% if form.password.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.password.auto_id }}_error" class="identity-error-list">
             {% for err in form.password.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -69,7 +69,7 @@
         <label class="identity-label" for="{{ form.password_confirm.id_for_label }}">{{ form.password_confirm.label }} *</label>
         {{ form.password_confirm }}
         {% if form.password_confirm.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.password_confirm.auto_id }}_error" class="identity-error-list">
             {% for err in form.password_confirm.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -79,10 +79,10 @@
         <label class="identity-label" for="{{ form.nickname.id_for_label }}">{{ form.nickname.label }}</label>
         {{ form.nickname }}
         {% if form.nickname.help_text %}
-          <span class="identity-help">{{ form.nickname.help_text }}</span>
+          <span id="{{ form.nickname.auto_id }}_helptext" class="identity-help">{{ form.nickname.help_text }}</span>
         {% endif %}
         {% if form.nickname.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.nickname.auto_id }}_error" class="identity-error-list">
             {% for err in form.nickname.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -91,9 +91,9 @@
       <div class="identity-field">
         <label class="identity-label" for="{{ form.recovery_hint.id_for_label }}">{{ form.recovery_hint.label }}</label>
         {{ form.recovery_hint }}
-        <span class="identity-help">人工核密线索，仅忘记密码联系管理员核实使用，绝不公开</span>
+        <span id="{{ form.recovery_hint.auto_id }}_helptext" class="identity-help">{{ form.recovery_hint.help_text|default:"人工核密线索，仅忘记密码联系管理员核实使用，绝不公开" }}</span>
         {% if form.recovery_hint.errors %}
-          <ul class="identity-error-list">
+          <ul id="{{ form.recovery_hint.auto_id }}_error" class="identity-error-list">
             {% for err in form.recovery_hint.errors %}<li>{{ err }}</li>{% endfor %}
           </ul>
         {% endif %}
@@ -105,7 +105,8 @@
     </form>
 
     <div class="identity-footer-link">
-      已有账号？<a href="{% url 'identity:login' %}{% if next_url %}?next={{ next_url|urlencode }}{% endif %}">立即登录</a>
+      <div>已有账号？<a href="{% url 'identity:login' %}{% if next_url %}?next={{ next_url|urlencode }}{% endif %}">立即登录</a></div>
+      <div>{% include "identity/_account_help.html" with help_text="注册或人工核密相关问题请联系站点管理员" fallback_text="注册或人工核密相关问题请联系站点管理员。" %}</div>
     </div>
   </div>
 </section>

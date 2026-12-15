@@ -7,12 +7,14 @@
 
   <div class="listing-filter-top">
     <div class="listing-search-group">
-      <input type="text" name="q" id="listing-query-input" class="ui-input" placeholder="在当前栏目中搜索（支持标题与全文检索）..." value="{{ view_model.active_filters.q }}">
+      <label for="listing-query-input" class="sr-only">在当前栏目中搜索</label>
+      <input type="text" name="q" id="listing-query-input" class="ui-input" aria-label="在当前栏目中搜索" placeholder="在当前栏目中搜索（支持标题与全文检索）..." value="{{ view_model.active_filters.q }}">
       <button class="ui-btn ui-btn-primary" type="submit" id="listing-search-submit-btn">搜索</button>
     </div>
 
     <div>
-      <select name="sort" class="ui-select" id="listing-sort-select" data-ui-select data-placeholder="选择排序方式">
+      <label for="listing-sort-select" class="sr-only">排序方式</label>
+      <select name="sort" class="ui-select" id="listing-sort-select" data-ui-select data-placeholder="选择排序方式" aria-label="排序方式">
         <option value="authored_desc" {% if view_model.active_filters.sort == "authored_desc" %}selected{% endif %}>成文日期：新 &rarr; 旧</option>
         <option value="authored_asc" {% if view_model.active_filters.sort == "authored_asc" %}selected{% endif %}>成文日期：旧 &rarr; 新</option>
         <option value="relevance" {% if view_model.active_filters.sort == "relevance" %}selected{% endif %}>按匹配相关度优先</option>
@@ -40,9 +42,13 @@
 
     <div class="listing-date-range">
       <span class="listing-filter-label">成文日期:</span>
-      <input type="date" name="date_from" class="ui-input ui-date-input" data-ui-date="single" placeholder="开始日期" value="{{ view_model.active_filters.date_from }}">
+      <label for="listing-date-from" class="sr-only">成文开始日期</label>
+      <input type="date" id="listing-date-from" name="date_from" class="ui-input ui-date-input" data-ui-date="single" aria-label="成文开始日期" placeholder="开始日期" value="{{ view_model.active_filters.date_from }}">
       <span class="listing-filter-sep">-</span>
-      <input type="date" name="date_to" class="ui-input ui-date-input" data-ui-date="single" placeholder="结束日期" value="{{ view_model.active_filters.date_to }}">
+      <label for="listing-date-to" class="sr-only">成文结束日期</label>
+      <input type="date" id="listing-date-to" name="date_to" class="ui-input ui-date-input" data-ui-date="single" aria-label="成文结束日期" placeholder="结束日期" value="{{ view_model.active_filters.date_to }}">
     </div>
   </div>
 </form>
+<p id="listing-results-status" class="sr-only" role="status" aria-atomic="true" data-listing-status></p>
+<div id="listing-fetch-error" class="ui-alert ui-alert-warning" role="alert" data-listing-error hidden></div>

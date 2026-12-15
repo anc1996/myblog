@@ -37,6 +37,12 @@ def get_public_social_links() -> list[dict]:
 
 
 @register.simple_tag
+def get_account_help_email() -> str | None:
+    """返回账号帮助可公开使用的邮箱地址；未配置时返回 None。"""
+    return SocialMediaSettings.get_account_help_email_readonly()
+
+
+@register.simple_tag
 def get_public_footer_settings() -> FooterSettings:
     """只读返回全站页脚设置；空表或数据库异常时返回未保存的内存默认实例，绝不隐式写库。"""
     try:

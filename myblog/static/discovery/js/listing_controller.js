@@ -11,6 +11,9 @@
     const resultsContainer = document.getElementById('listing-results-container');
     const queryInput = document.getElementById('listing-query-input');
     const cursorInput = document.getElementById('listing-cursor-input');
+    const resetBtn = document.getElementById('listing-reset-btn');
+    const statusRegion = document.querySelector('[data-listing-status]');
+    const fetchErrorBox = document.querySelector('[data-listing-error]');
 
     if (!form || !resultsContainer) {
       return;
@@ -19,7 +22,83 @@
     const descendantsDefault = form.getAttribute('data-descendants-default') === '1';
     let debounceTimer = null;
     let activeAbortController = null;
+    let activeRequestSeq = 0;
     let isSyncingFromUrl = false;
+
+    function announceStatus(message) {
+      if (!statusRegion) return;
+      if (statusRegion._announceTimer) {
+        window.clearTimeout(statusRegion._announceTimer);
+        statusRegion._announceTimer = null;
+      }
+      statusRegion.textContent = '';
+      if (!message) return;
+      statusRegion._announceTimer = window.setTimeout(function () {
+        statusRegion.textContent = message;
+        statusRegion._announceTimer = null;
+      }, 20);
+    }
+
+    function clearFetchError() {
+      if (!fetchErrorBox) return;
+      fetchErrorBox.hidden = true;
+      fetchErrorBox.textContent = '';
+    }
+
+    function showFetchError(message) {
+      if (fetchErrorBox) {
+        fetchErrorBox.textContent = message;
+        fetchErrorBox.hidden = false;
+      }
+      announceStatus(message);
+    }
+
+    function extractResultsInnerHtml(rawHtml) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = typeof rawHtml === 'string' ? rawHtml : '';
+      // 后端片段包含根级 #listing-results-container，仅取其子节点替换内部，避免嵌套重复 ID
+      const nestedContainer = tpl.content.querySelector('#listing-results-container');
+      if (nestedContainer) {
+        return nestedContainer.innerHTML;
+      }
+      return tpl.innerHTML;
+    }
+
+    function focusElementSafely(el) {
+      if (!el || !el.isConnected) return false;
+      if (!el.hasAttribute('tabindex') && !/^(A|BUTTON|INPUT|SELECT|TEXTAREA|SUMMARY)$/.test(el.tagName)) {
+        el.setAttribute('tabindex', '-1');
+      }
+      try {
+        el.focus({ preventScroll: true });
+      } catch (_e) {
+        el.focus();
+      }
+      return true;
+    }
+
+    function buildStatusText(data) {
+      const emptyTitle = resultsContainer.querySelector('.listing-empty-title');
+      if (emptyTitle) {
+        return emptyTitle.textContent.replace(/\s+/g, ' ').trim();
+      }
+      if (data && typeof data.count_label === 'string' && data.count_label) {
+        return `已更新列表，${data.count_label}`;
+      }
+      if (data && typeof data.total_count === 'number') {
+        return data.total_count > 0 ? `已更新列表，共 ${data.total_count} 项内容` : '未找到符合条件的内容';
+      }
+      return '列表已更新';
+    }
+
+    function restoreFocusAfterSwap(focusContext) {
+      if (!focusContext || !focusContext.shouldRestore) return;
+      const target =
+        resultsContainer.querySelector('.listing-card-title a, .listing-items a[href]') ||
+        resultsContainer.querySelector('.listing-empty-actions a, .listing-empty-state') ||
+        resultsContainer;
+      focusElementSafely(target);
+    }
 
     function parseBoolParam(rawVal, defaultVal) {
       if (rawVal === null || rawVal === '') {
@@ -100,15 +179,24 @@
       }
     }
 
-    function fetchListing(url, pushState = true) {
+    function fetchListing(url, pushState = true, options = null) {
+      const opts = options || {};
+      const activeEl = document.activeElement;
+      const focusContext = {
+        shouldRestore: Boolean(opts.restoreFocus || (activeEl && resultsContainer.contains(activeEl))),
+      };
+
       if (activeAbortController) {
         activeAbortController.abort();
       }
       activeAbortController = new AbortController();
+      const seq = ++activeRequestSeq;
 
+      clearFetchError();
       // 添加加载状态半透明提示
       resultsContainer.style.opacity = '0.5';
       resultsContainer.style.pointerEvents = 'none';
+      resultsContainer.setAttribute('aria-busy', 'true');
 
       fetch(url, {
         headers: {
@@ -124,9 +212,12 @@
           return response.json();
         })
         .then(data => {
+          if (seq !== activeRequestSeq) return;
           resultsContainer.style.opacity = '1';
           resultsContainer.style.pointerEvents = 'auto';
-          resultsContainer.innerHTML = data.html;
+          resultsContainer.removeAttribute('aria-busy');
+          clearFetchError();
+          resultsContainer.innerHTML = extractResultsInnerHtml(data.html);
 
           const totalStatEl = document.querySelector('[data-listing-total-stat]');
           if (totalStatEl) {
@@ -141,6 +232,9 @@
             window.MyblogUI.mount(resultsContainer);
           }
 
+          announceStatus(buildStatusText(data));
+          restoreFocusAfterSwap(focusContext);
+
           if (pushState && data.canonical_url) {
             const targetUrl = new URL(url, window.location.origin);
             window.history.pushState({ path: targetUrl.href }, '', targetUrl.href);
@@ -148,8 +242,11 @@
         })
         .catch(err => {
           if (err.name === 'AbortError') return;
+          if (seq !== activeRequestSeq) return;
           resultsContainer.style.opacity = '1';
           resultsContainer.style.pointerEvents = 'auto';
+          resultsContainer.removeAttribute('aria-busy');
+          showFetchError('列表加载失败，已保留当前内容，请稍后重试。');
           console.error('Listing fetch failed:', err);
         });
     }
@@ -227,6 +324,17 @@
       });
     });
 
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function (e) {
+        const href = resetBtn.getAttribute('href');
+        if (!href) return;
+        e.preventDefault();
+        clearTimeout(debounceTimer);
+        syncFormFromUrl(href);
+        fetchListing(href, true, { restoreFocus: true });
+      });
+    }
+
     // 4. 事件委托处理分页上一页 / 下一页 / 页码 / 最早一批
     document.addEventListener('click', function (e) {
       const expandBtn = e.target.closest('.listing-expand-descendants-btn');
@@ -242,7 +350,7 @@
           overrides.include_descendants = '1';
         }
         const url = buildUrlFromForm(null, overrides);
-        fetchListing(url, true);
+        fetchListing(url, true, { restoreFocus: true });
         return;
       }
 
@@ -257,10 +365,10 @@
         const cursorVal = nextBtn.getAttribute('data-cursor');
         if (pageVal) {
           const url = buildUrlFromForm(null, { page: pageVal, seek_date: null, seek_direction: null });
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         } else if (cursorVal) {
           const url = buildUrlFromForm(cursorVal);
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         }
       } else if (prevBtn) {
         e.preventDefault();
@@ -268,22 +376,22 @@
         const cursorVal = prevBtn.getAttribute('data-cursor');
         if (pageVal) {
           const url = buildUrlFromForm(null, { page: pageVal, seek_date: null, seek_direction: null });
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         } else if (cursorVal) {
           const url = buildUrlFromForm(cursorVal);
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         }
       } else if (pageNumBtn) {
         e.preventDefault();
         const pageVal = pageNumBtn.getAttribute('data-page');
         if (pageVal) {
           const url = buildUrlFromForm(null, { page: pageVal, seek_date: null, seek_direction: null });
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         }
       } else if (oldestBtn) {
         e.preventDefault();
         const url = buildUrlFromForm(null, { seek_direction: 'oldest', page: null, seek_date: null });
-        fetchListing(url, true);
+        fetchListing(url, true, { restoreFocus: true });
       }
     });
 
@@ -297,7 +405,7 @@
         const pVal = pInput ? pInput.value.trim() : '';
         if (pVal) {
           const url = buildUrlFromForm(null, { page: pVal, seek_date: null, seek_direction: null });
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         }
       } else if (seekForm && resultsContainer.contains(seekForm)) {
         e.preventDefault();
@@ -305,7 +413,7 @@
         const dVal = dInput ? dInput.value.trim() : '';
         if (dVal) {
           const url = buildUrlFromForm(null, { seek_date: dVal, page: null, seek_direction: null });
-          fetchListing(url, true);
+          fetchListing(url, true, { restoreFocus: true });
         }
       }
     });

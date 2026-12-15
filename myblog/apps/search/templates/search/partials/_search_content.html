@@ -49,7 +49,7 @@
         </div>
         {% endif %}
 
-        <div class="search-summary-bar" aria-live="polite">
+        <div class="search-summary-bar" data-search-summary>
             {% if search_query %}
                 <p class="search-summary-text">
                     搜索 “<strong>{{ search_query }}</strong>” {% if title_only %}<span class="search-title-only-tag">仅搜标题</span> {% endif %}共找到 <strong>{{ total_count }}</strong> 条结果

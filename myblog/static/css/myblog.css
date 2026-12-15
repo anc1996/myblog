@@ -66,6 +66,46 @@ body {
   flex: 1 0 auto;
 }
 
+#main-content {
+  scroll-margin-block-start: var(--header-offset, 72px);
+}
+
+.skip-link {
+  position: fixed;
+  top: var(--space-3);
+  left: var(--space-3);
+  z-index: 2000;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.skip-link:focus,
+.skip-link:focus-visible {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: var(--space-2) var(--space-4);
+  overflow: visible;
+  clip: auto;
+  white-space: normal;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 2px solid var(--color-focus);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  font-size: var(--text-body);
+  font-weight: 600;
+  text-decoration: none;
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+
 /* ========================================================
    顶部全局导航栏 (Site Header & Navbar)
    ======================================================== */
@@ -268,6 +308,26 @@ body {
 }
 
 @media (max-width: 1024px) {
+  /* 移动端保持 checkbox 键盘可聚焦，配合纯 CSS 兄弟选择器维持无 JS 联动 */
+  .nav-toggle-check {
+    display: block;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .nav-toggle-check:focus-visible + .nav-toggle-btn {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    background: var(--color-surface-subtle);
+  }
+
   .nav-toggle-btn {
     display: inline-flex;
     align-items: center;
@@ -3324,6 +3384,11 @@ dialog.quick-search-dialog::backdrop {
   gap: 12px;
 }
 
+.quick-search-results[hidden],
+.quick-search-status[hidden] {
+  display: none;
+}
+
 .quick-search-group {
   display: flex;
   flex-direction: column;
@@ -3709,6 +3774,10 @@ dialog.quick-search-dialog::backdrop {
   color: var(--color-text);
   font-size: var(--text-sm);
   line-height: 1.55;
+}
+
+.ui-alert[hidden] {
+  display: none;
 }
 
 .ui-alert-body {
