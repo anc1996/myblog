@@ -1,0 +1,111 @@
+<div class="reading-section" data-reading-panel="bookmarks" aria-label="我的收藏">
+    {% if is_authenticated %}
+        <div class="reading-toolbar">
+            <div class="reading-toolbar-left">
+                <p class="reading-toolbar-summary">已登录账号的收藏会跨设备自动同步，仅展示当前可访问的公开文章。</p>
+            </div>
+            {% if bookmarks_page and bookmarks_page.items %}
+            <div class="reading-toolbar-right">
+                <details class="reading-confirm-disclosure" data-reading-confirm-clear="bookmarks">
+                    <summary class="reading-btn reading-btn--danger-ghost">清空收藏</summary>
+                    <div class="reading-confirm-popover" role="region" aria-label="确认清空全部收藏">
+                        <p class="reading-confirm-text">确认清空当前账号下的全部收藏？此操作不可撤销。</p>
+                        <div class="reading-confirm-actions">
+                            <form method="post" action="{{ bookmark_clear_url|default:'/reading/bookmarks/clear/' }}" class="reading-inline-form">
+                                {% csrf_token %}
+                                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                                <button type="submit" class="reading-btn reading-btn--danger reading-btn--sm">确认清空</button>
+                            </form>
+                            <button type="button" class="reading-btn reading-btn--ghost reading-btn--sm" data-reading-confirm-cancel>取消</button>
+                        </div>
+                    </div>
+                </details>
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="reading-status-banner" data-reading-bookmarks-status role="status" aria-live="polite" aria-atomic="true"></div>
+
+        {% if bookmarks_page and bookmarks_page.items %}
+            <ul class="reading-list" data-reading-bookmarks-list>
+                {% for item in bookmarks_page.items %}
+                <li class="reading-list-item" data-bookmark-item data-page-id="{{ item.page_id }}">
+                    <div class="reading-item-main">
+                        <a href="{{ item.url }}" class="reading-item-title">{{ item.title }}</a>
+                        <div class="reading-item-meta">
+                            {% if item.authored_on %}
+                            <span class="reading-meta-piece">
+                                {% include "includes/_ui_icon.html" with name="calendar" %}
+                                <span>发布于 {{ item.authored_on|date:"Y-m-d"|default:item.authored_on }}</span>
+                            </span>
+                            {% endif %}
+                            {% if item.created_at %}
+                            <span class="reading-meta-piece">
+                                {% include "includes/_ui_icon.html" with name="star" %}
+                                <span>收藏于 {{ item.created_at|date:"Y-m-d H:i"|default:item.created_at }}</span>
+                            </span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div class="reading-item-actions">
+                        <form method="post"
+                              action="/reading/bookmarks/{{ item.page_id }}/"
+                              class="reading-inline-form"
+                              data-reading-bookmark-remove-form
+                              data-bookmark-api-url="/api/v1/reading/bookmarks/{{ item.page_id }}/"
+                              data-page-id="{{ item.page_id }}">
+                            {% csrf_token %}
+                            <input type="hidden" name="bookmarked" value="0">
+                            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                            <button type="submit" class="reading-btn reading-btn--ghost reading-btn--sm">取消收藏</button>
+                        </form>
+                    </div>
+                </li>
+                {% endfor %}
+            </ul>
+
+            {% if bookmarks_page.has_more and bookmarks_page.next_cursor %}
+            <div class="reading-pagination">
+                <a href="?tab=bookmarks&amp;cursor={{ bookmarks_page.next_cursor|urlencode }}" class="reading-btn reading-btn--outline">
+                    <span>加载更多</span>
+                    {% include "includes/_ui_icon.html" with name="chevron-right" %}
+                </a>
+            </div>
+            {% endif %}
+        {% elif bookmarks_page and bookmarks_page.has_more and bookmarks_page.next_cursor %}
+            <div class="reading-empty-state">
+                <span class="reading-empty-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="star" %}
+                </span>
+                <h2 class="reading-empty-title">当前批次暂无可公开展示的收藏</h2>
+                <p class="reading-empty-desc">部分早期收藏可能已下线或转为非公开，可继续加载更早的收藏记录。</p>
+                <div class="reading-empty-actions">
+                    <a href="?tab=bookmarks&amp;cursor={{ bookmarks_page.next_cursor|urlencode }}" class="reading-btn reading-btn--outline">
+                        <span>加载更多</span>
+                        {% include "includes/_ui_icon.html" with name="chevron-right" %}
+                    </a>
+                </div>
+            </div>
+        {% else %}
+            <div class="reading-empty-state">
+                <span class="reading-empty-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="star" %}
+                </span>
+                <h2 class="reading-empty-title">还没有收藏任何文章</h2>
+                <p class="reading-empty-desc">在文章详情页点击「收藏」，即可将文章同步保存在这里，随时跨设备回看。</p>
+            </div>
+        {% endif %}
+    {% else %}
+        <div class="reading-empty-state reading-auth-gate">
+            <span class="reading-empty-icon" aria-hidden="true">
+                {% include "includes/_ui_icon.html" with name="user" %}
+            </span>
+            <h2 class="reading-empty-title">登录后同步你的文章收藏</h2>
+            <p class="reading-empty-desc">收藏与账号绑定，支持多设备同步。未登录时你仍可使用「继续阅读」与「待复习」，记录将保存在当前浏览器。</p>
+            <div class="reading-empty-actions">
+                <a href="{{ login_next_url|default:login_url|default:'/account/login/?next=/reading/' }}" class="reading-btn reading-btn--primary">立即登录</a>
+                <a href="?tab=continue" class="reading-btn reading-btn--outline">查看本机继续阅读</a>
+            </div>
+        </div>
+    {% endif %}
+</div>

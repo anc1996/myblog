@@ -14,7 +14,10 @@ import html
 import re
 from html.parser import HTMLParser
 from typing import Any
+from urllib.parse import unquote
 
+from django.urls import reverse
+from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import mark_safe
 
 from content_blocks.rendering.images import is_loaded_image, load_image_dimensions
@@ -757,6 +760,34 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
 
     from discovery.public_articles import build_public_reading_context
 
+    reading = build_public_reading_context(page, request, is_preview=is_preview)
+    if reading["enabled"]:
+        from identity.reading_service import is_page_bookmarked
+
+        user = getattr(request, "user", None)
+        authenticated = bool(user is not None and user.is_authenticated)
+        center_url = reverse("identity:reading")
+        decoded_path = unquote(request.path)
+        if not (
+            decoded_path.startswith("/")
+            and "\\" not in decoded_path
+            and url_has_allowed_host_and_scheme(decoded_path, allowed_hosts=set())
+        ):
+            article_path = center_url
+        else:
+            article_path = request.path
+
+        reading.update({
+            "is_bookmarked": authenticated and is_page_bookmarked(
+                user=user, site_id=reading["site_id"], page_id=reading["page_id"],
+            ),
+            "is_authenticated": authenticated,
+            "bookmark_api_url": reverse("api_v1:reading:bookmark_set", args=[reading["page_id"]]),
+            "bookmark_form_url": reverse("identity:reading_bookmark_set", args=[reading["page_id"]]),
+            "reading_center_url": center_url,
+            "login_next_url": reverse("identity:login", query={"next": article_path}),
+        })
+
     return {
         "rendered_body_html": mark_safe("".join(rendered_blocks)),
         "toc_items": toc_items,
@@ -765,7 +796,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "has_series": series is not None,
         "has_left_sidebar": bool(toc_items) or series is not None,
         "series": series,
-        "reading": build_public_reading_context(page, request, is_preview=is_preview),
+        "reading": reading,
         "breadcrumbs": breadcrumbs,
         "authors": authors,
         "tag_links": tag_links,

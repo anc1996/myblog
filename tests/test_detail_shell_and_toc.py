@@ -237,12 +237,21 @@ class DetailShellAndTocTests(TestCase):
         draft_revision = blog.save_revision()
         blog.refresh_from_db()
         self.assertNotEqual(blog.latest_revision_id, blog.live_revision_id)
-        self.assertEqual(build_detail_presentation(blog, request)["reading"], {
+        reading_ctx = build_detail_presentation(blog, request)["reading"]
+        self.assertEqual({
+            "enabled": reading_ctx["enabled"],
+            "site_id": reading_ctx["site_id"],
+            "page_id": reading_ctx["page_id"],
+            "revision_id": reading_ctx["revision_id"],
+        }, {
             "enabled": True,
             "site_id": self.site.pk,
             "page_id": blog.pk,
             "revision_id": live_revision.pk,
         })
+        self.assertFalse(reading_ctx["is_authenticated"])
+        self.assertFalse(reading_ctx["is_bookmarked"])
+        self.assertEqual(reading_ctx["reading_center_url"], "/reading/")
 
         for flag in ("is_preview", "in_preview_panel"):
             with self.subTest(flag=flag):

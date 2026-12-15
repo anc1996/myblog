@@ -1,4 +1,5 @@
 import uuid
+from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models
 from django.db.models import Q
@@ -26,6 +27,19 @@ class User(AbstractUser):
         if profile is not None:
             return profile.display_name
         return self.username
+
+
+class ReadingBookmark(models.Model):
+    """账号在某个站点的文章收藏；公开标题和地址始终按当前正式版本读取。"""
+
+    site = models.ForeignKey("wagtailcore.Site", on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reading_bookmarks")
+    page = models.ForeignKey("wagtailcore.Page", on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "site", "page"], name="uniq_reading_bookmark")]
+        indexes = [models.Index(fields=["user", "site", "-created_at", "-id"], name="reading_user_site_time_idx")]
 
 
 class MemberProfile(models.Model):

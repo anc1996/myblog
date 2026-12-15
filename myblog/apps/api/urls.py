@@ -32,6 +32,7 @@ urlpatterns = [
     path("captcha/", include("captcha.urls")),
     # 全站数据分析与上报接口
     path("analytics/", include("analytics.urls")),
+    path("reading/", include("api.reading_urls")),
     # 全站通用评论互动
     path("", include("comments.api.urls")),
 ]

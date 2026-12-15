@@ -1,3 +1,66 @@
+{% if detail.reading.enabled %}
+<div class="detail-reading-bar" data-reading-bar role="region" aria-label="文章阅读工具">
+    <div class="detail-reading-bar-main">
+        <div class="detail-reading-bar-actions">
+            {% if detail.reading.is_authenticated %}
+            <form method="post"
+                  action="{{ detail.reading.bookmark_form_url }}"
+                  class="detail-reading-bookmark-form"
+                  data-reading-bookmark-form
+                  data-bookmark-api-url="{{ detail.reading.bookmark_api_url }}"
+                  data-login-next-url="{{ detail.reading.login_next_url }}"
+                  data-page-id="{{ detail.reading.page_id }}"
+                  data-bookmarked="{% if detail.reading.is_bookmarked %}1{% else %}0{% endif %}">
+                {% csrf_token %}
+                <input type="hidden" name="bookmarked" value="{% if detail.reading.is_bookmarked %}0{% else %}1{% endif %}" data-reading-bookmark-input>
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit"
+                        class="detail-reading-btn detail-reading-bookmark-btn{% if detail.reading.is_bookmarked %} is-bookmarked{% endif %}"
+                        data-reading-bookmark-btn
+                        aria-pressed="{% if detail.reading.is_bookmarked %}true{% else %}false{% endif %}">
+                    <span class="detail-reading-btn-icon" aria-hidden="true">
+                        {% include "includes/_ui_icon.html" with name="star" %}
+                    </span>
+                    <span data-reading-bookmark-label>{% if detail.reading.is_bookmarked %}已收藏{% else %}收藏{% endif %}</span>
+                </button>
+            </form>
+            {% else %}
+            <a href="{{ detail.reading.login_next_url }}"
+               class="detail-reading-btn detail-reading-login-link"
+               data-reading-bookmark-login>
+                <span class="detail-reading-btn-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="star" %}
+                </span>
+                <span>登录后收藏</span>
+            </a>
+            {% endif %}
+            <a href="{{ detail.reading.reading_center_url|default:'/reading/' }}"
+               class="detail-reading-link"
+               data-reading-center-link>
+                <span class="detail-reading-btn-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="book" %}
+                </span>
+                <span>我的阅读</span>
+            </a>
+        </div>
+        <div class="detail-reading-status" data-reading-status role="status" aria-live="polite" aria-atomic="true"></div>
+    </div>
+    <div class="detail-reading-resume-banner" data-reading-resume-banner hidden role="region" aria-label="继续上次阅读">
+        <div class="detail-reading-resume-info">
+            <span class="detail-reading-btn-icon" aria-hidden="true">
+                {% include "includes/_ui_icon.html" with name="clock" %}
+            </span>
+            <span class="detail-reading-resume-text" data-reading-resume-text>检测到上次阅读进度</span>
+        </div>
+        <div class="detail-reading-resume-actions">
+            <button type="button" class="detail-reading-btn detail-reading-btn--primary" data-reading-resume-go>继续上次阅读</button>
+            <button type="button" class="detail-reading-dismiss-btn" data-reading-resume-dismiss aria-label="忽略继续阅读提示">
+                {% include "includes/_ui_icon.html" with name="close" %}
+            </button>
+        </div>
+    </div>
+</div>
+{% endif %}
 <div class="detail-reading-tools" data-study-toolbar hidden role="region" aria-label="学习模式工具栏">
     <div class="detail-study-bar-main">
         <div class="detail-study-meta">

@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}我的阅读{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+<section class="reading-center-shell"
+         data-reading-center
+         data-reading-site-id="{{ reading_site_id }}"
+         data-resolve-api-url="{{ resolve_api_url|default:'/api/v1/reading/resolve/' }}"
+         data-active-tab="{{ active_tab|default:'bookmarks' }}"
+         data-is-authenticated="{% if is_authenticated %}1{% else %}0{% endif %}"
+         aria-labelledby="reading-center-title">
+    <div class="sr-only" aria-hidden="true" data-reading-csrf-holder>{% csrf_token %}</div>
+
+    <header class="reading-center-header">
+        <div class="reading-center-header-main">
+            <h1 id="reading-center-title" class="reading-center-title">我的阅读</h1>
+            <p class="reading-center-subtitle">收藏跨设备同步，继续阅读与待复习保存在当前浏览器。</p>
+            <p class="reading-center-privacy">
+                {% include "includes/_ui_icon.html" with name="lock" %}
+                <span>隐私提示：本机记录仅在当前浏览器保存页面编号与进度位置，不会保存原文内容；如使用公共或共享设备，可随时在对应分页独立清除。</span>
+            </p>
+        </div>
+    </header>
+
+    {% if messages %}
+    <div class="reading-messages" role="region" aria-label="操作提示">
+        {% for message in messages %}
+        <div class="reading-alert{% if 'error' in message.tags %} is-error{% elif 'warning' in message.tags %} is-warning{% else %} is-success{% endif %}" role="status">
+            {{ message }}
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <nav class="reading-tabs" aria-label="阅读功能切换">
+        <a href="?tab=bookmarks"
+           class="reading-tab{% if active_tab != 'continue' and active_tab != 'review' %} is-active{% endif %}"
+           {% if active_tab != 'continue' and active_tab != 'review' %}aria-current="page"{% endif %}>
+            {% include "includes/_ui_icon.html" with name="star" %}
+            <span>我的收藏</span>
+        </a>
+        <a href="?tab=continue"
+           class="reading-tab{% if active_tab == 'continue' %} is-active{% endif %}"
+           {% if active_tab == 'continue' %}aria-current="page"{% endif %}>
+            {% include "includes/_ui_icon.html" with name="clock" %}
+            <span>继续阅读</span>
+            <span class="reading-tab-count" data-reading-tab-count="continue" hidden></span>
+        </a>
+        <a href="?tab=review"
+           class="reading-tab{% if active_tab == 'review' %} is-active{% endif %}"
+           {% if active_tab == 'review' %}aria-current="page"{% endif %}>
+            {% include "includes/_ui_icon.html" with name="book" %}
+            <span>待复习</span>
+            <span class="reading-tab-count" data-reading-tab-count="review" hidden></span>
+        </a>
+    </nav>
+
+    <div class="reading-panel">
+        {% if active_tab == "continue" %}
+        <div class="reading-section" data-reading-panel="continue" aria-label="继续阅读">
+            <div class="reading-toolbar">
+                <div class="reading-toolbar-left">
+                    <label class="reading-switch-label">
+                        <input type="checkbox"
+                               class="reading-switch-input"
+                               data-reading-auto-record-toggle
+                               checked>
+                        <span class="reading-switch-text">自动记录阅读位置</span>
+                    </label>
+                    <p class="reading-toolbar-hint">关闭后不再写入新进度，已有记录仍可继续查看或手动清除。</p>
+                </div>
+                <div class="reading-toolbar-right">
+                    <details class="reading-confirm-disclosure" data-reading-confirm-clear="progress">
+                        <summary class="reading-btn reading-btn--danger-ghost">清除本机阅读记录</summary>
+                        <div class="reading-confirm-popover" role="region" aria-label="确认清除本机阅读记录">
+                            <p class="reading-confirm-text">确认清除当前浏览器的全部阅读进度？不会影响云端收藏与待复习标记。</p>
+                            <div class="reading-confirm-actions">
+                                <button type="button" class="reading-btn reading-btn--danger reading-btn--sm" data-reading-clear-progress-confirm>确认清除</button>
+                                <button type="button" class="reading-btn reading-btn--ghost reading-btn--sm" data-reading-confirm-cancel>取消</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <noscript>
+                <div class="reading-noscript-notice" role="note">
+                    继续阅读记录保存在当前浏览器本地，请启用 JavaScript 以查看、恢复或清除本机阅读进度。
+                </div>
+            </noscript>
+
+            <div class="reading-status-banner" data-reading-continue-status role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="reading-panel-body" data-reading-continue-list></div>
+        </div>
+
+        {% elif active_tab == "review" %}
+        <div class="reading-section" data-reading-panel="review" aria-label="待复习">
+            <div class="reading-toolbar">
+                <div class="reading-toolbar-left">
+                    <p class="reading-toolbar-summary" data-reading-review-summary>在文章学习模式中标记的待复习题目将按文章归类展示于此。</p>
+                </div>
+                <div class="reading-toolbar-right">
+                    <details class="reading-confirm-disclosure" data-reading-confirm-clear="reviews">
+                        <summary class="reading-btn reading-btn--danger-ghost">清除本机复习标记</summary>
+                        <div class="reading-confirm-popover" role="region" aria-label="确认清除本机复习标记">
+                            <p class="reading-confirm-text">确认清除当前浏览器的全部待复习标记？不会影响云端收藏与阅读进度。</p>
+                            <div class="reading-confirm-actions">
+                                <button type="button" class="reading-btn reading-btn--danger reading-btn--sm" data-reading-clear-reviews-confirm>确认清除</button>
+                                <button type="button" class="reading-btn reading-btn--ghost reading-btn--sm" data-reading-confirm-cancel>取消</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <noscript>
+                <div class="reading-noscript-notice" role="note">
+                    待复习标记保存在当前浏览器本地，请启用 JavaScript 以查看或管理本机待复习题目。
+                </div>
+            </noscript>
+
+            <div class="reading-status-banner" data-reading-review-status role="status" aria-live="polite" aria-atomic="true"></div>
+            <div class="reading-panel-body" data-reading-review-list></div>
+        </div>
+
+        {% else %}
+        {% include "identity/_reading_bookmarks.html" %}
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
+
+{% block extra_js %}
+<script type="text/javascript" src="{% static 'js/reading-store.js' %}?v=20261215a" defer></script>
+<script type="text/javascript" src="{% static 'js/reading-center.js' %}?v=20261216a" defer></script>
+{% endblock %}

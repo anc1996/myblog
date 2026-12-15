@@ -231,6 +231,13 @@
                             {% include "includes/_ui_icon.html" with name="search" %}
                             <span>搜索</span>
                         </a>
+                        <a href="/reading/"
+                           class="nav-link nav-reading-link{% if request.path == '/reading/' %} is-active{% endif %}"
+                           {% if request.path == '/reading/' %}aria-current="page"{% endif %}
+                           title="我的阅读（收藏、继续阅读与待复习）">
+                            {% include "includes/_ui_icon.html" with name="book" %}
+                            <span>我的阅读</span>
+                        </a>
                         <div class="theme-switcher" data-theme-switcher>
                             <button type="button"
                                     class="theme-toggle-btn"
