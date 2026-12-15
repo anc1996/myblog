@@ -15,7 +15,12 @@ from django.db.models.signals import post_save, post_delete, m2m_changed
 from wagtail.signals import page_published, page_unpublished, post_page_move, page_slug_changed
 from wagtail.models import PageViewRestriction, Site
 from taggit.models import Tag
-from discovery.projection import project_page_to_discovery, unpublish_page_discovery, sync_subtree_tree_metadata
+from discovery.projection import (
+    project_page_to_discovery,
+    sync_moved_tree_metadata,
+    sync_subtree_tree_metadata,
+    unpublish_page_discovery,
+)
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchDocument
 
 
@@ -98,10 +103,16 @@ def on_page_unpublished(sender, instance, **kwargs):
 
 
 @receiver(post_page_move)
-def on_page_moved(sender, instance, **kwargs):
-    """页面在树中移动：同步子树元数据并原子自增 epoch (B-02)"""
+def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=None, **kwargs):
+    """同步移动前后父页下受影响的兄弟分支，不重新投影正文。"""
+    source_id = getattr(parent_page_before, "pk", None)
+    destination_id = getattr(parent_page_after, "pk", None)
     try:
-        sync_subtree_tree_metadata(instance)
+        sync_moved_tree_metadata(
+            instance.pk,
+            {pk for pk in (source_id, destination_id) if pk is not None},
+            cross_parent=source_id != destination_id,
+        )
     except Exception as exc:
         logger.exception("Failed to handle page_move for page %s: %s", getattr(instance, "id", None), exc)
 

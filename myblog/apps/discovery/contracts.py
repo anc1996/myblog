@@ -135,7 +135,7 @@ class QuerySpec:
     month: int | None = None
     date_from: date | None = None
     date_to: date | None = None
-    sort: str = "relevance"  # 'relevance' | 'authored_desc' | 'authored_asc'
+    sort: str = "relevance"  # 'relevance' | 'tree_asc' | 'authored_desc' | 'authored_asc'
     expand: str = "auto"     # 'auto' | 'off' | 'on' (控制模式 C)
     secondary: str = "none"  # 'none' | 'words' (SEARCH-MODE-02: 手动展开模式 B)
     search_fields: str = "all"  # 'all' | 'title'
@@ -152,6 +152,8 @@ class QuerySpec:
     use_keyset: bool = False
     compute_facets_flag: bool = True
     extra_filters: dict[str, Any] = field(default_factory=dict)
+    authored_through: date | None = None  # 正式连读只包含截至该日成文的内容
+    track_sequence: bool = False          # 仅携带展示序号，不用于定位边界
 
 
 @dataclass(frozen=True)
@@ -197,6 +199,7 @@ class QueryResult:
     cursor_reset: bool = False  # RECYCLE-DISCOVERY-02: 游标失效自动重置首页轻提示
     pagination: dict[str, Any] = field(default_factory=dict)
     count_meta: dict[str, Any] = field(default_factory=dict)
+    sequence_start: int | None = None
 
 
 @runtime_checkable

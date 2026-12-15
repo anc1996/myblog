@@ -34,6 +34,10 @@ KEYSET_SALT = "discovery.keyset_cursor.v2"
 KEYSET_MAX_AGE = 1800  # 30 分钟有效期
 
 
+class InvalidCursorError(ValueError):
+    """A malformed or tampered cursor should be returned as HTTP 400."""
+
+
 def compute_query_fingerprint(
     q: str | None,
     search_fields: str,
@@ -52,6 +56,7 @@ def compute_query_fingerprint(
     extra_filters: dict[str, Any] | None = None,
     author_slugs: list[str] | None = None,
     author_role: str | None = None,
+    authored_through: date | None = None,
 ) -> str:
     """计算当前查询条件的唯一规范化指纹 (SHA-256 前16位)"""
     norm_author_slugs = sorted({str(s).strip().lower() for s in (author_slugs or []) if str(s).strip()})
@@ -75,6 +80,8 @@ def compute_query_fingerprint(
         "page_size": page_size,
         "extra_filters": json.dumps(extra_filters or {}, sort_keys=True),
     }
+    if authored_through is not None:
+        data["authored_through"] = authored_through.isoformat()
     payload = json.dumps(data, sort_keys=True).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
 
@@ -87,6 +94,9 @@ def encode_keyset_cursor(
     authored_on: date,
     page_id: int,
     fingerprint: str,
+    *,
+    root_path: str | None = None,
+    sequence: int | None = None,
 ) -> str:
     """生成带签名的 v2 Keyset 游标"""
     signer = TimestampSigner(salt=KEYSET_SALT)
@@ -100,6 +110,10 @@ def encode_keyset_cursor(
         "pid": int(page_id),
         "fp": fingerprint,
     }
+    if root_path is not None:
+        payload["rp"] = root_path
+    if sequence is not None:
+        payload["seq"] = sequence
     serialized = json.dumps(payload, separators=(",", ":"))
     signed_token = signer.sign(serialized)
     return f"v2:{signed_token}"
@@ -110,6 +124,8 @@ def decode_keyset_cursor(
     current_epoch: int,
     expected_fingerprint: str,
     max_age: int = KEYSET_MAX_AGE,
+    *,
+    require_root_path: bool = False,
 ) -> tuple[bool, dict[str, Any] | None, str | None]:
     """
     解析并核验 v2 Keyset 游标。
@@ -130,12 +146,12 @@ def decode_keyset_cursor(
     except SignatureExpired:
         logger.info("Keyset cursor expired (max_age=%ds)", max_age)
         return False, None, "reset"
-    except (BadSignature, json.JSONDecodeError, Exception) as exc:
-        logger.warning("Keyset cursor signature verification failed: %s", exc)
+    except (BadSignature, ValueError, OverflowError, RecursionError):
+        logger.warning("Keyset cursor signature or encoding is invalid")
         return False, None, "invalid"
 
     # 校验版本、Epoch 与指纹
-    if payload.get("v") != 2:
+    if not isinstance(payload, dict) or payload.get("v") != 2:
         return False, None, "invalid"
 
     if payload.get("ep") != current_epoch:
@@ -146,6 +162,21 @@ def decode_keyset_cursor(
         logger.info("Keyset cursor query fingerprint mismatch -> trigger reset")
         return False, None, "reset"
 
+    if (
+        payload.get("dir") not in ("prev", "next")
+        or type(payload.get("pid")) is not int or payload["pid"] <= 0
+        or type(payload.get("tr")) is not int
+        or type(payload.get("sk")) is not int
+        or ("seq" in payload and (type(payload["seq"]) is not int or payload["seq"] <= 0))
+    ):
+        return False, None, "invalid"
+    path = payload.get("rp")
+    if (require_root_path or "rp" in payload) and (not isinstance(path, str) or not 0 < len(path) <= 255):
+        return False, None, "invalid"
+    try:
+        date.fromisoformat(payload.get("ao"))
+    except (TypeError, ValueError):
+        return False, None, "invalid"
     return True, payload, None
 
 

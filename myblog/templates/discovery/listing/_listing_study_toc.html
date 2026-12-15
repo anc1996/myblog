@@ -1,0 +1,50 @@
+<ol class="listing-items listing-items--study-toc{% if not view_model.sequence_start %} is-unnumbered{% endif %}"{% if view_model.sequence_start %} start="{{ view_model.sequence_start }}"{% endif %}>
+  {% for item in view_model.items %}
+  <li class="study-toc-item" data-analytics-card="{{ item.page_id }}" data-analytics-type="{{ item.type_key }}">
+    <div class="study-toc-row">
+      {% if view_model.sequence_start %}
+        {% with seq_num=view_model.sequence_start|add:forloop.counter0 %}
+        <span class="study-toc-index" aria-hidden="true">{{ seq_num|stringformat:"02d" }}</span>
+        {% endwith %}
+      {% endif %}
+
+      <div class="study-toc-body">
+        <div class="study-toc-title-row">
+          {% if view_model.show_type_badge and item.type_label %}
+            <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
+          {% endif %}
+          <h3 class="study-toc-title">
+            <a href="{{ item.url }}" class="study-toc-title-link">{{ item.title }}</a>
+          </h3>
+          {% if item.direct_child_count > 0 %}
+            <a href="{{ item.url }}?view=children"
+               class="study-toc-subnote"
+               title="查看「{{ item.title }}」的下级内容列表"
+               aria-label="查看「{{ item.title }}」的下级内容（{{ item.direct_child_count_label|default:item.direct_child_count }} 项）">
+              {% include "includes/_ui_icon.html" with name="folder-tree" %}
+              <span>含 {{ item.direct_child_count_label|default:item.direct_child_count }} 项下级</span>
+            </a>
+          {% endif %}
+        </div>
+
+        <p class="study-toc-summary">
+          {% if item.highlights %}
+            {{ item.highlights.0.snippet|safe }}
+          {% else %}
+            {{ item.summary|default:"暂无导语介绍" }}
+          {% endif %}
+        </p>
+      </div>
+
+      <div class="study-toc-aside">
+        {% if item.authored_on %}
+          <time class="study-toc-date" datetime="{{ item.authored_on|date:'Y-m-d' }}">{{ item.authored_on|date:"Y-m-d" }}</time>
+        {% endif %}
+        <span class="study-toc-arrow" aria-hidden="true">
+          {% include "includes/_ui_icon.html" with name="chevron-right" %}
+        </span>
+      </div>
+    </div>
+  </li>
+  {% endfor %}
+</ol>

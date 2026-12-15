@@ -150,6 +150,8 @@ class BlogIndexPage(HierarchicalListingMixin, CustomBasePage):
         FieldPanel("authored_on"),
         FieldPanel("featured_image"),
         FieldPanel("header_layout"),
+        FieldPanel("listing_mode"),
+        FieldPanel("default_sort_mode"),
         FieldPanel("intro"),
     ]
 

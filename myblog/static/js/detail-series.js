@@ -80,6 +80,26 @@
         var total = parsePositiveInt(shell.getAttribute("data-series-total"));
         if (!siteId || !parentId || !currentPageId || !total) return;
 
+        var allowReverse = shell.getAttribute("data-series-allow-reverse") !== "0";
+        var orderMode = shell.getAttribute("data-series-order-mode") === "official" ? "official" : "legacy";
+        var ORDER_LABELS = orderMode === "official"
+            ? {
+                asc: "目录正序",
+                desc: "目录逆序",
+                ascHint: "当前按目录正序排序，点击切换为目录逆序",
+                descHint: "当前按目录逆序排序，点击切换为目录正序",
+                ascAnnounce: "已切换为目录正序排序",
+                descAnnounce: "已切换为目录逆序排序",
+            }
+            : {
+                asc: "首篇优先",
+                desc: "最新优先",
+                ascHint: "当前按首篇优先排序，点击切换为最新优先",
+                descHint: "当前按最新优先排序，点击切换为首篇优先",
+                ascAnnounce: "已切换为首篇优先排序",
+                descAnnounce: "已切换为最新优先排序",
+            };
+
         var READ_STORAGE_KEY = "myblog:detail-read:v1:" + siteId;
         var ORDER_SESSION_KEY = "myblog:detail-series-order:v1:" + siteId + ":" + parentId;
 
@@ -393,7 +413,7 @@
         }
 
         function applyOrder(order, persist) {
-            var normalized = order === "desc" ? "desc" : "asc";
+            var normalized = (allowReverse && order === "desc") ? "desc" : "asc";
             state.order = normalized;
             var isDesc = normalized === "desc";
 
@@ -412,10 +432,8 @@
                 listEl.reversed = isDesc;
             });
 
-            var labelText = isDesc ? "最新优先" : "首篇优先";
-            var hintText = isDesc
-                ? "当前按最新优先排序，点击切换为首篇优先"
-                : "当前按首篇优先排序，点击切换为最新优先";
+            var labelText = isDesc ? ORDER_LABELS.desc : ORDER_LABELS.asc;
+            var hintText = isDesc ? ORDER_LABELS.descHint : ORDER_LABELS.ascHint;
 
             sortButtons.forEach(function (btn) {
                 btn.setAttribute("aria-pressed", isDesc ? "true" : "false");
@@ -425,19 +443,21 @@
                 if (span) span.textContent = labelText;
             });
 
-            if (persist) {
+            if (persist && allowReverse) {
                 saveOrder(normalized);
             }
         }
 
-        sortButtons.forEach(function (btn) {
-            btn.addEventListener("click", function () {
-                var nextOrder = state.order === "asc" ? "desc" : "asc";
-                applyOrder(nextOrder, true);
-                centerAllVisibleSeriesContainers();
-                announce(nextOrder === "desc" ? "已切换为最新优先排序" : "已切换为首篇优先排序");
+        if (allowReverse) {
+            sortButtons.forEach(function (btn) {
+                btn.addEventListener("click", function () {
+                    var nextOrder = state.order === "asc" ? "desc" : "asc";
+                    applyOrder(nextOrder, true);
+                    centerAllVisibleSeriesContainers();
+                    announce(nextOrder === "desc" ? ORDER_LABELS.descAnnounce : ORDER_LABELS.ascAnnounce);
+                });
             });
-        });
+        }
 
         // 文末标记/取消本篇已读
         if (toggleReadBtn) {
@@ -588,8 +608,12 @@
             refreshFromStore();
         });
 
-        // 初始化：恢复排序 -> 读取进度并同步三处 DOM -> 对当前已可见的系列面板居中对齐
-        applyOrder(readSavedOrder(), false);
+        // 初始化：允许客户端反转时恢复会话排序，否则固定使用服务端正式目录顺序 -> 读取进度并同步三处 DOM -> 居中对齐当前篇
+        if (allowReverse) {
+            applyOrder(readSavedOrder(), false);
+        } else {
+            state.order = "asc";
+        }
         refreshFromStore();
         window.requestAnimationFrame(centerAllVisibleSeriesContainers);
     }

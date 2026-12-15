@@ -135,6 +135,8 @@ class DetailSeriesTests(TestCase):
                     "current_page_id": current.pk,
                     "current_position": i + 1,
                     "total": 3,
+                    "allow_client_reverse": True,
+                    "order_mode": "legacy",
                     "items": [
                         {"page_id": p.pk, "title": p.title, "url": f"/series-column/{p.slug}/", "position": j}
                         for j, p in enumerate(ordered, 1)

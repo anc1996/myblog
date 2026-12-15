@@ -22,6 +22,8 @@
      data-series-position="{{ detail.series.current_position }}"
      data-series-total="{{ detail.series.total }}"
      data-series-label="{{ detail.series.series_label }}"
+     data-series-allow-reverse="{% if detail.series.allow_client_reverse is False %}0{% else %}1{% endif %}"
+     data-series-order-mode="{{ detail.series.order_mode|default:'legacy' }}"
      {% endif %}>
     {% if detail.has_left_sidebar or detail.has_right_sidebar %}
     <div class="detail-toc-mobile-bar">
@@ -439,7 +441,7 @@
 {% include "content_blocks/includes/_block_assets_js.html" %}
 <script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261215b" defer></script>
 {% if detail.has_series %}
-<script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261215a" defer></script>
+<script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261215b" defer></script>
 {% endif %}
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}

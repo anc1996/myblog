@@ -246,6 +246,8 @@ class PortfolioIndexPage(HierarchicalListingMixin, CustomBasePage):
 
     content_panels = Page.content_panels + [
         FieldPanel("header_layout"),
+        FieldPanel("listing_mode"),
+        FieldPanel("default_sort_mode"),
         FieldPanel("intro"),
     ]
 

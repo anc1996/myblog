@@ -158,6 +158,8 @@ class GuideIndexPage(HierarchicalListingMixin, CustomBasePage):
     content_panels = Page.content_panels + [
         FieldPanel("featured_topic"),
         FieldPanel("header_layout"),
+        FieldPanel("listing_mode"),
+        FieldPanel("default_sort_mode"),
         FieldPanel("intro"),
     ]
 

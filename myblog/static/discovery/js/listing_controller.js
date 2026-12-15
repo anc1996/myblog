@@ -53,15 +53,42 @@
       announceStatus(message);
     }
 
-    function extractResultsInnerHtml(rawHtml) {
+    function extractResultsPayload(rawHtml) {
       const tpl = document.createElement('template');
       tpl.innerHTML = typeof rawHtml === 'string' ? rawHtml : '';
       // 后端片段包含根级 #listing-results-container，仅取其子节点替换内部，避免嵌套重复 ID
       const nestedContainer = tpl.content.querySelector('#listing-results-container');
       if (nestedContainer) {
-        return nestedContainer.innerHTML;
+        return {
+          html: nestedContainer.innerHTML,
+          listingMode: nestedContainer.getAttribute('data-listing-mode'),
+          defaultSort: nestedContainer.getAttribute('data-default-sort'),
+        };
       }
-      return tpl.innerHTML;
+      return {
+        html: tpl.innerHTML,
+        listingMode: null,
+        defaultSort: null,
+      };
+    }
+
+    function getDefaultSort(sortSelect) {
+      const fallback = sortSelect && sortSelect.options.length > 0
+        ? sortSelect.options[0].value
+        : 'authored_desc';
+      const candidates = [
+        form.getAttribute('data-default-sort'),
+        sortSelect ? sortSelect.getAttribute('data-default-sort') : null,
+        resultsContainer.getAttribute('data-default-sort'),
+      ];
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = (candidates[i] || '').trim();
+        if (!candidate) continue;
+        if (!sortSelect || Array.from(sortSelect.options).some(function (opt) { return opt.value === candidate; })) {
+          return candidate;
+        }
+      }
+      return fallback;
     }
 
     function focusElementSafely(el) {
@@ -94,7 +121,7 @@
     function restoreFocusAfterSwap(focusContext) {
       if (!focusContext || !focusContext.shouldRestore) return;
       const target =
-        resultsContainer.querySelector('.listing-card-title a, .listing-items a[href]') ||
+        resultsContainer.querySelector('.listing-card-title a, .study-toc-title-link, .ref-item-title, .listing-items a[href]') ||
         resultsContainer.querySelector('.listing-empty-actions a, .listing-empty-state') ||
         resultsContainer;
       focusElementSafely(target);
@@ -132,7 +159,7 @@
 
         const sortSelect = form.querySelector('#listing-sort-select') || form.querySelector('select[name="sort"]');
         if (sortSelect) {
-          const defaultSortOption = sortSelect.options.length > 0 ? sortSelect.options[0].value : 'authored_desc';
+          const defaultSortOption = getDefaultSort(sortSelect);
           const rawSort = params.get('sort') || defaultSortOption;
           const hasOption = Array.from(sortSelect.options).some(function (opt) {
             return opt.value === rawSort;
@@ -217,7 +244,19 @@
           resultsContainer.style.pointerEvents = 'auto';
           resultsContainer.removeAttribute('aria-busy');
           clearFetchError();
-          resultsContainer.innerHTML = extractResultsInnerHtml(data.html);
+          const extracted = extractResultsPayload(data.html);
+          resultsContainer.innerHTML = extracted.html;
+          if (extracted.listingMode) {
+            resultsContainer.setAttribute('data-listing-mode', extracted.listingMode);
+          }
+          if (extracted.defaultSort) {
+            resultsContainer.setAttribute('data-default-sort', extracted.defaultSort);
+            form.setAttribute('data-default-sort', extracted.defaultSort);
+            const sortSelect = form.querySelector('#listing-sort-select') || form.querySelector('select[name="sort"]');
+            if (sortSelect) {
+              sortSelect.setAttribute('data-default-sort', extracted.defaultSort);
+            }
+          }
 
           const totalStatEl = document.querySelector('[data-listing-total-stat]');
           if (totalStatEl) {

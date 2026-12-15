@@ -11,7 +11,7 @@
 import logging
 import uuid
 from typing import Any
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Value
 from django.contrib.postgres.search import SearchVector
 
@@ -303,6 +303,74 @@ def recycle_page_discovery(page_id: int) -> None:
     sync_page_archive_contribution(page_id)
     if updated:
         ContentDiscoveryEpoch.increment_epoch()
+
+
+@transaction.atomic
+def sync_moved_tree_metadata(page_id: int, parent_ids: set[int], *, cross_parent: bool) -> int:
+    """Synchronize rekeyed siblings and their descendants from the current Wagtail tree."""
+    from wagtail.models import Page, Site
+
+    parent_paths = list(Page.objects.filter(pk__in=parent_ids).values_list("path", flat=True))
+    moved_path = Page.objects.filter(pk=page_id).values_list("path", flat=True).first()
+    if not moved_path:
+        return 0
+
+    if cross_parent:
+        # Site roots can move with the subtree; Wagtail's cached root URLs must not outlive the move.
+        Site.clear_site_root_paths_cache()
+        transaction.on_commit(Site.clear_site_root_paths_cache)
+
+    page_table = connection.ops.quote_name(Page._meta.db_table)
+    doc_table = connection.ops.quote_name(PublishedSearchDocument._meta.db_table)
+    site_table = connection.ops.quote_name(Site._meta.db_table)
+    # Limit by current parents, not old path ranges: Treebeard may reuse a sibling's old path.
+    # Lock only changed Page rows, before touching documents, in the same order as publication.
+    # Reordering changes no URLs or sites; recalculating those is only needed in the moved branch.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            WITH changed AS MATERIALIZED (
+                SELECT p.id, p.path, p.depth, p.url_path
+                FROM {page_table} p
+                JOIN {doc_table} d ON d.page_id = p.id AND d.index_generation = 1
+                WHERE (p.path LIKE ANY(%s) OR p.id = %s)
+                  AND p.live AND p.alias_of_id IS NULL
+                  AND d.is_live AND NOT d.is_recycled AND d.effective_revision_id = p.live_revision_id
+                  AND (d.root_path, d.depth) IS DISTINCT FROM (p.path, p.depth)
+                ORDER BY p.id FOR NO KEY UPDATE OF p
+            )
+            UPDATE {doc_table} d
+            SET root_path = p.path, depth = p.depth,
+                site_id = CASE WHEN branch.in_moved_subtree THEN destination.id ELSE d.site_id END,
+                url_path = CASE
+                    WHEN branch.in_moved_subtree AND destination.id IS NOT NULL
+                    THEN '/' || substring(p.url_path FROM length(destination.url_path) + 1)
+                    WHEN branch.in_moved_subtree THEN p.url_path
+                    ELSE d.url_path
+                END
+            FROM changed p
+            CROSS JOIN LATERAL (SELECT %s AND p.path LIKE %s AS in_moved_subtree) branch
+            LEFT JOIN LATERAL (
+                SELECT s.id, r.url_path
+                FROM {site_table} s JOIN {page_table} r ON r.id = s.root_page_id
+                WHERE branch.in_moved_subtree AND starts_with(p.path::text, r.path::text)
+                ORDER BY r.depth DESC, s.is_default_site DESC, s.hostname, s.id
+                LIMIT 1
+            ) destination ON true
+            WHERE d.page_id = p.id AND d.index_generation = 1 AND d.is_live AND NOT d.is_recycled
+            """,
+            ([f"{path}%" for path in parent_paths] + [f"{moved_path}%"], page_id, cross_parent, f"{moved_path}%"),
+        )
+        updated = cursor.rowcount
+
+    if cross_parent and updated:
+        # A move can change public ancestor checks or site totals. Use the existing
+        # archive reconciliation queue rather than enumerating the entire branch here.
+        from discovery.archive_counts import enqueue_subtree_archive_reconcile
+
+        enqueue_subtree_archive_reconcile(root_path=moved_path, page_id=page_id)
+    ContentDiscoveryEpoch.increment_epoch()
+    return updated
 
 
 def sync_subtree_tree_metadata(root_page: Any) -> int:

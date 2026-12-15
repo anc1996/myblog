@@ -1,4 +1,6 @@
-<div id="listing-results-container">
+<div id="listing-results-container"
+     data-listing-mode="{{ view_model.listing_mode|default:'standard' }}"
+     data-default-sort="{{ view_model.default_sort|default:'authored_desc' }}">
   {% if view_model.error_message %}
     <div class="ui-alert ui-alert-warning" role="alert">
       <div class="ui-alert-body">{{ view_model.error_message }}</div>
@@ -46,11 +48,17 @@
       </div>
     {% endif %}
 
-    <div class="listing-items">
-      {% for item in view_model.items %}
-        {% include "discovery/listing/_listing_card.html" with item=item %}
-      {% endfor %}
-    </div>
+    {% if view_model.listing_mode == "study_toc" %}
+      {% include "discovery/listing/_listing_study_toc.html" %}
+    {% elif view_model.listing_mode == "reference_index" %}
+      {% include "discovery/listing/_listing_reference_index.html" %}
+    {% else %}
+      <div class="listing-items">
+        {% for item in view_model.items %}
+          {% include "discovery/listing/_listing_card.html" with item=item %}
+        {% endfor %}
+      </div>
+    {% endif %}
 
     {% include "discovery/listing/_listing_pagination.html" %}
   {% endif %}

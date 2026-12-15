@@ -4,24 +4,31 @@
 落实 RFC 规范：
 1. 严格白名单参数提取，防范 SQL 参数注入与超长恶意参数；
 2. 规范化布尔开关 (title_only, include_descendants)；
-3. 智能默认排序（有关键词优先按相关度 relevance，无关键词按成文日期 authored_desc）；
+3. 智能默认排序（有关键词优先按相关度，无关键词使用栏目配置）；
 4. 动态读取已声明专属筛选器的 query_param。
 """
 
-import logging
 from datetime import date
 from typing import Any
 from discovery.listing.contracts import ListingPolicy, ListingFilters
 from discovery.listing.registry import get_listing_filter
-
-logger = logging.getLogger(__name__)
+from discovery.ordering import ORDER_FIELDS
 
 TRUE_VALUES = {"1", "true", "on", "yes"}
 FALSE_VALUES = {"0", "false", "off", "no"}
-ALLOWED_SORTS = {"authored_desc", "authored_asc", "relevance"}
+_SEARCH_SORTS = {"relevance", "authored_asc", "authored_desc"}
+_DATE_SORT_OPTIONS = [
+    ("authored_desc", "成文日期：新 → 旧"),
+    ("authored_asc", "成文日期：旧 → 新"),
+]
 
 
-def parse_listing_filters(request: Any, policy: ListingPolicy) -> ListingFilters:
+def listing_sort_options(q: str) -> list[dict[str, str]]:
+    first = ("relevance", "按匹配相关度优先") if q else ("tree_asc", "页面树顺序")
+    return [{"value": value, "label": label} for value, label in (first, *_DATE_SORT_OPTIONS)]
+
+
+def parse_listing_filters(request: Any, policy: ListingPolicy, *, default_sort: str = "authored_desc") -> ListingFilters:
     """从 HTTP GET 请求安全提取并清洗列表查询参数"""
     get_params = getattr(request, "GET", {})
 
@@ -65,11 +72,12 @@ def parse_listing_filters(request: Any, policy: ListingPolicy) -> ListingFilters
 
     # 4. 排序规则判定
     raw_sort = (get_params.get("sort") or "").strip().lower()
-    if raw_sort in ALLOWED_SORTS:
+    allowed_sorts = _SEARCH_SORTS if raw_q else ORDER_FIELDS
+    sort_explicit = raw_sort in allowed_sorts
+    if sort_explicit:
         effective_sort = raw_sort
     else:
-        # 有关键词且未指定排序时默认相关度，无关键词默认成文日期倒序
-        effective_sort = "relevance" if raw_q else "authored_desc"
+        effective_sort = "relevance" if raw_q else default_sort
 
     # 5. 分页游标与每页数量
     cursor = (get_params.get("cursor") or "").strip() or None
@@ -80,15 +88,16 @@ def parse_listing_filters(request: Any, policy: ListingPolicy) -> ListingFilters
 
     if cursor is None:
         raw_dir = (get_params.get("seek_direction") or "").strip().lower()
-        if raw_dir == "oldest":
-            seek_direction = "oldest"
-        else:
-            sd_str = get_params.get("seek_date")
-            if sd_str:
-                try:
-                    seek_date = date.fromisoformat(sd_str.strip())
-                except (ValueError, TypeError):
-                    seek_date = None
+        if effective_sort != "tree_asc":
+            if raw_dir == "oldest":
+                seek_direction = "oldest"
+            else:
+                sd_str = get_params.get("seek_date") or get_params.get("jump_date")
+                if sd_str:
+                    try:
+                        seek_date = date.fromisoformat(sd_str.strip())
+                    except (ValueError, TypeError):
+                        seek_date = None
 
         if seek_direction != "oldest" and seek_date is None:
             raw_page = get_params.get("page")
@@ -121,6 +130,7 @@ def parse_listing_filters(request: Any, policy: ListingPolicy) -> ListingFilters
         date_from=date_from,
         date_to=date_to,
         sort=effective_sort,
+        sort_explicit=sort_explicit,
         cursor=cursor,
         navigation_cursor=navigation_cursor,
         page=page_num,

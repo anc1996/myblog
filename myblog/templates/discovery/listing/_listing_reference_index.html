@@ -1,0 +1,92 @@
+<div class="listing-items listing-items--reference-index">
+  <div class="reference-index-head" aria-hidden="true">
+    <span>资料名称</span>
+    <span class="reference-index-head-date">成文日期</span>
+    <span>专题 / 标签</span>
+  </div>
+
+  <ul class="reference-index-list">
+    {% for item in view_model.items %}
+    <li class="reference-index-row" data-analytics-card="{{ item.page_id }}" data-analytics-type="{{ item.type_key }}">
+      <div class="ref-col-title">
+        <div class="ref-title-line">
+          <span class="ref-title-icon" aria-hidden="true">
+            {% include "includes/_ui_icon.html" with name="file-text" %}
+          </span>
+          {% if view_model.show_type_badge and item.type_label %}
+            <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
+          {% endif %}
+          <a href="{{ item.url }}" class="ref-item-title">{{ item.title }}</a>
+        </div>
+
+        {% if item.highlights %}
+          <p class="ref-highlight-snippet">{{ item.highlights.0.snippet|safe }}</p>
+        {% endif %}
+
+        {% if item.direct_child_count > 0 %}
+          <a href="{{ item.url }}?view=children"
+             class="ref-sub-link"
+             title="查看「{{ item.title }}」的下级内容列表"
+             aria-label="查看「{{ item.title }}」的下级内容（{{ item.direct_child_count_label|default:item.direct_child_count }} 项）">
+            {% include "includes/_ui_icon.html" with name="folder-tree" %}
+            <span>含 {{ item.direct_child_count_label|default:item.direct_child_count }} 项下级内容</span>
+          </a>
+        {% endif %}
+      </div>
+
+      {% if item.authored_on %}
+        <time class="ref-col-date" datetime="{{ item.authored_on|date:'Y-m-d' }}">{{ item.authored_on|date:"Y-m-d" }}</time>
+      {% else %}
+        <span class="ref-col-date" aria-label="未标注日期">—</span>
+      {% endif %}
+
+      <div class="ref-col-tags">
+        {% if item.column_metadata.topic_name %}
+          <span class="ref-tag-chip is-meta">{{ item.column_metadata.topic_name }}</span>
+        {% endif %}
+        {% if item.column_metadata.difficulty_label %}
+          <span class="ref-tag-chip is-meta">{{ item.column_metadata.difficulty_label }}</span>
+        {% endif %}
+        {% if item.column_metadata.project_status_label %}
+          <span class="ref-tag-chip is-meta">{{ item.column_metadata.project_status_label }}</span>
+        {% endif %}
+        {% if item.column_metadata.primary_language %}
+          <span class="ref-tag-chip is-meta">{{ item.column_metadata.primary_language }}</span>
+        {% endif %}
+        {% for t in item.tags %}
+          <a href="/tags/{{ t.slug }}/" class="ref-tag-chip">{{ t.name }}</a>
+        {% endfor %}
+        {% if not item.tags and not item.column_metadata.topic_name and not item.column_metadata.difficulty_label and not item.column_metadata.project_status_label and not item.column_metadata.primary_language %}
+          <span class="ref-tag-empty" aria-label="无专题标签">—</span>
+        {% endif %}
+      </div>
+
+      <div class="ref-mobile-meta">
+        {% if item.authored_on %}
+          <time class="ref-mobile-date" datetime="{{ item.authored_on|date:'Y-m-d' }}">成文于 {{ item.authored_on|date:"Y-m-d" }}</time>
+        {% endif %}
+        {% if item.tags or item.column_metadata.topic_name or item.column_metadata.difficulty_label or item.column_metadata.project_status_label or item.column_metadata.primary_language %}
+          {% if item.authored_on %}
+            <span class="ref-mobile-sep" aria-hidden="true">·</span>
+          {% endif %}
+          {% if item.column_metadata.topic_name %}
+            <span class="ref-tag-chip is-meta">{{ item.column_metadata.topic_name }}</span>
+          {% endif %}
+          {% if item.column_metadata.difficulty_label %}
+            <span class="ref-tag-chip is-meta">{{ item.column_metadata.difficulty_label }}</span>
+          {% endif %}
+          {% if item.column_metadata.project_status_label %}
+            <span class="ref-tag-chip is-meta">{{ item.column_metadata.project_status_label }}</span>
+          {% endif %}
+          {% if item.column_metadata.primary_language %}
+            <span class="ref-tag-chip is-meta">{{ item.column_metadata.primary_language }}</span>
+          {% endif %}
+          {% for t in item.tags %}
+            <a href="/tags/{{ t.slug }}/" class="ref-tag-chip">{{ t.name }}</a>
+          {% endfor %}
+        {% endif %}
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</div>

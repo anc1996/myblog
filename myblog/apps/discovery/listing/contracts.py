@@ -34,7 +34,8 @@ class ListingFilters:
     include_descendants: bool = False
     date_from: date | None = None
     date_to: date | None = None
-    sort: str = "authored_desc"                  # "authored_desc" | "authored_asc" | "relevance"
+    sort: str = "authored_desc"                  # "tree_asc" | "authored_desc" | "authored_asc" | "relevance"
+    sort_explicit: bool = False
     cursor: str | None = None
     navigation_cursor: str | None = None
     page: int | None = None
@@ -72,3 +73,9 @@ class ListingViewModel:
     expand_descendants_url: str = ""
     reset_url: str = ""
     count_label: str = ""
+    listing_mode: str = "standard"
+    default_sort: str = "authored_desc"
+    sort_options: list[dict[str, str]] = field(default_factory=list)
+    show_date_jump: bool = True
+    sequence_start: int | None = None
+    preserved_params: list[tuple[str, str]] = field(default_factory=list)

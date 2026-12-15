@@ -15,6 +15,7 @@
 """
 
 import base64
+from dataclasses import replace
 from datetime import date
 import html
 import json
@@ -30,7 +31,9 @@ from django.utils import timezone
 
 from discovery.contracts import QuerySpec, QueryResult, SearchResultItem
 from discovery.eligibility import apply_public_eligibility_filter
+from discovery.ordering import order_boundary, order_fields
 from discovery.ranking import (
+    InvalidCursorError,
     MATCH_MODE_TO_TIER_RANK,
     TIER_RANK_FILTER,
     compute_query_fingerprint,
@@ -415,6 +418,12 @@ class ContentQuery:
         if context is None:
             context = AccessContext(mode=AccessMode.PUBLIC)
 
+        if spec.sort == "tree_asc":
+            if (spec.q or "").strip():
+                spec = replace(spec, sort="relevance", track_sequence=False)
+            else:
+                spec = replace(spec, seek_date=None, seek_direction="date")
+
         page_size = max(1, min(spec.page_size, 50))
         effective_type_keys = _expand_type_keys(spec.type_keys)
         norm_author_slugs = sorted({str(s).strip().lower() for s in (spec.author_slugs or []) if str(s).strip()})
@@ -437,6 +446,7 @@ class ContentQuery:
             extra_filters=spec.extra_filters,
             author_slugs=norm_author_slugs,
             author_role=norm_author_role,
+            authored_through=spec.authored_through,
         )
 
         # 快照事务状态机检查 (B-03)
@@ -484,6 +494,32 @@ class ContentQuery:
         if effective_type_keys is None:
             effective_type_keys = _expand_type_keys(spec.type_keys)
 
+        # 双轨兼容旧入口的 Offset 游标；栏目和树排序不使用 unsigned Offset。
+        is_keyset = bool(spec.cursor and spec.cursor.startswith("v2:"))
+        keyset_payload: dict[str, Any] | None = None
+        cursor_reset = False
+        offset = 0
+        if is_keyset:
+            valid_ks, ks_data, err = decode_keyset_cursor(
+                spec.cursor, current_epoch, query_fp, require_root_path=spec.sort == "tree_asc",
+            )
+            if err == "reset":
+                cursor_reset = True
+            elif not valid_ks:
+                raise InvalidCursorError("Invalid keyset cursor signature or format.")
+            else:
+                keyset_payload = ks_data
+        elif spec.cursor:
+            c_epoch, c_offset = _decode_cursor(spec.cursor)
+            if spec.include_listing_scope or spec.sort == "tree_asc":
+                if type(c_epoch) is not int or c_offset < 0:
+                    raise InvalidCursorError("Invalid listing cursor format.")
+                cursor_reset = True
+            elif c_epoch is not None and c_epoch != current_epoch:
+                cursor_reset = True
+            else:
+                offset = max(0, c_offset)
+
         # 严格列表模式空类型白名单失败关闭（Fail-Closed）：
         # 无论是否带关键词（覆盖无搜索词与有搜索词双分支），绝不跳过类型过滤放开全站类型
         if spec.include_listing_scope and not effective_type_keys:
@@ -512,31 +548,10 @@ class ContentQuery:
                 expansion_used=False,
                 secondary_used=False,
                 corpus_epoch=current_epoch,
-                cursor_reset=False,
+                cursor_reset=cursor_reset,
                 pagination=empty_pagination,
                 count_meta=empty_count_meta,
             )
-
-        # 游标解析：双轨支持 v2 Keyset 游标与旧 Base64 Offset 游标
-        is_keyset = spec.cursor is not None and spec.cursor.startswith("v2:")
-        keyset_payload: dict[str, Any] | None = None
-        cursor_reset = False
-        offset = 0
-
-        if is_keyset:
-            valid_ks, ks_data, err = decode_keyset_cursor(spec.cursor, current_epoch, query_fp)
-            if err == "reset":
-                cursor_reset = True
-            elif err == "invalid":
-                raise ValueError("Invalid keyset cursor signature or format.")
-            elif valid_ks:
-                keyset_payload = ks_data
-        else:
-            c_epoch, c_offset = _decode_cursor(spec.cursor)
-            offset = c_offset
-            if spec.cursor is not None and c_epoch is not None and c_epoch != current_epoch:
-                cursor_reset = True
-                offset = 0
 
         # 1. 基础候选集与严格公开资格核验 (A-04 / B-03)
         candidates = PublishedSearchDocument.objects.filter(is_live=True, is_recycled=False)
@@ -561,8 +576,6 @@ class ContentQuery:
                 candidates = candidates.filter(site_id=spec.site_id, root_path__startswith=site_root_path)
                 for nested_path in _get_nested_site_root_paths(resolved_query_site):
                     candidates = candidates.exclude(root_path__startswith=nested_path)
-
-        candidates = apply_public_eligibility_filter(candidates, site=resolved_query_site)
 
         # 页面树层级范围过滤 (descendants / children / include_root)
         navigation_items: list[dict[str, Any]] = []
@@ -606,6 +619,14 @@ class ContentQuery:
                     # 只读模式禁用自动投影写库，直接回退读取 Page 表的 (path, depth)
                     resolved_root_path = db_page.path
                     resolved_root_depth = int(db_page.depth)
+
+        if spec.authored_through is not None and spec.tree_scope == "children" and not spec.include_root:
+            # 正式连读与栏目默认直接子项使用同一套父链及候选资格。
+            candidates = apply_public_eligibility_filter(
+                candidates, site=resolved_query_site, direct_parent_path=resolved_root_path or "",
+            )
+        else:
+            candidates = apply_public_eligibility_filter(candidates, site=resolved_query_site)
 
         if has_explicit_tree_scope or spec.root_page_id:
             if resolved_root_path and resolved_root_depth is not None:
@@ -735,6 +756,8 @@ class ContentQuery:
             candidates = candidates.filter(authored_on__gte=spec.date_from)
         if spec.date_to:
             candidates = candidates.filter(authored_on__lte=spec.date_to)
+        if spec.authored_through is not None:
+            candidates = candidates.filter(authored_on__lte=spec.authored_through)
 
         # 专属业务筛选器过滤 (A-03)
         if spec.extra_filters:
@@ -793,6 +816,7 @@ class ContentQuery:
                         and not spec.year
                         and not spec.month
                         and not spec.extra_filters
+                        and spec.authored_through is None
                     )
                     summary_val = (
                         try_summary_count_from_archive_daily(
@@ -814,12 +838,16 @@ class ContentQuery:
                 total_count = filtered_candidates.count()
                 count_kind = "exact"
 
-            if spec.sort == "authored_asc":
-                ordered_qs = filtered_candidates.order_by("authored_on", "page_id").prefetch_related("search_tags")
-                reverse_qs = filtered_candidates.order_by("-authored_on", "-page_id").prefetch_related("search_tags")
-            else:
-                ordered_qs = filtered_candidates.order_by("-authored_on", "-page_id").prefetch_related("search_tags")
-                reverse_qs = filtered_candidates.order_by("authored_on", "page_id").prefetch_related("search_tags")
+            ordered_qs = filtered_candidates.order_by(*order_fields(spec.sort)).prefetch_related("search_tags")
+            reverse_qs = ordered_qs.order_by(*order_fields(spec.sort, reverse=True))
+            tree_order = spec.sort == "tree_asc"
+            use_signed_cursor = (
+                tree_order or is_keyset or spec.include_listing_scope or spec.count_mode == "bounded" or spec.use_keyset
+            )
+
+            def doc_boundary(doc, *, reverse=False):
+                value = doc.root_path if tree_order else doc.authored_on
+                return order_boundary(spec.sort, value, doc.page_id, reverse=reverse)
 
             # 双向 Keyset / 日期定位 / 浅页直跳分页
             page_mode = "shallow_page"
@@ -827,59 +855,28 @@ class ContentQuery:
             has_more = False
             has_prev = False
 
-            if is_keyset and keyset_payload:
+            sequence_start = None
+            if keyset_payload:
                 page_mode = "cursor"
                 current_page = None
-                bound_ao = date.fromisoformat(keyset_payload["ao"])
-                bound_pid = keyset_payload["pid"]
-                ks_dir = keyset_payload.get("dir", "next")
-
-                if spec.sort == "authored_asc":
-                    if ks_dir == "prev":
-                        back_qs = reverse_qs.filter(
-                            Q(authored_on__lt=bound_ao) | Q(authored_on=bound_ao, page_id__lt=bound_pid)
-                        )
-                        paged_docs = list(back_qs[: page_size + 1])
-                        has_prev = len(paged_docs) > page_size
-                        items_to_render = list(reversed(paged_docs[:page_size]))
-                        has_more = bool(items_to_render) and ordered_qs.filter(
-                            Q(authored_on__gt=items_to_render[-1].authored_on)
-                            | Q(authored_on=items_to_render[-1].authored_on, page_id__gt=items_to_render[-1].page_id)
-                        ).exists()
-                    else:
-                        fwd_qs = ordered_qs.filter(
-                            Q(authored_on__gt=bound_ao) | Q(authored_on=bound_ao, page_id__gt=bound_pid)
-                        )
-                        paged_docs = list(fwd_qs[: page_size + 1])
-                        has_more = len(paged_docs) > page_size
-                        items_to_render = paged_docs[:page_size]
-                        has_prev = bool(items_to_render) and reverse_qs.filter(
-                            Q(authored_on__lt=items_to_render[0].authored_on)
-                            | Q(authored_on=items_to_render[0].authored_on, page_id__lt=items_to_render[0].page_id)
-                        ).exists()
+                bound_value = keyset_payload["rp"] if tree_order else date.fromisoformat(keyset_payload["ao"])
+                backwards = keyset_payload["dir"] == "prev"
+                boundary = order_boundary(spec.sort, bound_value, keyset_payload["pid"], reverse=backwards)
+                page_qs = reverse_qs if backwards else ordered_qs
+                paged_docs = list(page_qs.filter(boundary)[: page_size + 1])
+                items_to_render = paged_docs[:page_size]
+                if backwards:
+                    items_to_render.reverse()
+                    has_prev = len(paged_docs) > page_size
+                    has_more = bool(items_to_render) and ordered_qs.filter(doc_boundary(items_to_render[-1])).exists()
                 else:
-                    if ks_dir == "prev":
-                        back_qs = reverse_qs.filter(
-                            Q(authored_on__gt=bound_ao) | Q(authored_on=bound_ao, page_id__gt=bound_pid)
-                        )
-                        paged_docs = list(back_qs[: page_size + 1])
-                        has_prev = len(paged_docs) > page_size
-                        items_to_render = list(reversed(paged_docs[:page_size]))
-                        has_more = bool(items_to_render) and ordered_qs.filter(
-                            Q(authored_on__lt=items_to_render[-1].authored_on)
-                            | Q(authored_on=items_to_render[-1].authored_on, page_id__lt=items_to_render[-1].page_id)
-                        ).exists()
-                    else:
-                        fwd_qs = ordered_qs.filter(
-                            Q(authored_on__lt=bound_ao) | Q(authored_on=bound_ao, page_id__lt=bound_pid)
-                        )
-                        paged_docs = list(fwd_qs[: page_size + 1])
-                        has_more = len(paged_docs) > page_size
-                        items_to_render = paged_docs[:page_size]
-                        has_prev = bool(items_to_render) and reverse_qs.filter(
-                            Q(authored_on__gt=items_to_render[0].authored_on)
-                            | Q(authored_on=items_to_render[0].authored_on, page_id__gt=items_to_render[0].page_id)
-                        ).exists()
+                    has_more = len(paged_docs) > page_size
+                    has_prev = bool(items_to_render) and ordered_qs.filter(
+                        doc_boundary(items_to_render[0], reverse=True),
+                    ).exists()
+                if spec.track_sequence and items_to_render and "seq" in keyset_payload:
+                    seq = keyset_payload["seq"] + (-len(items_to_render) if backwards else 1)
+                    sequence_start = seq if seq > 0 else None
             elif not cursor_reset and spec.seek_direction == "oldest":
                 page_mode = "oldest"
                 current_page = None
@@ -890,24 +887,13 @@ class ContentQuery:
             elif not cursor_reset and spec.seek_date is not None:
                 page_mode = "seek_date"
                 current_page = None
-                if spec.sort == "authored_asc":
-                    seek_qs = ordered_qs.filter(authored_on__gte=spec.seek_date)
-                    paged_docs = list(seek_qs[: page_size + 1])
-                    has_more = len(paged_docs) > page_size
-                    items_to_render = paged_docs[:page_size]
-                    has_prev = bool(items_to_render) and reverse_qs.filter(
-                        Q(authored_on__lt=items_to_render[0].authored_on)
-                        | Q(authored_on=items_to_render[0].authored_on, page_id__lt=items_to_render[0].page_id)
-                    ).exists()
-                else:
-                    seek_qs = ordered_qs.filter(authored_on__lte=spec.seek_date)
-                    paged_docs = list(seek_qs[: page_size + 1])
-                    has_more = len(paged_docs) > page_size
-                    items_to_render = paged_docs[:page_size]
-                    has_prev = bool(items_to_render) and reverse_qs.filter(
-                        Q(authored_on__gt=items_to_render[0].authored_on)
-                        | Q(authored_on=items_to_render[0].authored_on, page_id__gt=items_to_render[0].page_id)
-                    ).exists()
+                lookup = "authored_on__gte" if spec.sort == "authored_asc" else "authored_on__lte"
+                paged_docs = list(ordered_qs.filter(**{lookup: spec.seek_date})[: page_size + 1])
+                has_more = len(paged_docs) > page_size
+                items_to_render = paged_docs[:page_size]
+                has_prev = bool(items_to_render) and ordered_qs.filter(
+                    doc_boundary(items_to_render[0], reverse=True),
+                ).exists()
             elif not cursor_reset and spec.page is not None:
                 max_jump_page = compute_max_jump_page(page_size)
                 if spec.page > max_jump_page:
@@ -919,6 +905,8 @@ class ContentQuery:
                 has_more = len(paged_docs) > page_size
                 items_to_render = paged_docs[:page_size]
                 has_prev = current_page > 1
+                if spec.track_sequence and items_to_render:
+                    sequence_start = shallow_offset + 1
             else:
                 if offset > 0 and spec.count_mode == "bounded":
                     max_jump_page = compute_max_jump_page(page_size)
@@ -932,6 +920,8 @@ class ContentQuery:
                 has_more = len(paged_docs) > page_size
                 items_to_render = paged_docs[:page_size]
                 has_prev = offset > 0
+                if spec.track_sequence and offset == 0 and items_to_render:
+                    sequence_start = 1
 
             authors_map, pv_map = _enrich_listing_cards_metadata(
                 items_to_render,
@@ -971,7 +961,7 @@ class ContentQuery:
             previous_cursor = None
             if has_more and items_to_render:
                 last_doc = items_to_render[-1]
-                if is_keyset or spec.include_listing_scope or spec.count_mode == "bounded" or spec.use_keyset:
+                if use_signed_cursor:
                     next_cursor = encode_keyset_cursor(
                         epoch=current_epoch,
                         direction="next",
@@ -980,27 +970,28 @@ class ContentQuery:
                         authored_on=last_doc.authored_on,
                         page_id=last_doc.page_id,
                         fingerprint=query_fp,
+                        root_path=last_doc.root_path if tree_order else None,
+                        sequence=sequence_start + len(items_to_render) - 1 if sequence_start is not None else None,
                     )
                 else:
                     next_cursor = _encode_cursor(current_epoch, offset + page_size)
 
-            if (is_keyset and keyset_payload) or offset > 0:
-                pass
-            if has_prev:
-                if items_to_render:
+            if has_prev and items_to_render:
+                if use_signed_cursor:
                     first_doc = items_to_render[0]
-                    if is_keyset or spec.include_listing_scope or spec.count_mode == "bounded" or spec.use_keyset:
-                        previous_cursor = encode_keyset_cursor(
-                            epoch=current_epoch,
-                            direction="prev",
-                            tier_rank=TIER_RANK_FILTER,
-                            score_key=0,
-                            authored_on=first_doc.authored_on,
-                            page_id=first_doc.page_id,
-                            fingerprint=query_fp,
-                        )
-                    else:
-                        previous_cursor = _encode_cursor(current_epoch, max(0, offset - page_size))
+                    previous_cursor = encode_keyset_cursor(
+                        epoch=current_epoch,
+                        direction="prev",
+                        tier_rank=TIER_RANK_FILTER,
+                        score_key=0,
+                        authored_on=first_doc.authored_on,
+                        page_id=first_doc.page_id,
+                        fingerprint=query_fp,
+                        root_path=first_doc.root_path if tree_order else None,
+                        sequence=sequence_start,
+                    )
+                else:
+                    previous_cursor = _encode_cursor(current_epoch, max(0, offset - page_size))
 
             pagination_payload = build_pagination_payload(
                 mode=page_mode,
@@ -1031,6 +1022,7 @@ class ContentQuery:
                 cursor_reset=cursor_reset,
                 pagination=pagination_payload,
                 count_meta=count_meta,
+                sequence_start=sequence_start,
             )
 
         # 有关键词检索：落实 SEARCH-MODE-02 规则

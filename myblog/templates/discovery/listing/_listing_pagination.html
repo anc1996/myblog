@@ -23,7 +23,11 @@
         <span class="listing-pagination-mode-tag">当前处于深翻浏览视图</span>
       {% endif %}
       {% if view_model.pagination.is_window_capped %}
-        <span class="listing-pagination-hint">（页码直跳上限 {{ view_model.pagination.max_jump_page }} 页，更早内容请用游标或日期定位）</span>
+        {% if view_model.show_date_jump is not False %}
+          <span class="listing-pagination-hint">（页码直跳上限 {{ view_model.pagination.max_jump_page }} 页，更早内容请用游标或日期定位）</span>
+        {% else %}
+          <span class="listing-pagination-hint">（页码直跳上限 {{ view_model.pagination.max_jump_page }} 页，后续内容请使用翻页按钮继续浏览）</span>
+        {% endif %}
       {% endif %}
     </div>
   </div>
@@ -93,7 +97,9 @@
           <input type="hidden" name="view" value="children">
         {% endif %}
         {% for key, value in view_model.preserved_params %}
-          <input type="hidden" name="{{ key }}" value="{{ value }}">
+          {% if key != "view" or view_model.view_mode != "children" %}
+            <input type="hidden" name="{{ key }}" value="{{ value }}">
+          {% endif %}
         {% endfor %}
         <label class="listing-pagination-label" for="listing-jump-page-input">跳至</label>
         <input
@@ -109,12 +115,15 @@
         <button type="submit" class="ui-btn ui-btn-sm ui-btn-outline">前往</button>
       </form>
 
+      {% if view_model.show_date_jump is not False %}
       <form method="get" action="{{ view_model.canonical_url|default:'' }}" class="listing-tool-form listing-seek-date-form">
         {% if view_model.view_mode == "children" %}
           <input type="hidden" name="view" value="children">
         {% endif %}
         {% for key, value in view_model.preserved_params %}
-          <input type="hidden" name="{{ key }}" value="{{ value }}">
+          {% if key != "view" or view_model.view_mode != "children" %}
+            <input type="hidden" name="{{ key }}" value="{{ value }}">
+          {% endif %}
         {% endfor %}
         <label class="listing-pagination-label" for="listing-seek-date-input">定位日期</label>
         <input
@@ -136,6 +145,7 @@
         data-seek-oldest="1"
         title="列表超过页码直跳上限，点击可跳过中间页直达最早发表的一批内容"
       >直达最早</a>
+      {% endif %}
       {% endif %}
     </div>
     {% endif %}

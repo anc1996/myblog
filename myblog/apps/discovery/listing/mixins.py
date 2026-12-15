@@ -52,7 +52,30 @@ class HierarchicalListingMixin(models.Model):
         help_text="控制本栏目页顶部排版：默认「左文右图」不切头；文字较多或公文资料推荐「精简文档头」；宽幅风景图可选「宽幅画报横幅」。",
     )
 
-    listing_policy: ListingPolicy = ListingPolicy(type_keys=("blog_page",))
+    listing_mode = models.CharField(
+        max_length=24,
+        choices=[
+            ("standard", "普通列表"),
+            ("study_toc", "学习目录"),
+            ("reference_index", "资料索引"),
+        ],
+        default="standard",
+        verbose_name="内容展示方式",
+    )
+    default_sort_mode = models.CharField(
+        max_length=24,
+        choices=[
+            ("auto", "跟随展示形态（推荐）"),
+            ("tree_asc", "页面树顺序"),
+            ("authored_asc", "成文日期：旧到新"),
+            ("authored_desc", "成文日期：新到旧"),
+        ],
+        default="auto",
+        verbose_name="默认阅读顺序",
+        help_text="学习目录默认使用页面树顺序；可在页面管理器中拖动同级页面调整顺序。",
+    )
+
+    listing_policy: ListingPolicy = ListingPolicy(type_keys=())
     # 聚合大厅允许受限作者在其下创建声明了 author_creatable=True 的子内容页
     author_allow_child_creation = True
 

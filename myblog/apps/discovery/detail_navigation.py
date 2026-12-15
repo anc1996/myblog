@@ -12,7 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
-from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models import Exists, OuterRef, QuerySet
 from django.urls import NoReverseMatch
 from django.utils import timezone
 from wagtail.models import Page, Site
@@ -21,6 +21,7 @@ from content_lifecycle.public_access import _match_site_strict_for_request
 from discovery.eligibility import apply_public_eligibility_filter
 from discovery.facets import get_type_display_label
 from discovery.models import PublishedSearchDocument, PublishedSearchTag
+from discovery.ordering import order_boundary, order_fields, reading_type_keys, resolve_column_order
 from discovery.registry import get_archive_enabled_type_keys
 
 logger = logging.getLogger(__name__)
@@ -123,11 +124,12 @@ def _series_url(page: Page, site: Site, cache_object: Any) -> str:
 
 
 def _get_detail_series(
-    page: Page, request: Any, *, site: Site, parent_path: str, base_qs: QuerySet, site_today: date
+    page: Page, request: Any, *, site: Site, parent: Page | None, eligible: QuerySet,
+    reading_sort: str, listing_mode: str, legacy: bool, site_today: date,
 ):
     """只有完整、可链接的同父集合才输出系列及对应的上下篇。"""
     empty = (None, None, None)
-    if not parent_path:
+    if parent is None:
         return empty
     if request is not None:
         matched_site = _match_site_strict_for_request(request)
@@ -135,8 +137,7 @@ def _get_detail_series(
             return empty
         site = matched_site
 
-    eligible = apply_public_eligibility_filter(base_qs, site=site, direct_parent_path=parent_path)
-    rows = list(eligible.order_by("authored_on", "page_id").values(
+    rows = list(eligible.order_by(*order_fields(reading_sort)).values(
         *_NAVIGATION_FIELDS, "root_path", "effective_revision_id",
     )[:_SERIES_MAX + 1])
     if not 2 <= len(rows) <= _SERIES_MAX:
@@ -150,15 +151,8 @@ def _get_detail_series(
     if current_index is None:
         return empty
 
-    base_parent = Page.objects.filter(
-        path=parent_path, depth=page.depth - 1, live=True, alias_of_id__isnull=True,
-    ).first()
-    if base_parent is None or base_parent.specific_class is None:
-        return empty
-    # 只为父页读取能力和成文日期，延迟加载其正文；成员始终使用基础 Page。
-    parent = base_parent.specific_deferred
     authored_on = getattr(parent, "authored_on", None)
-    if authored_on is not None and authored_on > site_today:
+    if legacy and authored_on is not None and authored_on > site_today:
         return empty
 
     targets = Page.objects.filter(
@@ -219,6 +213,8 @@ def _get_detail_series(
         "current_position": current_index + 1,
         "total": len(items),
         "items": items,
+        "allow_client_reverse": listing_mode != "study_toc",
+        "order_mode": "legacy" if legacy else "official",
     }, neighbor(current_index - 1), neighbor(current_index + 1)
 
 
@@ -273,6 +269,22 @@ def get_detail_navigation_and_recommendations(
     parent_path = page_path[:-Page.steplen] if has_direct_parent else ""
 
     try:
+        base_parent = Page.objects.filter(
+            path=parent_path, depth=page_depth - 1, live=True, alias_of_id__isnull=True,
+        ).first() if has_direct_parent else None
+        # 只读父栏目配置，不加载详情父页的正文。
+        parent = base_parent.specific_deferred if base_parent is not None else None
+        get_policy = getattr(parent, "get_listing_policy", None)
+        parent_is_column = callable(get_policy)
+        if parent_is_column:
+            # 两个非延迟的栏目字段一起读取；specific_deferred 不包含子类字段。
+            settings = type(parent).objects.filter(pk=parent.pk).values("listing_mode", "default_sort_mode").first()
+            if settings is None:
+                return empty
+            parent.listing_mode = settings["listing_mode"]
+            parent.default_sort_mode = settings["default_sort_mode"]
+        listing_mode, _, reading_sort, legacy = resolve_column_order(parent)
+
         base_qs = PublishedSearchDocument.objects.filter(
             index_generation=1,
             is_live=True,
@@ -281,8 +293,21 @@ def get_detail_navigation_and_recommendations(
             authored_on__lte=site_today,
             root_path__startswith=site_root_path,
         )
+        reading_qs = base_qs
+        if not legacy:
+            if request is not None:
+                matched_site = _match_site_strict_for_request(request)
+                if matched_site is None or matched_site.pk != site.pk:
+                    return empty
+            policy = get_policy(request)
+            reading_qs = base_qs.filter(type_key__in=reading_type_keys(policy.type_keys))
+        siblings = (
+            apply_public_eligibility_filter(reading_qs, site=site, direct_parent_path=parent_path)
+            if parent is not None else reading_qs.none()
+        )
         series, series_prev, series_next = _get_detail_series(
-            page, request, site=site, parent_path=parent_path, base_qs=base_qs, site_today=site_today,
+            page, request, site=site, parent=parent, eligible=siblings, reading_sort=reading_sort,
+            listing_mode=listing_mode, legacy=legacy, site_today=site_today,
         )
         if series is not None and (column_only or not include_recommendations or rec_limit <= 0):
             return {**empty, "series": series, "prev_page": series_prev, "next_page": series_next}
@@ -295,44 +320,38 @@ def get_detail_navigation_and_recommendations(
 
         # 当前页必须命中与自身 live_revision_id 严格一致的合格投影，不回退到旧投影或草稿
         current_doc = (
-            eligible_docs.filter(
+            (eligible_docs if legacy else siblings).filter(
                 page_id=page_id,
                 effective_revision_id=live_rev_id,
             )
-            .values("id", "page_id", "authored_on")
+            .values("id", "page_id", "authored_on", "root_path")
             .first()
         )
         if current_doc is None:
             return empty
 
-        cur_date = current_doc["authored_on"]
+        cur_value = current_doc["root_path"] if reading_sort == "tree_asc" else current_doc["authored_on"]
         cur_id = int(current_doc["page_id"])
 
         prev_row: dict[str, Any] | None = None
         next_row: dict[str, Any] | None = None
 
         if has_direct_parent and series is None:
-            sibling_qs = eligible_docs.filter(
-                root_path__startswith=parent_path,
-                depth=page_depth,
-            ).exclude(page_id=page_id)
+            sibling_qs = (
+                eligible_docs.filter(root_path__startswith=parent_path, depth=page_depth)
+                if legacy else siblings
+            )
 
             prev_row = (
-                sibling_qs.filter(
-                    Q(authored_on__lt=cur_date)
-                    | Q(authored_on=cur_date, page_id__lt=cur_id)
-                )
-                .order_by("-authored_on", "-page_id")
-                .values("page_id", "title", "type_key", "authored_on")
+                sibling_qs.filter(order_boundary(reading_sort, cur_value, cur_id, reverse=True))
+                .order_by(*order_fields(reading_sort, reverse=True))
+                .values(*_NAVIGATION_FIELDS)
                 .first()
             )
             next_row = (
-                sibling_qs.filter(
-                    Q(authored_on__gt=cur_date)
-                    | Q(authored_on=cur_date, page_id__gt=cur_id)
-                )
-                .order_by("authored_on", "page_id")
-                .values("page_id", "title", "type_key", "authored_on")
+                sibling_qs.filter(order_boundary(reading_sort, cur_value, cur_id))
+                .order_by(*order_fields(reading_sort))
+                .values(*_NAVIGATION_FIELDS)
                 .first()
             )
 

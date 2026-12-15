@@ -1,4 +1,9 @@
-<form id="listing-filter-form" method="get" action="{{ page.url }}" class="listing-filter-bar" data-descendants-default="{% if view_model.descendants_default %}1{% else %}0{% endif %}">
+<form id="listing-filter-form"
+      method="get"
+      action="{{ page.url }}"
+      class="listing-filter-bar"
+      data-descendants-default="{% if view_model.descendants_default %}1{% else %}0{% endif %}"
+      data-default-sort="{{ view_model.default_sort|default:'authored_desc' }}">
   <!-- 隐藏游标参数 -->
   <input type="hidden" name="cursor" id="listing-cursor-input" value="">
   {% if view_model.view_mode == "children" %}
@@ -14,10 +19,22 @@
 
     <div>
       <label for="listing-sort-select" class="sr-only">排序方式</label>
-      <select name="sort" class="ui-select" id="listing-sort-select" data-ui-select data-placeholder="选择排序方式" aria-label="排序方式">
-        <option value="authored_desc" {% if view_model.active_filters.sort == "authored_desc" %}selected{% endif %}>成文日期：新 &rarr; 旧</option>
-        <option value="authored_asc" {% if view_model.active_filters.sort == "authored_asc" %}selected{% endif %}>成文日期：旧 &rarr; 新</option>
-        <option value="relevance" {% if view_model.active_filters.sort == "relevance" %}selected{% endif %}>按匹配相关度优先</option>
+      <select name="sort"
+              class="ui-select"
+              id="listing-sort-select"
+              data-ui-select
+              data-placeholder="选择排序方式"
+              data-default-sort="{{ view_model.default_sort|default:'authored_desc' }}"
+              aria-label="排序方式">
+        {% if view_model.sort_options %}
+          {% for opt in view_model.sort_options %}
+            <option value="{{ opt.value }}" {% if view_model.active_filters.sort == opt.value %}selected{% endif %}>{{ opt.label }}</option>
+          {% endfor %}
+        {% else %}
+          <option value="authored_desc" {% if view_model.active_filters.sort == "authored_desc" %}selected{% endif %}>成文日期：新 &rarr; 旧</option>
+          <option value="authored_asc" {% if view_model.active_filters.sort == "authored_asc" %}selected{% endif %}>成文日期：旧 &rarr; 新</option>
+          <option value="relevance" {% if view_model.active_filters.sort == "relevance" %}selected{% endif %}>按匹配相关度优先</option>
+        {% endif %}
       </select>
     </div>
 
