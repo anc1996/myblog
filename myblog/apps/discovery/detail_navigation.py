@@ -228,10 +228,12 @@ def get_detail_navigation_and_recommendations(
     *,
     include_recommendations: bool = True,
     rec_limit: int = 4,
+    column_only: bool = False,
 ) -> dict[str, Any]:
     """
     查询当前公开详情页的「上一篇 / 下一篇」、章节连读及推荐。
     仅服务公开、已发布、未回收、非别名且命中当前正式 Revision 投影的页面。
+    column_only 只为没有完整系列的页面补充同父推荐，不查同标签或全站推荐。
     """
     empty = {"prev_page": None, "next_page": None, "recommendations": [], "series": None}
 
@@ -282,7 +284,7 @@ def get_detail_navigation_and_recommendations(
         series, series_prev, series_next = _get_detail_series(
             page, request, site=site, parent_path=parent_path, base_qs=base_qs, site_today=site_today,
         )
-        if series is not None and (not include_recommendations or rec_limit <= 0):
+        if series is not None and (column_only or not include_recommendations or rec_limit <= 0):
             return {**empty, "series": series, "prev_page": series_prev, "next_page": series_next}
 
         # 保留原有推荐范围；无完整系列时也保留原有的两条有界上下篇查询。
@@ -357,7 +359,7 @@ def get_detail_navigation_and_recommendations(
                     rec_rows.append(r)
 
             remaining = rec_limit - len(rec_rows)
-            if remaining > 0:
+            if not column_only and remaining > 0:
                 tag_ids = list(
                     PublishedSearchTag.objects.filter(document_id=current_doc["id"])
                     .values_list("tag_id", flat=True)
@@ -382,7 +384,7 @@ def get_detail_navigation_and_recommendations(
                         rec_rows.append(r)
 
             remaining = rec_limit - len(rec_rows)
-            if remaining > 0:
+            if not column_only and remaining > 0:
                 used_ids = excluded_ids | {int(r["page_id"]) for r in rec_rows}
                 site_rows = list(
                     eligible_docs.exclude(page_id__in=used_ids)

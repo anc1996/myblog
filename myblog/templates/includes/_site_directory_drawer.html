@@ -3,7 +3,7 @@
     <details class="site-dir-nojs" data-dir-fallback>
         <summary class="site-dir-trigger" aria-label="打开全站栏目目录">
             {% include "includes/_ui_icon.html" with name="folder-tree" %}
-            <span>目录</span>
+            <span>栏目</span>
         </summary>
         <div class="site-dir-fallback-panel" data-dir-tree-host>
             <nav class="site-dir-nav" aria-label="全站栏目目录">
@@ -15,13 +15,14 @@
             class="site-dir-trigger"
             data-dir-open
             aria-keyshortcuts="m"
-            title="打开全站目录 (M)"
+            aria-label="打开全站栏目目录"
+            title="打开全站栏目目录 (M)"
             aria-haspopup="dialog"
             aria-controls="site-directory-dialog"
             aria-expanded="false"
             hidden>
         {% include "includes/_ui_icon.html" with name="folder-tree" %}
-        <span>目录</span>
+        <span>栏目</span>
     </button>
 </div>
 {% endif %}

@@ -92,6 +92,7 @@
             .map(function (panel) { return panel.querySelector("[data-series-list]"); })
             .filter(Boolean);
         var sortButtons = Array.prototype.slice.call(shell.querySelectorAll("[data-series-sort-btn]"));
+        var progressRows = Array.prototype.slice.call(shell.querySelectorAll("[data-series-progress-row]"));
         var progressBars = Array.prototype.slice.call(shell.querySelectorAll("[data-series-progressbar]"));
         var progressTexts = Array.prototype.slice.call(shell.querySelectorAll("[data-series-progress-text]"));
 
@@ -124,6 +125,7 @@
 
         var state = {
             storageOk: true,
+            readAvailable: true,
             errorReason: "",
             readIds: new Set(),
             order: "asc",
@@ -222,12 +224,14 @@
         function syncReadUi() {
             var readInSeries = countReadInSeries(state.readIds);
             var isCurrentRead = state.readIds.has(currentPageId);
-            var progressLabel = "已学 " + readInSeries + "/" + seriesTotal;
+            var progressLabel = state.readAvailable
+                ? "本系列已读 " + readInSeries + "/" + seriesTotal + " 篇"
+                : "本地进度不可用";
 
             allLists.forEach(function (listEl) {
                 Array.prototype.slice.call(listEl.querySelectorAll("[data-series-item]")).forEach(function (li) {
                     var pid = parsePositiveInt(li.getAttribute("data-page-id"));
-                    var isRead = Boolean(pid && state.readIds.has(pid));
+                    var isRead = Boolean(state.readAvailable && pid && state.readIds.has(pid));
                     li.classList.toggle("is-read", isRead);
                     var mark = li.querySelector("[data-series-read-mark]");
                     if (mark) {
@@ -236,10 +240,20 @@
                 });
             });
 
+            progressRows.forEach(function (row) {
+                row.hidden = false;
+            });
+
             progressBars.forEach(function (bar) {
                 bar.max = seriesTotal;
-                bar.value = readInSeries;
-                bar.setAttribute("aria-valuetext", progressLabel + " 篇");
+                if (state.readAvailable) {
+                    bar.hidden = false;
+                    bar.value = readInSeries;
+                } else {
+                    bar.hidden = true;
+                    bar.value = 0;
+                }
+                bar.setAttribute("aria-valuetext", progressLabel);
             });
 
             progressTexts.forEach(function (el) {
@@ -251,19 +265,22 @@
             }
 
             if (toggleReadBtn) {
-                toggleReadBtn.classList.toggle("is-read", isCurrentRead);
-                toggleReadBtn.setAttribute("aria-pressed", isCurrentRead ? "true" : "false");
+                var activeRead = state.readAvailable && isCurrentRead;
+                toggleReadBtn.classList.toggle("is-read", activeRead);
+                toggleReadBtn.setAttribute("aria-pressed", activeRead ? "true" : "false");
             }
 
             if (toggleReadLabel) {
-                toggleReadLabel.textContent = isCurrentRead ? "已学完（点击取消）" : "标记本篇已学完";
+                toggleReadLabel.textContent = (state.readAvailable && isCurrentRead)
+                    ? "已读（取消标记）"
+                    : "标记本篇已读";
             }
 
             if (clearTriggerBtn) {
-                clearTriggerBtn.hidden = readInSeries === 0 || !state.storageOk;
+                clearTriggerBtn.hidden = !state.readAvailable || readInSeries === 0 || !state.storageOk;
             }
 
-            if (readInSeries === 0 && state.confirmingClear) {
+            if ((!state.readAvailable || readInSeries === 0) && state.confirmingClear) {
                 closeClearConfirm(toggleReadBtn);
             }
 
@@ -274,6 +291,7 @@
         function refreshFromStore() {
             var res = readStore();
             state.storageOk = res.ok;
+            state.readAvailable = res.ok;
             state.errorReason = res.ok ? "" : res.reason;
             state.readIds = res.ok ? res.ids : new Set();
             syncReadUi();
@@ -283,6 +301,7 @@
             var latest = readStore();
             if (!latest.ok) {
                 state.storageOk = false;
+                state.readAvailable = false;
                 state.errorReason = latest.reason;
                 state.readIds = new Set();
                 syncReadUi();
@@ -294,6 +313,7 @@
             var outcome = mutator(nextIds);
             if (outcome && outcome.error) {
                 state.storageOk = true;
+                state.readAvailable = true;
                 state.errorReason = outcome.error;
                 state.readIds = latest.ids;
                 syncReadUi();
@@ -305,6 +325,7 @@
             if (!writeRes.ok) {
                 // 写失败不谎报已保存：保持写前真实状态并提示
                 state.storageOk = writeRes.reason !== "unavailable";
+                state.readAvailable = true;
                 state.errorReason = writeRes.reason;
                 state.readIds = latest.ids;
                 syncReadUi();
@@ -313,6 +334,7 @@
             }
 
             state.storageOk = true;
+            state.readAvailable = true;
             state.errorReason = "";
             state.readIds = nextIds;
             syncReadUi();
@@ -417,7 +439,7 @@
             });
         });
 
-        // 文末标记/取消本篇已学完
+        // 文末标记/取消本篇已读
         if (toggleReadBtn) {
             toggleReadBtn.addEventListener("click", function () {
                 mutateReadStore(function (nextIds) {
@@ -433,8 +455,8 @@
                 }, function (nextIds) {
                     var readCount = countReadInSeries(nextIds);
                     return nextIds.has(currentPageId)
-                        ? "已标记本篇学完，当前已学 " + readCount + "/" + seriesTotal + " 篇"
-                        : "已取消本篇学完标记，当前已学 " + readCount + "/" + seriesTotal + " 篇";
+                        ? "已标记本篇已读，本系列已读 " + readCount + "/" + seriesTotal + " 篇"
+                        : "已取消本篇已读标记，本系列已读 " + readCount + "/" + seriesTotal + " 篇";
                 });
             });
         }

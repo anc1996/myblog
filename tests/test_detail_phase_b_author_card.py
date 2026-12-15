@@ -5,6 +5,7 @@ Phase B 详情页右侧作者名片卡、本月 SQL 热力图与「作者好文 
 from datetime import date, timedelta
 from pathlib import Path
 import re
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -17,9 +18,12 @@ from blog.models import BlogIndexPage, BlogPage, BlogPagePerson
 from comments.services import CommentService
 from content_blocks.rendering.detail import build_detail_presentation
 from content_lifecycle.recycle import RecycleService
+from discovery.models import PublishedSearchDocument
+from discovery.projection import project_page_to_discovery
 from guides.models import GuideIndexPage, GuidePage, GuidePageAuthor, GuideTopic
 from home.models import HomePage
-from people.models import Person, get_or_create_anonymous_person
+from people.models import LegacyAuthorAttribution, Person, get_or_create_anonymous_person
+from people.sidebar import build_author_sidebar_card
 from portfolio.models import PortfolioIndexPage, ProjectPage, ProjectPagePerson
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -110,32 +114,48 @@ class DetailPhaseBAuthorCardTests(TestCase):
         p.refresh_from_db()
         self.assertFalse(p.show_public_comments)
 
-    def test_anonymous_unlinked_suspended_and_preview_author_card_boundaries(self):
-        """系统佚名展示站点归档名片与日历（不认证、不开作者发言）；未绑定或停用账号不展示核验徽章；预览态不查名片"""
+    def test_anonymous_byline_keeps_profile_link_without_author_card_or_heatmap(self):
+        post = BlogPage(title="佚名文章", slug=f"anon-{uuid4().hex[:6]}", authored_on=timezone.localdate())
+        self.home.add_child(instance=post)
+        post.save_revision().publish()
+        post.refresh_from_db()
+        self.created_pages.append(post)
+        post.body = [("markdown", "示例正文")]
+
+        with patch("people.sidebar.build_author_sidebar_card", wraps=build_author_sidebar_card) as author_card:
+            response = post.serve(self.factory.get(post.url_path))
+            response.render()
+        author_card.assert_not_called()
+
+        detail = response.context_data["detail"]
+        self.assertTrue(detail["is_anonymous_fallback"])
+        self.assertIsNone(detail["author_card"])
+        self.assertEqual(
+            [(a["name"], a["url"], a["is_anonymous"]) for a in detail["authors"]],
+            [("佚名", "/authors/anonymous/", True)],
+        )
+        self.assertContains(response, 'href="/authors/anonymous/" class="author-badge')
+        self.assertNotContains(response, 'aria-label="作者名片"')
+        self.assertNotContains(response, "author-heatmap-box")
+
+        for flag in ("is_preview", "in_preview_panel"):
+            with self.subTest(flag=flag):
+                request = self.factory.get(post.url_path)
+                setattr(request, flag, True)
+                preview = build_detail_presentation(post, request)
+                self.assertFalse(preview["is_anonymous_fallback"])
+                self.assertIsNone(preview["column_reading"])
+                self.assertIsNone(preview["author_card"])
+                self.assertTrue(preview["authors"][0]["is_anonymous"])
+
+    def test_suspended_author_keeps_card_without_verification_and_preview_skips_card(self):
+        """绑定停用账号不等于匿名；后台预览依然不展示作者卡。"""
         User = get_user_model()
         u_suspended = User.objects.create_user(
             username=f"susp_{uuid4().hex[:6]}",
             password="StrongPass123!",
             is_active=False,
         )
-        today = timezone.localdate()
-        p_anon_post = BlogPage(title="佚名文章", slug=f"anon-{uuid4().hex[:6]}", authored_on=today)
-        self.home.add_child(instance=p_anon_post)
-        p_anon_post.save_revision().publish()
-        p_anon_post.refresh_from_db()
-        self.created_pages.append(p_anon_post)
-
-        d_anon = build_detail_presentation(p_anon_post, self.factory.get(p_anon_post.url_path))
-        anon_card = d_anon["author_card"]
-        self.assertIsNotNone(anon_card)
-        self.assertTrue(anon_card["is_anonymous"])
-        self.assertEqual(anon_card["role_label"], "站点归档 · 未单独署名")
-        self.assertEqual(anon_card["articles_tab_label"], "归档文章")
-        self.assertFalse(anon_card["is_verified"])
-        self.assertFalse(anon_card["show_comments_tab"])
-        self.assertGreaterEqual(anon_card["heatmap"]["month_total"], 1)
-
-        # 未绑定作者与停用账号作者均不展示核验与发言 Tab
         person_susp = Person.objects.create(
             name="停用绑定作者",
             bio="架构师",
@@ -150,6 +170,8 @@ class DetailPhaseBAuthorCardTests(TestCase):
         self.created_pages.append(post)
 
         d_susp = build_detail_presentation(post, self.factory.get(post.url_path))
+        self.assertFalse(d_susp["is_anonymous_fallback"])
+        self.assertIsNone(d_susp["column_reading"])
         self.assertIsNotNone(d_susp["author_card"])
         self.assertFalse(d_susp["author_card"]["is_anonymous"])
         self.assertFalse(d_susp["author_card"]["is_verified"])
@@ -158,6 +180,39 @@ class DetailPhaseBAuthorCardTests(TestCase):
         prev_req = self.factory.get(post.url_path)
         prev_req.is_preview = True
         self.assertIsNone(build_detail_presentation(post, prev_req)["author_card"])
+
+    def test_unlinked_historical_author_named_anonymous_and_mixed_byline_keep_author_card(self):
+        # 显示名相同不代表系统匿名；核准只绑定该正式 Revision。
+        person = Person.objects.create(name="佚名", slug="unlinked-legacy-author")
+        post = BlogPage(title="历史核准作者文章", slug=f"legacy-{uuid4().hex[:6]}")
+        self.home.add_child(instance=post)
+        post.save_revision().publish()
+        post.refresh_from_db()
+        self.created_pages.append(post)
+        LegacyAuthorAttribution.objects.create(page_id=post.pk, revision_id=post.live_revision_id, person=person)
+        project_page_to_discovery(post)
+
+        request = self.factory.get(post.url_path)
+
+        def assert_real_author(detail):
+            self.assertFalse(detail["is_anonymous_fallback"])
+            self.assertIsNone(detail["column_reading"])
+            self.assertIsNotNone(detail["author_card"])
+            self.assertEqual(detail["author_card"]["slug"], person.slug)
+            self.assertFalse(detail["author_card"]["is_verified"])
+
+        historical = build_detail_presentation(post, request)
+        self.assertEqual([a["is_anonymous"] for a in historical["authors"]], [False])
+        assert_real_author(historical)
+
+        # 投影若混入了系统匿名行，仍须采用其中的真实作者，即使匿名署名排在第一位。
+        anon = get_or_create_anonymous_person()
+        authors = PublishedSearchDocument.objects.get(page_id=post.pk, index_generation=1).search_authors
+        authors.update(sort_order=1)
+        authors.create(role="anonymous", person_id=anon.pk, author_name=anon.name, author_slug=anon.slug)
+        mixed = build_detail_presentation(post, request)
+        self.assertEqual([a["is_anonymous"] for a in mixed["authors"]], [True, False])
+        assert_real_author(mixed)
 
     def test_multi_author_heatmap_and_cross_type_recent_articles(self):
         """多作者主笔优先去重、本月热力图排除审校/未来/上月，作者好文支持跨类型且排除当前页"""

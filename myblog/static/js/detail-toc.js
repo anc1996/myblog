@@ -1072,7 +1072,7 @@
         function getLeftSidebarLabel() {
             if (hasToc && hasSeries) return "左侧导航";
             if (hasSeries) return seriesLabel;
-            return "目录";
+            return "本文大纲";
         }
 
         function notifyLeftPanelVisible(panelName, scrollContainer) {
@@ -1230,8 +1230,8 @@
 
             function toggleLeftToc(report) {
                 var next;
-                var announceCollapsed = "已收起" + (hasToc && !hasSeries ? "左侧目录" : leftLabel);
-                var announceExpanded = "已展开" + (hasToc && !hasSeries ? "左侧目录" : leftLabel);
+                var announceCollapsed = "已收起" + leftLabel;
+                var announceExpanded = "已展开" + leftLabel;
                 if (isNarrowViewport()) {
                     if (!dialog || typeof dialog.showModal !== "function") return;
                     if (dialog.open) {
@@ -1534,10 +1534,10 @@
             if (!shortcuts) return;
             var leftShortcutLabel = hasToc && hasSeries
                 ? "切换左侧导航"
-                : (hasSeries ? "切换" + seriesLabel : "切换左侧目录");
+                : (hasSeries ? "切换" + seriesLabel : "切换本文大纲");
             var leftShortcutDesc = hasToc && hasSeries
-                ? "收起或展开目录与" + seriesLabel
-                : (hasSeries ? "收起或展开" + seriesLabel : "收起或展开目录大纲");
+                ? "收起或展开本文大纲与" + seriesLabel
+                : (hasSeries ? "收起或展开" + seriesLabel : "收起或展开本文大纲");
             shortcuts.setPageContext({ type: "detail", detailStats: { tocCount: targetIds.length } });
             [
                 {
@@ -1563,13 +1563,13 @@
                 },
                 {
                     id: "detail-next-section", keys: ["j"], displayKeys: ["j"], group: "navigation", order: 10,
-                    label: "下一节目录标题", description: "从当前阅读位置跳到下一节",
+                    label: "下一节大纲标题", description: "从当前阅读位置跳到下一节",
                     when: function () { return targets.length > 0; },
                     handler: function () { jumpSection(1); },
                 },
                 {
                     id: "detail-prev-section", keys: ["k"], displayKeys: ["k"], group: "navigation", order: 20,
-                    label: "上一节目录标题", description: "从当前阅读位置跳到上一节",
+                    label: "上一节大纲标题", description: "从当前阅读位置跳到上一节",
                     when: function () { return targets.length > 0; },
                     handler: function () { jumpSection(-1); },
                 },

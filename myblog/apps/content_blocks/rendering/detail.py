@@ -494,6 +494,45 @@ def _build_toc_tree(flat_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return roots
 
 
+def _build_column_reading(nav_data: dict[str, Any]) -> dict[str, Any] | None:
+    """只重组已查出的同父目标，不查询数据库，也不改变完整系列。"""
+    series = nav_data["series"]
+    next_page = nav_data["next_page"]
+    prev_page = nav_data["prev_page"]
+    primary = next_page or prev_page
+    items = []
+    title = "同栏阅读"
+    parent_url = parent_label = ""
+
+    if series is not None:
+        title = "同栏连读" if series["parent_is_index"] else "系列阅读"
+        parent_url = series["parent_url"]
+        parent_label = series["parent_link_label"]
+        excluded_ids = {series["current_page_id"]}
+        if primary:
+            excluded_ids.add(primary["page_id"])
+        current_position = series["current_position"]
+        for item in sorted(series["items"], key=lambda item: abs(item["position"] - current_position)):
+            if item["page_id"] not in excluded_ids:
+                items.append(item)
+                excluded_ids.add(item["page_id"])
+                if len(items) == 3:
+                    break
+    else:
+        items = [item for item in nav_data["recommendations"] if item["source"] == "column"][:3]
+
+    if primary is None and not items:
+        return None
+    return {
+        "title": title,
+        "primary": primary,
+        "primary_label": "下一篇" if next_page else "上一篇" if prev_page else "",
+        "items": items,
+        "parent_url": parent_url,
+        "parent_label": parent_label,
+    }
+
+
 def build_detail_presentation(page: Any, request: Any = None, *, body_field: str = "body") -> dict[str, Any]:
     """
     单次遍历并渲染页面主体 StreamField，输出：
@@ -620,13 +659,17 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     ]
     tag_links = resolve_tag_links(page, request)
     authors = _resolve_author_badges(page, request, is_preview=is_preview)
+    is_anonymous_fallback = (
+        not is_preview
+        and bool(authors)
+        and all(a.get("is_anonymous") is True for a in authors)
+    )
 
     announcement = None
     author_card = None
     nav_data = {"prev_page": None, "next_page": None, "recommendations": [], "series": None}
     if not is_preview:
         from discovery.detail_navigation import get_detail_navigation_and_recommendations
-        from people.sidebar import build_author_sidebar_card
         from site_settings.models import SiteAnnouncementSettings
 
         try:
@@ -639,20 +682,25 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
                 page,
                 request,
                 include_recommendations=(announcement is None),
-                rec_limit=4,
+                rec_limit=3 if is_anonymous_fallback else 4,
+                column_only=is_anonymous_fallback and announcement is None,
             )
         except Exception:
             pass
-        try:
-            author_card = build_author_sidebar_card(page, request)
-        except Exception:
-            pass
+        if not is_anonymous_fallback:
+            from people.sidebar import build_author_sidebar_card
+
+            try:
+                author_card = build_author_sidebar_card(page, request)
+            except Exception:
+                pass
 
     prev_page = nav_data["prev_page"]
     next_page = nav_data["next_page"]
     series = nav_data["series"]
-    recommendations = nav_data["recommendations"] if announcement is None else []
-    has_right_sidebar = bool(author_card or tag_links or announcement or recommendations)
+    column_reading = _build_column_reading(nav_data) if is_anonymous_fallback else None
+    recommendations = nav_data["recommendations"] if announcement is None and not is_anonymous_fallback else []
+    has_right_sidebar = bool(author_card or column_reading or tag_links or announcement or recommendations)
 
     # 直接公开下级内容计数与 ?view=children 入口（仅公开、非预览、非别名、无访问限制树展示）
     direct_child_count = 0
@@ -718,12 +766,14 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "authors": authors,
         "tag_links": tag_links,
         "is_preview": is_preview,
+        "is_anonymous_fallback": is_anonymous_fallback,
         "prev_page": prev_page,
         "next_page": next_page,
         "has_prev_next": bool(prev_page or next_page),
         "announcement": announcement,
         "recommendations": recommendations,
         "author_card": author_card,
+        "column_reading": column_reading,
         "has_right_sidebar": has_right_sidebar,
         "direct_child_count": direct_child_count,
         "direct_child_count_label": direct_child_count_label,

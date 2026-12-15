@@ -10,11 +10,12 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
 from django.utils import timezone
 from wagtail.models import Page, PageViewRestriction, Site
 
-from blog.models import BlogIndexPage, BlogPage
+from blog.models import BlogIndexPage, BlogPage, BlogPagePerson
 from comments.services import CommentService
 from comments.wagtail_hooks import CommentIndexView
 from content_blocks.rendering.detail import build_detail_presentation
@@ -22,6 +23,7 @@ from content_lifecycle.recycle import RecycleService
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchDocument
 from guides.models import GuideIndexPage, GuidePage, GuideTopic
 from home.models import HomePage
+from people.models import Person
 from site_settings.models import SiteAnnouncementSettings
 from taxonomy.models import TagIndexPage
 
@@ -193,6 +195,7 @@ class DetailPhaseASidebarTests(TestCase):
 
             # Site B 文章
             post_b = BlogPage(title="B站文章", slug=f"pb-{uuid4().hex[:6]}", authored_on=date(2026, 11, 21))
+            post_b.authors = [BlogPagePerson(person=Person.objects.create(name="B 站作者"), role="primary_author")]
             home_b.add_child(instance=post_b)
             post_b.tags.add("CrossTag")
             post_b.save_revision().publish()
@@ -224,6 +227,7 @@ class DetailPhaseASidebarTests(TestCase):
 
         # 同栏 3 篇 + 跨栏同标签 2 篇（总共超过当前+上下篇，验证去重与同标签补齐）
         p1 = BlogPage(title="主文章", slug=f"main-{uuid4().hex[:6]}", authored_on=date(2026, 11, 20))
+        p1.authors = [BlogPagePerson(person=Person.objects.create(name="推荐测试作者"), role="primary_author")]
         col.add_child(instance=p1)
         p1.tags.add("Django")
         p1.save_revision().publish()
@@ -340,6 +344,7 @@ class DetailPhaseASidebarTests(TestCase):
         self.created_pages.append(col)
 
         solo_post = BlogPage(title="孤立无标签文章", slug=f"solo-{uuid4().hex[:6]}", authored_on=date(2026, 11, 20))
+        solo_post.authors = [BlogPagePerson(person=Person.objects.create(name="全站推荐作者"), role="primary_author")]
         col.add_child(instance=solo_post)
         solo_post.save_revision().publish()
         solo_post.refresh_from_db()
@@ -384,3 +389,50 @@ class DetailPhaseASidebarTests(TestCase):
             r'(?s)<li class="next">.*?</li>\s*<li class="comment-pagination__jump">\s*'
             r'<form method="get"[^>]+class="comment-page-jump-form"',
         )
+
+    def test_anonymous_column_never_fills_missing_slots_with_cross_column_articles(self):
+        column = BlogIndexPage(title="孤立栏目", slug="ux05-isolated-column")
+        self.home.add_child(instance=column)
+        column.save_revision().publish()
+        self.created_pages.append(column)
+
+        def publish(parent, slug, authored_on, *, tag=None):
+            parent.refresh_from_db()
+            post = BlogPage(title=slug, slug=slug, authored_on=authored_on)
+            parent.add_child(instance=post)
+            if tag:
+                post.tags.add(tag)
+            post.save_revision().publish()
+            post.refresh_from_db()
+            self.created_pages.append(post)
+            return post
+
+        main = publish(column, "ux05-anonymous", date(2026, 11, 20), tag="SharedTopic")
+        publish(self.home, "ux05-shared-tag", date(2026, 11, 22), tag="SharedTopic")
+        publish(self.home, "ux05-site-fallback", date(2026, 11, 23))
+        request = self.factory.get(main.url_path, HTTP_HOST=self.site.hostname)
+
+        solo = build_detail_presentation(main, request)
+        self.assertTrue(solo["is_anonymous_fallback"])
+        self.assertIsNone(solo["series"])
+        self.assertIsNone(solo["column_reading"])
+        self.assertEqual(solo["recommendations"], [])
+        self.assertTrue(solo["has_right_sidebar"])  # 只有标签，不能误删其他右栏内容。
+        solo_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": solo})
+        self.assertNotIn("detail-side-column-reading", solo_html)
+        self.assertNotIn("detail-side-recs", solo_html)
+
+        neighbor = publish(column, "ux05-column-neighbor", date(2026, 11, 21))
+        grouped = build_detail_presentation(main, request)
+        self.assertEqual(grouped["recommendations"], [])
+        card = grouped["column_reading"]
+        self.assertIsNotNone(card)
+        self.assertEqual(card["title"], "同栏连读")
+        self.assertEqual(card["primary"]["page_id"], neighbor.pk)
+        self.assertEqual(card["items"], [])
+        grouped_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": grouped})
+        self.assertIn('aria-label="同栏连读"', grouped_html)
+        self.assertIn(f'href="{card["primary"]["url"]}" class="detail-cr-primary"', grouped_html)
+        self.assertNotIn("detail-side-recs", grouped_html)
+        self.assertNotIn("ux05-shared-tag", grouped_html)
+        self.assertNotIn("ux05-site-fallback", grouped_html)

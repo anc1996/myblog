@@ -223,6 +223,65 @@ class DetailShellAndTocTests(TestCase):
             for tp in existing_tags_pages:
                 tp.save_revision().publish()
 
+    def test_left_sidebar_combinations_and_series_position_are_independent_of_read_progress(self):
+        def publish(parent, model, slug):
+            parent.refresh_from_db()
+            page = parent.add_child(instance=model(title=slug, slug=slug))
+            page.save_revision().publish()
+            page.refresh_from_db()
+            self.created_pages.append(page)
+            return page
+
+        series_column = publish(self.home, BlogIndexPage, "ux05-series")
+        first = publish(series_column, BlogPage, "ux05-first")
+        last = publish(series_column, BlogPage, "ux05-last")
+        outline_column = publish(self.home, BlogIndexPage, "ux05-outline-column")
+        outline = publish(outline_column, BlogPage, "ux05-outline")
+        plain_column = publish(self.home, BlogIndexPage, "ux05-plain-column")
+        plain = publish(plain_column, BlogPage, "ux05-plain")
+
+        for page, has_toc, has_series, position in (
+            (first, True, True, 1),
+            (outline, True, False, None),
+            (last, False, True, 2),
+            (plain, False, False, None),
+        ):
+            with self.subTest(page=page.slug):
+                # 正文在内存构造；发布投影与系列仍来自真实的 Wagtail 树。
+                page.body = [("markdown", "## 示例小节\n示例正文" if has_toc else "示例正文")]
+                response = page.serve(self.factory.get(page.url_path, HTTP_HOST=self.site.hostname))
+                response.render()
+                detail = response.context_data["detail"]
+                self.assertEqual(detail["has_toc"], has_toc)
+                self.assertEqual(detail["has_series"], has_series)
+                self.assertEqual(detail["has_left_sidebar"], has_toc or has_series)
+
+                for hook, visible in {
+                    'id="detail-toc-aside"': has_toc or has_series,
+                    'id="detail-toc-dialog"': has_toc or has_series,
+                    'data-toc-open': has_toc or has_series,
+                    'data-left-panel="toc"': has_toc,
+                    'data-left-panel="series"': has_series,
+                    'aria-label="本文大纲"': has_toc,
+                    'data-left-tablist="desktop"': has_toc and has_series,
+                    'data-left-tablist="drawer"': has_toc and has_series,
+                    'id="detail-series-completion"': has_series,
+                    "data-series-progressbar": has_series,
+                }.items():
+                    (self.assertContains if visible else self.assertNotContains)(response, hook)
+
+                if has_series:
+                    self.assertContains(response, f"第 {position} 篇，共 2 篇")
+                    # 到了末篇也不表示前文都已读；服务端不按章节位置推断本地进度。
+                    self.assertContains(response, "本系列已读 0/2 篇")
+                    self.assertNotContains(response, "本系列已读 2/2 篇")
+                    self.assertContains(response, "标记本篇已读")
+                    self.assertNotContains(response, "已学")
+                elif not has_toc:
+                    self.assertFalse(detail["has_right_sidebar"])
+                    self.assertNotContains(response, 'id="detail-right-aside"')
+                    self.assertNotContains(response, "detail-side-column-reading")
+
     def test_guide_step_compat_and_preview_target_self(self):
         """GuidePage 兼容 #step-<编号> 锚点（含重复编号去重），预览态目录链接显式 target="_self" """
         topic = GuideTopic.objects.create(name=f"Topic-{uuid4().hex[:6]}", slug=f"t-{uuid4().hex[:6]}")

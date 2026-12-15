@@ -1,0 +1,52 @@
+{% if detail.column_reading %}
+{% with cr=detail.column_reading %}
+<section class="detail-side-card detail-side-column-reading" aria-label="{{ cr.title|default:'同栏阅读' }}">
+    <h2 class="detail-side-heading">
+        {% include "includes/_ui_icon.html" with name="book" %}
+        <span>{{ cr.title|default:"同栏阅读" }}</span>
+    </h2>
+
+    {% if cr.primary %}
+    <a href="{{ cr.primary.url }}" class="detail-cr-primary">
+        <span class="detail-cr-primary-head">
+            <span class="detail-cr-primary-label">{{ cr.primary_label|default:"继续阅读" }}</span>
+            {% if cr.primary.position %}
+            <span class="detail-cr-primary-pos">第 {{ cr.primary.position }} 篇</span>
+            {% endif %}
+        </span>
+        <span class="detail-cr-primary-body">
+            <span class="detail-cr-primary-title">{{ cr.primary.title }}</span>
+            <span class="detail-cr-primary-arrow" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-right" %}</span>
+        </span>
+    </a>
+    {% endif %}
+
+    {% if cr.items %}
+    <div class="detail-cr-related">
+        <p class="detail-cr-subhead">相关章节</p>
+        <ol class="detail-cr-list">
+            {% for item in cr.items|slice:":3" %}
+            <li class="detail-cr-item">
+                <a href="{{ item.url }}" class="detail-cr-item-link">
+                    {% if item.position %}
+                    <span class="detail-cr-num" aria-hidden="true">{{ item.position|stringformat:"02d" }}</span>
+                    {% endif %}
+                    <span class="detail-cr-item-title">{{ item.title }}</span>
+                </a>
+            </li>
+            {% endfor %}
+        </ol>
+    </div>
+    {% endif %}
+
+    {% if cr.parent_url %}
+    <div class="detail-cr-footer">
+        <a href="{{ cr.parent_url }}" class="detail-cr-parent-link">
+            <span>{{ cr.parent_label|default:"查看全部章节" }}</span>
+            {% include "includes/_ui_icon.html" with name="chevron-right" %}
+        </a>
+    </div>
+    {% endif %}
+</section>
+{% endwith %}
+{% endif %}

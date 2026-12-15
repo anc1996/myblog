@@ -85,6 +85,34 @@ class DetailSeriesTests(TestCase):
         self.assertEqual(nav["prev_page"]["page_id"], page_61.pk)
         self.assertIsNone(nav["next_page"])
 
+        for current, primary, label, extras in (
+            (first, second, "下一篇", [last, page_61, pages[-1]]),
+            (last, page_61, "上一篇", pages[-3:][::-1]),
+        ):
+            with self.subTest(page=current.slug):
+                detail = build_detail_presentation(current, self.request())
+                self.assertTrue(detail["is_anonymous_fallback"])
+                self.assertIsNone(detail["series"])
+                self.assertFalse(detail["has_left_sidebar"])
+                self.assertTrue(detail["has_right_sidebar"])
+                self.assertEqual(detail["recommendations"], [])
+                card = detail["column_reading"]
+                self.assertEqual(card["title"], "同栏阅读")
+                self.assertEqual(card["primary"]["page_id"], primary.pk)
+                self.assertEqual(card["primary_label"], label)
+                self.assertEqual([item["page_id"] for item in card["items"]], [page.pk for page in extras])
+                self.assertEqual([item["source"] for item in card["items"]], ["column"] * 3)
+
+        # 公告关闭补充查询，但不取消已经算出的同父主跳转。
+        SiteAnnouncementSettings.objects.create(site=self.site, is_enabled=True, title="Announcement")
+        detail = build_detail_presentation(first, self.request())
+        self.assertIsNotNone(detail["announcement"])
+        self.assertIsNone(detail["series"])
+        self.assertEqual(detail["recommendations"], [])
+        card = detail["column_reading"]
+        self.assertEqual(card["primary"]["page_id"], second.pk)
+        self.assertEqual(card["items"], [])
+
     def test_mixed_types_same_day_sort_and_non_circular_neighbors(self):
         late = self.chapter("written-later", authored_on=self.authored_on + timedelta(days=1))
         first = self.chapter("written-first")
@@ -124,6 +152,43 @@ class DetailSeriesTests(TestCase):
                             {key: neighbor[key] for key in ("page_id", "title", "url")},
                         )
 
+    def test_anonymous_series_right_card_uses_nearest_items_and_never_wraps(self):
+        pages = [self.chapter(f"chapter-{i}") for i in range(1, 7)]
+        for index, primary, label, extras in (
+            (0, 1, "下一篇", (2, 3, 4)),
+            (2, 3, "下一篇", (1, 0, 4)),
+            (5, 4, "上一篇", (3, 2, 1)),
+        ):
+            with self.subTest(page=pages[index].slug):
+                detail = build_detail_presentation(pages[index], self.request())
+                self.assertTrue(detail["is_anonymous_fallback"])
+                self.assertIsNone(detail["author_card"])
+                self.assertEqual(detail["recommendations"], [])
+                self.assertTrue(detail["has_right_sidebar"])
+                series = detail["series"]
+                card = detail["column_reading"]
+                self.assertEqual(card, {
+                    "title": "同栏连读",
+                    "primary": detail["next_page"] or detail["prev_page"],
+                    "primary_label": label,
+                    "items": [series["items"][i] for i in extras],
+                    "parent_url": series["parent_url"],
+                    "parent_label": series["parent_link_label"],
+                })
+                self.assertEqual(card["primary"]["page_id"], pages[primary].pk)
+
+    def test_column_only_navigation_runs_no_recommendation_queries_for_full_series(self):
+        first = self.chapter("first")
+        self.chapter("second")
+        request = self.request()
+        baseline = self.nav(first, request=request)
+        with CaptureQueriesContext(connection) as without_recommendations:
+            self.assertEqual(self.nav(first, request=request), baseline)
+        with CaptureQueriesContext(connection) as column_only:
+            actual = get_detail_navigation_and_recommendations(first, request, rec_limit=3, column_only=True)
+        self.assertEqual(actual, baseline)
+        self.assertEqual(len(column_only), len(without_recommendations))
+
     def test_article_parent_link_uses_child_policy_only_if_it_covers_all_series_types(self):
         parent = self.chapter("container")
         first = self.chapter("first", parent=parent)
@@ -134,6 +199,10 @@ class DetailSeriesTests(TestCase):
             self.assertEqual(series["series_label"], "本系列")
             self.assertEqual(series["parent_url"], "/series-column/container/?view=children")
             self.assertEqual(series["parent_link_label"], "返回上级列表")
+            card = build_detail_presentation(first, self.request())["column_reading"]
+            self.assertEqual(card["title"], "系列阅读")
+            self.assertEqual(card["parent_url"], series["parent_url"])
+            self.assertEqual(card["parent_label"], series["parent_link_label"])
             self.chapter("mixed", parent=parent, model=ProjectPage)
             series = self.nav(first)["series"]
             self.assertEqual(series["parent_url"], "/series-column/container/")
@@ -149,6 +218,8 @@ class DetailSeriesTests(TestCase):
         self.assertFalse(detail["has_toc"])
         self.assertTrue(detail["has_series"])
         self.assertTrue(detail["has_left_sidebar"])
+        self.assertEqual(detail["column_reading"]["title"], "同栏连读")
+        self.assertEqual(detail["column_reading"]["primary"], detail["next_page"])
 
     def test_preview_flags_skip_navigation_and_keep_toc_only(self):
         first = self.chapter("first")

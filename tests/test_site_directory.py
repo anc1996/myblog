@@ -515,6 +515,22 @@ class SiteDirectoryTreeTests(TestCase):
         self.assertIn('class="site-dir-count">1</span>', home_html)
         self.assertIn('href="/feeds/"', home_html)
 
+        # 全站入口显示「栏目」而非「目录」；标题、快捷键和 dialog 关联一起保留。
+        post_response = self.client.get(post.url)
+        self.assertEqual(post_response.status_code, 200)
+        post_header = re.search(r'<header class="site-header">.*?</header>', post_response.content.decode("utf-8"), re.S)
+        self.assertIsNotNone(post_header)
+        for shared_header in (header_html, post_header.group(0)):
+            trigger = re.search(r'<button\b[^>]*\bdata-dir-open\b[^>]*>.*?</button>', shared_header, re.S)
+            fallback = re.search(r'<summary\b[^>]*class="site-dir-trigger"[^>]*>.*?</summary>', shared_header, re.S)
+            self.assertIsNotNone(trigger)
+            self.assertIsNotNone(fallback)
+            for entry in (trigger.group(0), fallback.group(0)):
+                self.assertIn("<span>栏目</span>", entry)
+                self.assertIn('aria-label="打开全站栏目目录"', entry)
+            self.assertIn('aria-keyshortcuts="m"', trigger.group(0))
+            self.assertIn('aria-controls="site-directory-dialog"', trigger.group(0))
+
         # 首页精确匹配激活，作者专栏不激活
         self.assertRegex(header_html, r'<a href="/"[^>]*class="nav-link is-active"[^>]*aria-current="page"')
         self.assertNotRegex(header_html, r'<a href="/authors/"[^>]*class="nav-link is-active"')

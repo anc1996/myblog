@@ -4,7 +4,7 @@
         <h2 class="detail-right-heading">
             {% include "includes/_ui_icon.html" with name="panel-right-open" %}
             <span>页面信息</span>
-            <span class="detail-right-mobile-hint">· 作者 / 标签 / 推荐</span>
+            <span class="detail-right-mobile-hint">{% if detail.is_anonymous_fallback %}· 阅读 / 标签 / 公告{% else %}· 作者 / 标签 / 推荐{% endif %}</span>
         </h2>
         <button
             type="button"
@@ -21,7 +21,13 @@
         </button>
     </div>
     <div class="detail-right-body" id="detail-right-body">
-    {% include "detail/_detail_author_card.html" %}
+    {% if detail.is_anonymous_fallback %}
+        {% if detail.column_reading %}
+        {% include "detail/_detail_column_reading.html" %}
+        {% endif %}
+    {% else %}
+        {% include "detail/_detail_author_card.html" %}
+    {% endif %}
 
     {% if detail.tag_links %}
     <section class="detail-side-card detail-side-tags" aria-label="本文标签">
@@ -51,27 +57,29 @@
         {% endif %}
     </section>
     {% elif detail.recommendations %}
-    <section class="detail-side-card detail-side-recs" aria-label="同栏与相关推荐">
-        <h2 class="detail-side-heading">
-            {% include "includes/_ui_icon.html" with name="compass" %}
-            <span>更多推荐</span>
-        </h2>
-        <ul class="detail-rec-list">
-            {% for rec in detail.recommendations %}
-            <li class="detail-rec-item">
-                <a href="{{ rec.url }}" class="detail-rec-link">
-                    <span class="detail-rec-title">{{ rec.title }}</span>
-                    <span class="detail-rec-meta">
-                        <span>{{ rec.type_label }} · {{ rec.authored_on|date:"Y-m-d" }}</span>
-                        {% if rec.source == "tag" or rec.source == "site" %}
-                        <span class="detail-rec-badge">{{ rec.source_label }}</span>
-                        {% endif %}
-                    </span>
-                </a>
-            </li>
-            {% endfor %}
-        </ul>
-    </section>
+        {% if not detail.is_anonymous_fallback or not detail.column_reading %}
+        <section class="detail-side-card detail-side-recs" aria-label="同栏与相关推荐">
+            <h2 class="detail-side-heading">
+                {% include "includes/_ui_icon.html" with name="compass" %}
+                <span>更多推荐</span>
+            </h2>
+            <ul class="detail-rec-list">
+                {% for rec in detail.recommendations %}
+                <li class="detail-rec-item">
+                    <a href="{{ rec.url }}" class="detail-rec-link">
+                        <span class="detail-rec-title">{{ rec.title }}</span>
+                        <span class="detail-rec-meta">
+                            <span>{{ rec.type_label }} · {{ rec.authored_on|date:"Y-m-d" }}</span>
+                            {% if rec.source == "tag" or rec.source == "site" %}
+                            <span class="detail-rec-badge">{{ rec.source_label }}</span>
+                            {% endif %}
+                        </span>
+                    </a>
+                </li>
+                {% endfor %}
+            </ul>
+        </section>
+        {% endif %}
     {% endif %}
     </div>
     <div class="detail-right-sentinel" data-right-sentinel aria-hidden="true"></div>

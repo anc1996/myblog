@@ -297,7 +297,7 @@
         function bindDirShortcut(shortcuts) {
             shortcuts.register({
                 id: "open-site-directory", keys: ["m"], displayKeys: ["M"], scope: "global", group: "global",
-                label: "打开全站目录", order: 20,
+                label: "打开全站栏目目录", order: 20,
                 when: function () { return openBtn.isConnected && !openBtn.hidden; },
                 handler: function () { openBtn.click(); },
             });

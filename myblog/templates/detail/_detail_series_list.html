@@ -23,17 +23,6 @@
             </button>
             {% endif %}
         </div>
-        {% if variant != "nojs" %}
-        <div class="detail-series-progress-row" data-series-progress-row>
-            <progress class="detail-series-progress"
-                      value="0"
-                      max="{{ detail.series.total }}"
-                      aria-label="{{ detail.series.series_label }}阅读进度"
-                      aria-valuetext="已学 0/{{ detail.series.total }} 篇"
-                      data-series-progressbar></progress>
-            <span class="detail-series-progress-text" data-series-progress-text>已学 0/{{ detail.series.total }}</span>
-        </div>
-        {% endif %}
     </div>
     <nav class="detail-series-nav" aria-label="{{ detail.series.series_label }}列表">
         <ol class="detail-series-list" data-series-list>
@@ -51,7 +40,7 @@
                     <span class="detail-series-title">{{ item.title }}</span>
                     <span class="detail-series-read-mark" data-series-read-mark hidden>
                         {% include "includes/_ui_icon.html" with name="check" %}
-                        <span class="sr-only">已学完</span>
+                        <span class="sr-only">已读</span>
                     </span>
                 </a>
             </li>
