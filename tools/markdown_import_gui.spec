@@ -7,6 +7,7 @@ APPS_DIR = PROJECT_ROOT / "myblog" / "apps"
 
 hiddenimports = [
     "tools.markdown_import",
+    "tools.markdown_import.batch",
     "tools.markdown_import.client",
     "tools.markdown_import.scanner",
     "tools.markdown_import.templates",

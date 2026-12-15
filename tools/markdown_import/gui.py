@@ -18,12 +18,190 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 import webbrowser
 
-from .client import MarkdownImportClient
+from .batch import BatchItemResult, ImportBatch, ImportState, normalize_source_path
+from .client import (
+    MarkdownImportClient,
+    SafeImportError,
+    load_session_checkpoint,
+    sanitize_base_url,
+    sanitize_text,
+)
 from .scanner import ScannedMarkdownSource, list_root_markdown_files, scan_markdown_source
 from .templates import render_front_matter_template
 
 CONFIG_PATH = Path.home() / ".myblog-markdown-importer.json"
 AUTO_TEMPLATE_LABEL = "自动继承（按栏目 / 页面类型默认）"
+
+_STATE_LABELS: dict[ImportState, str] = {
+    ImportState.PENDING: "待导入",
+    ImportState.RUNNING: "导入中",
+    ImportState.SUCCEEDED: "成功",
+    ImportState.FAILED: "失败",
+    ImportState.UNKNOWN: "待核对",
+}
+
+_STAGE_LABELS: dict[str, str] = {
+    "scan": "本地扫描",
+    "preflight": "服务端预检",
+    "create_job": "创建导入作业",
+    "upload": "上传附件",
+    "commit": "提交创建草稿",
+    "reconcile": "核对原作业",
+}
+
+
+def _safe_config_site_url(raw_url: object) -> str:
+    """清洗配置文件中的站点地址，剥离可能夹带的凭据与查询串。"""
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        return sanitize_base_url(raw)
+    except ValueError:
+        return ""
+
+
+def load_initial_batch_item(
+    source_path: str | Path,
+    client: MarkdownImportClient | None = None,
+) -> BatchItemResult:
+    """按本地断点初始化单篇批次记录；已有未完成断点时还原为待核对状态。"""
+    if client is not None:
+        return client.load_item(source_path)
+    item = BatchItemResult(str(source_path), Path(source_path).name)
+    try:
+        checkpoint = load_session_checkpoint(Path(item.source_path))
+    except SafeImportError as exc:
+        item.state = ImportState.UNKNOWN if exc.outcome_unknown else ImportState.FAILED
+        item.stage = exc.stage
+        item.error_code = exc.error_code
+        item.safe_reason = sanitize_text(exc.safe_reason)
+        item.safe_hint = sanitize_text(exc.safe_hint)
+        item.retryable = exc.retryable
+        return item
+    if checkpoint:
+        item.state = ImportState.UNKNOWN
+        stage = checkpoint.get("stage")
+        item.stage = stage if isinstance(stage, str) and stage in _STAGE_LABELS else "reconcile"
+        item.job_id = str(checkpoint.get("job_id") or "")
+        item.idempotency_key = str(checkpoint.get("idempotency_key") or "")
+        digest = checkpoint.get("input_digest") or checkpoint.get("html_input_digest") or ""
+        if isinstance(digest, str):
+            item.input_digest = digest
+        item.frozen_options = {
+            k: checkpoint[k]
+            for k in ("site_url", "type_key", "parent_id", "allow_html_embeds")
+            if k in checkpoint
+        }
+        if checkpoint.get("html_input_digest"):
+            item.frozen_options.setdefault("allow_html_embeds", True)
+        item.safe_hint = "检测到未完成的本地导入断点，请先点击「核对未知结果」确认原作业状态。"
+    return item
+
+
+def format_batch_summary(batch: ImportBatch) -> str:
+    """生成顶部批次汇总文案。"""
+    s = batch.summary()
+    parts = [
+        f"共 {s['total']} 篇",
+        f"成功 {s['succeeded']}",
+        f"失败 {s['failed']}",
+        f"待核对 {s['unknown']}",
+    ]
+    if s["running"]:
+        parts.append(f"导入中 {s['running']}")
+    return " · ".join(parts)
+
+
+def format_item_result_cell(item: BatchItemResult | None) -> str:
+    """格式化文件列表右侧「导入结果」列的简短状态。"""
+    if item is None:
+        return "待导入"
+    if item.state == ImportState.PENDING:
+        return "待导入"
+    if item.state == ImportState.RUNNING:
+        stage_txt = _STAGE_LABELS.get(item.stage, item.stage)
+        return f"导入中（{stage_txt}）" if stage_txt else "导入中..."
+    if item.state == ImportState.SUCCEEDED:
+        if item.page_id:
+            tag = "预览草稿" if item.preview_only else "草稿"
+            suffix = "" if item.draft_url else "（入口待查）"
+            return f"成功 · {tag} #{item.page_id}{suffix}"
+        return "成功"
+    if item.state == ImportState.UNKNOWN:
+        reason = sanitize_text(item.safe_reason)
+        return f"待核对：{reason[:36]}" if reason else "待核对（请先核对原作业）"
+    # FAILED
+    reason = sanitize_text(item.safe_reason) or "导入失败"
+    retry_tag = "可重试" if item.retryable else "需修正"
+    return f"失败（{retry_tag}）：{reason[:36]}"
+
+
+def format_item_detail(item: BatchItemResult | None) -> str:
+    """格式化所选文章的完整导入结果、草稿入口与安全失败详情。"""
+    if item is None:
+        return "当前未选中文章。选择任意 Markdown 文件后，此处显示其导入结果、草稿入口及失败原因。"
+    state_label = _STATE_LABELS.get(item.state, str(item.state))
+    stage_label = _STAGE_LABELS.get(item.stage, item.stage)
+    lines = [f"文件：{sanitize_text(item.display_name)}  |  状态：{state_label}"]
+    if stage_label:
+        lines[0] += f"  |  阶段：{stage_label}"
+    if item.state == ImportState.SUCCEEDED:
+        meta_parts = []
+        if item.page_id is not None:
+            meta_parts.append(f"Page ID={item.page_id}")
+        if item.revision_id is not None:
+            meta_parts.append(f"Revision={item.revision_id}")
+        if item.preview_only:
+            meta_parts.append("仅预览入口")
+        if meta_parts:
+            lines.append("草稿回执：" + "，".join(meta_parts))
+        if item.draft_url:
+            lines.append(f"草稿入口：{sanitize_text(item.draft_url)}")
+    if item.safe_reason:
+        lines.append(f"原因：{sanitize_text(item.safe_reason)}")
+    if item.safe_hint:
+        lines.append(f"建议：{sanitize_text(item.safe_hint)}")
+    elif item.state == ImportState.FAILED:
+        lines.append("建议：可点击「仅重试失败项」重试。" if item.retryable else "建议：请根据原因修正文档或配置后再导入。")
+    elif item.state == ImportState.UNKNOWN:
+        lines.append("建议：请点击「核对未知结果」查询服务端原作业，切勿直接新建重复导入。")
+    return "\n".join(lines)
+
+
+def compute_batch_action_states(
+    batch: ImportBatch,
+    selected_item: BatchItemResult | None,
+    *,
+    is_busy: bool,
+    last_edit_url: str = "",
+    allow_html_embeds: bool = False,
+) -> dict[str, Any]:
+    """集中计算批次操作按钮的文案与启停状态，便于界面与无头单测共用。"""
+    summary = batch.summary()
+    retry_count = summary["retryable_failed"]
+    unknown_count = summary["unknown"]
+    can_open_selected = (
+        not is_busy
+        and selected_item is not None
+        and selected_item.state == ImportState.SUCCEEDED
+        and bool(selected_item.draft_url)
+    )
+    open_selected_label = (
+        "预览所选草稿"
+        if selected_item is not None and selected_item.preview_only
+        else "打开所选草稿"
+    )
+    return {
+        "retry_label": f"仅重试失败项 ({retry_count})",
+        "retry_enabled": (not is_busy) and retry_count > 0,
+        "reconcile_label": f"核对未知结果 ({unknown_count})",
+        "reconcile_enabled": (not is_busy) and unknown_count > 0,
+        "open_selected_label": open_selected_label,
+        "open_selected_enabled": can_open_selected,
+        "open_last_enabled": (not is_busy) and bool(last_edit_url),
+        "ai_enabled": (not is_busy) and (not allow_html_embeds),
+    }
 
 
 def validate_gui_html_embed_guardrails(
@@ -54,7 +232,7 @@ def load_non_sensitive_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]
         if not isinstance(data, dict):
             return {}
         return {
-            "site_url": str(data.get("site_url") or ""),
+            "site_url": _safe_config_site_url(data.get("site_url")),
             "allow_insecure_http": bool(data.get("allow_insecure_http", False)),
             "containers_only": bool(data.get("containers_only", True)),
             "allow_new_tags": bool(data.get("allow_new_tags", True)),
@@ -67,7 +245,7 @@ def load_non_sensitive_config(config_path: Path = CONFIG_PATH) -> dict[str, Any]
 def save_non_sensitive_config(payload: dict[str, Any], config_path: Path = CONFIG_PATH) -> None:
     """只落盘非敏感界面选项，显式白名单过滤，防止任何凭据意外写入磁盘。"""
     safe = {
-        "site_url": str(payload.get("site_url") or "").strip(),
+        "site_url": _safe_config_site_url(payload.get("site_url")),
         "allow_insecure_http": bool(payload.get("allow_insecure_http", False)),
         "containers_only": bool(payload.get("containers_only", True)),
         "allow_new_tags": bool(payload.get("allow_new_tags", True)),
@@ -83,8 +261,8 @@ class MarkdownImportWizardApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("myblog 通用多页面 Markdown 导入向导")
-        self.geometry("1080x880")
-        self.minsize(920, 740)
+        self.geometry("1180x900")
+        self.minsize(960, 760)
 
         self._saved_cfg = load_non_sensitive_config()
         self.client: MarkdownImportClient | None = None
@@ -101,22 +279,25 @@ class MarkdownImportWizardApp(tk.Tk):
         self.folder_root: Path | None = None
         self.folder_mds: list[Path] = []
         self.batch_checked: dict[str, bool] = {}
+        self.import_batch: ImportBatch = ImportBatch()
+        self.scan_statuses: dict[str, str] = {}
+        self.selected_source_path: str = ""
         self.last_edit_url: str = ""
 
         # 动态表单字段控件映射：{field_name: {"def": field_def, ...}}
         self.dynamic_widgets: dict[str, dict[str, Any]] = {}
-        self._action_buttons: list[ttk.Button] = []
+        self._action_buttons: list[Any] = []
         self._is_busy = False
 
         self._build_ui()
 
     def _build_ui(self) -> None:
-        root = ttk.Frame(self, padding=14)
+        root = ttk.Frame(self, padding=10)
         root.pack(fill="both", expand=True)
 
         # 1. 连接站点
-        conn = ttk.LabelFrame(root, text="1. 连接站点（配对码或导入令牌，本地仅记忆站点地址不存令牌）", padding=8)
-        conn.pack(fill="x", pady=(0, 8))
+        conn = ttk.LabelFrame(root, text="1. 连接站点（配对码或导入令牌，本地仅记忆站点地址不存令牌）", padding=6)
+        conn.pack(fill="x", pady=(0, 6))
         ttk.Label(conn, text="站点地址:").grid(row=0, column=0, sticky="w")
         default_url = self._saved_cfg.get("site_url") or "http://192.168.20.5:8000"
         self.url_var = tk.StringVar(value=default_url)
@@ -137,8 +318,8 @@ class MarkdownImportWizardApp(tk.Tk):
         conn.columnconfigure(3, weight=1)
 
         # 2. 选择页面类型与目标父位置
-        target = ttk.LabelFrame(root, text="2. 选择页面类型与目标父位置（支持搜索、完整路径与规则展示）", padding=8)
-        target.pack(fill="x", pady=(0, 8))
+        target = ttk.LabelFrame(root, text="2. 选择页面类型与目标父位置（支持搜索、完整路径与规则展示）", padding=6)
+        target.pack(fill="x", pady=(0, 6))
 
         top_row = ttk.Frame(target)
         top_row.pack(fill="x")
@@ -170,7 +351,7 @@ class MarkdownImportWizardApp(tk.Tk):
 
         list_frame = ttk.Frame(target)
         list_frame.pack(fill="x")
-        self.parent_listbox = tk.Listbox(list_frame, height=4, exportselection=False)
+        self.parent_listbox = tk.Listbox(list_frame, height=3, exportselection=False)
         y_scroll = ttk.Scrollbar(list_frame, orient="vertical", command=self.parent_listbox.yview)
         x_scroll = ttk.Scrollbar(target, orient="horizontal", command=self.parent_listbox.xview)
         self.parent_listbox.configure(yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set)
@@ -189,21 +370,26 @@ class MarkdownImportWizardApp(tk.Tk):
         ).pack(fill="x", pady=(4, 0))
 
         # 3. 文档源（单篇 + 文件夹多篇批量勾选）
-        src = ttk.LabelFrame(root, text="3. 选择单个 .md 或资料文件夹（支持多篇批量勾选导入）", padding=8)
-        src.pack(fill="x", pady=(0, 8))
+        src = ttk.LabelFrame(root, text="3. 选择单个 .md 或资料文件夹（支持多篇批量勾选导入）", padding=6)
+        src.pack(fill="x", pady=(0, 6))
         self.src_var = tk.StringVar()
         src_row1 = ttk.Frame(src)
         src_row1.pack(fill="x")
         ttk.Entry(src_row1, textvariable=self.src_var, width=68).pack(side="left", fill="x", expand=True, padx=(0, 8))
-        ttk.Button(src_row1, text="选单个 .md", command=self.pick_file).pack(side="left", padx=4)
-        ttk.Button(src_row1, text="选文件夹", command=self.pick_folder).pack(side="left", padx=4)
+        self.btn_pick_file = ttk.Button(src_row1, text="选单个 .md", command=self.pick_file)
+        self.btn_pick_file.pack(side="left", padx=4)
+        self.btn_pick_folder = ttk.Button(src_row1, text="选文件夹", command=self.pick_folder)
+        self.btn_pick_folder.pack(side="left", padx=4)
+        self._action_buttons.extend([self.btn_pick_file, self.btn_pick_folder])
 
         src_row2 = ttk.Frame(src)
         src_row2.pack(fill="x", pady=(6, 0))
-        self.batch_info_var = tk.StringVar(value="当前未选择文档（选文件夹后可点击列表第一列切换批量勾选，单击文件名切换当前预览）")
+        self.batch_info_var = tk.StringVar(value="当前未选择文档（点击“批量”列切换勾选，按 Enter 打开已成功草稿）")
         ttk.Label(src_row2, textvariable=self.batch_info_var, foreground="#475569").pack(side="left")
-        ttk.Button(src_row2, text="全选", width=6, command=lambda: self._set_all_batch_checked(True)).pack(side="right", padx=(4, 0))
-        ttk.Button(src_row2, text="全不选", width=7, command=lambda: self._set_all_batch_checked(False)).pack(side="right", padx=(4, 0))
+        self.btn_select_all = ttk.Button(src_row2, text="全选", width=6, command=lambda: self._set_all_batch_checked(True))
+        self.btn_select_all.pack(side="right", padx=(4, 0))
+        self.btn_deselect_all = ttk.Button(src_row2, text="全不选", width=7, command=lambda: self._set_all_batch_checked(False))
+        self.btn_deselect_all.pack(side="right", padx=(4, 0))
         self.batch_ai_var = tk.BooleanVar(value=False)
         self.chk_batch_ai = ttk.Checkbutton(
             src_row2,
@@ -211,22 +397,51 @@ class MarkdownImportWizardApp(tk.Tk):
             variable=self.batch_ai_var,
         )
         self.chk_batch_ai.pack(side="right", padx=(0, 8))
+        self._action_buttons.extend([self.btn_select_all, self.btn_deselect_all])
+
+        summary_row = ttk.Frame(src)
+        summary_row.pack(fill="x", pady=(4, 0))
+        self.batch_summary_var = tk.StringVar(value=format_batch_summary(self.import_batch))
+        ttk.Label(summary_row, textvariable=self.batch_summary_var, foreground="#0f766e").pack(side="left")
+        self.btn_reconcile_unknown = ttk.Button(
+            summary_row,
+            text="核对未知结果 (0)",
+            command=self.run_reconcile_unknown,
+            state="disabled",
+        )
+        self.btn_reconcile_unknown.pack(side="right", padx=(6, 0))
+        self.btn_retry_failed = ttk.Button(
+            summary_row,
+            text="仅重试失败项 (0)",
+            command=self.run_retry_failed,
+            state="disabled",
+        )
+        self.btn_retry_failed.pack(side="right", padx=(6, 0))
+        self.btn_open_selected = ttk.Button(
+            summary_row,
+            text="打开所选草稿",
+            command=self._open_selected_draft,
+            state="disabled",
+        )
+        self.btn_open_selected.pack(side="right", padx=(6, 0))
 
         tree_frame = ttk.Frame(src)
         tree_frame.pack(fill="x", pady=(4, 0))
         self.file_tree = ttk.Treeview(
             tree_frame,
-            columns=("checked", "filename", "status"),
+            columns=("checked", "filename", "scan_status", "import_result"),
             show="headings",
             height=4,
             selectmode="browse",
         )
         self.file_tree.heading("checked", text="批量")
-        self.file_tree.heading("filename", text="Markdown 文件名（单击切换预览，点击“批量”列或双击勾选）")
-        self.file_tree.heading("status", text="扫描 / 导入状态")
-        self.file_tree.column("checked", width=56, anchor="center", stretch=False)
-        self.file_tree.column("filename", width=520, anchor="w", stretch=True)
-        self.file_tree.column("status", width=360, anchor="w", stretch=True)
+        self.file_tree.heading("filename", text="Markdown 文件名（单击切换预览，Enter 打开草稿）")
+        self.file_tree.heading("scan_status", text="扫描 / 预检")
+        self.file_tree.heading("import_result", text="导入结果")
+        self.file_tree.column("checked", width=52, anchor="center", stretch=False)
+        self.file_tree.column("filename", width=340, anchor="w", stretch=True)
+        self.file_tree.column("scan_status", width=220, anchor="w", stretch=True)
+        self.file_tree.column("import_result", width=320, anchor="w", stretch=True)
         tree_scroll = ttk.Scrollbar(tree_frame, orient="vertical", command=self.file_tree.yview)
         self.file_tree.configure(yscrollcommand=tree_scroll.set)
         self.file_tree.pack(side="left", fill="both", expand=True)
@@ -234,10 +449,11 @@ class MarkdownImportWizardApp(tk.Tk):
         self.file_tree.bind("<Button-1>", self._on_file_tree_click)
         self.file_tree.bind("<Double-1>", self._on_file_tree_double_click)
         self.file_tree.bind("<<TreeviewSelect>>", self._on_file_tree_select)
+        self.file_tree.bind("<Return>", self._on_file_tree_return)
 
         # 4. 动态页面字段与 AI 助手
-        meta = ttk.LabelFrame(root, text="4. 当前页面类型字段（由服务端动态下发）与 AI 创作助手", padding=8)
-        meta.pack(fill="both", expand=False, pady=(0, 8))
+        meta = ttk.LabelFrame(root, text="4. 当前页面类型字段（由服务端动态下发）与 AI 创作助手", padding=6)
+        meta.pack(fill="x", expand=False, pady=(0, 6))
 
         ai_bar = ttk.Frame(meta)
         ai_bar.pack(fill="x", pady=(0, 6))
@@ -258,7 +474,7 @@ class MarkdownImportWizardApp(tk.Tk):
         # 可滚动动态字段容器（兼容任意数量字段的未来 XxPage）
         fields_outer = ttk.Frame(meta)
         fields_outer.pack(fill="both", expand=True)
-        self.fields_canvas = tk.Canvas(fields_outer, height=195, highlightthickness=0)
+        self.fields_canvas = tk.Canvas(fields_outer, height=125, highlightthickness=0)
         fields_scroll = ttk.Scrollbar(fields_outer, orient="vertical", command=self.fields_canvas.yview)
         self.fields_inner = ttk.Frame(self.fields_canvas)
         self._fields_window_id = self.fields_canvas.create_window((0, 0), window=self.fields_inner, anchor="nw")
@@ -282,10 +498,12 @@ class MarkdownImportWizardApp(tk.Tk):
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=12)
 
         footer_meta = ttk.Frame(meta)
-        footer_meta.pack(fill="x", pady=(6, 0))
+        footer_meta.pack(fill="x", pady=(4, 0))
+        footer_opts = ttk.Frame(footer_meta)
+        footer_opts.pack(fill="x")
         self.allow_new_tags_var = tk.BooleanVar(value=bool(self._saved_cfg.get("allow_new_tags", True)))
         ttk.Checkbutton(
-            footer_meta,
+            footer_opts,
             text="允许创建站内尚无的新标签",
             variable=self.allow_new_tags_var,
         ).pack(side="left")
@@ -293,7 +511,7 @@ class MarkdownImportWizardApp(tk.Tk):
         # html-embed 受控导入选项（默认关闭且不持久化，防止误用于普通导入）
         self.allow_html_embeds_var = tk.BooleanVar(value=False)
         self.chk_html_embeds = ttk.Checkbutton(
-            footer_meta,
+            footer_opts,
             text="允许 html-embed 受控导入",
             variable=self.allow_html_embeds_var,
             command=self._on_html_embed_mode_toggled,
@@ -301,26 +519,31 @@ class MarkdownImportWizardApp(tk.Tk):
         self.chk_html_embeds.pack(side="left", padx=(10, 0))
         self.no_resume_var = tk.BooleanVar(value=False)
         self.chk_no_resume = ttk.Checkbutton(
-            footer_meta,
+            footer_opts,
             text="重建作业(不续用断点)",
             variable=self.no_resume_var,
             state="disabled",
         )
         self.chk_no_resume.pack(side="left", padx=(8, 0))
 
-        self.btn_batch_import = ttk.Button(footer_meta, text="3) 批量导入已勾选篇目", command=self.run_batch_import)
+        footer_actions = ttk.Frame(footer_meta)
+        footer_actions.pack(fill="x", pady=(4, 0))
+        self.btn_batch_import = ttk.Button(footer_actions, text="3) 批量导入已勾选篇目", command=self.run_batch_import)
         self.btn_batch_import.pack(side="right", padx=(6, 0))
-        self.btn_import = ttk.Button(footer_meta, text="2) 导入当前草稿", command=self.run_import)
+        self.btn_import = ttk.Button(footer_actions, text="2) 导入当前草稿", command=self.run_import)
         self.btn_import.pack(side="right", padx=(6, 0))
-        self.btn_preflight = ttk.Button(footer_meta, text="1) 预检当前文档", command=self.run_preflight)
+        self.btn_preflight = ttk.Button(footer_actions, text="1) 预检当前文档", command=self.run_preflight)
         self.btn_preflight.pack(side="right", padx=(6, 0))
-        self.btn_ai = ttk.Button(footer_meta, text="AI 自动补全元数据", command=self.run_ai_suggest)
+        self.btn_ai = ttk.Button(footer_actions, text="AI 自动补全元数据", command=self.run_ai_suggest)
         self.btn_ai.pack(side="right", padx=(6, 0))
         self._action_buttons.extend([self.btn_ai, self.btn_preflight, self.btn_import, self.btn_batch_import])
 
         # 5. 日志区
-        log_box = ttk.LabelFrame(root, text="5. 预检报告、AI 提醒与导入结果", padding=8)
+        log_box = ttk.LabelFrame(root, text="5. 所选文章导入详情、预检报告与日志", padding=6)
         log_box.pack(fill="both", expand=True)
+        self.detail_text = tk.Text(log_box, height=3, wrap="word", state="disabled")
+        self.detail_text.pack(fill="x", pady=(0, 4))
+        self._set_detail_text(format_item_detail(None))
         log_tools = ttk.Frame(log_box)
         log_tools.pack(fill="x", pady=(0, 4))
         self.btn_open_last = ttk.Button(log_tools, text="在浏览器打开最近创建的草稿", command=self._open_last_edit_url, state="disabled")
@@ -329,7 +552,7 @@ class MarkdownImportWizardApp(tk.Tk):
 
         log_inner = ttk.Frame(log_box)
         log_inner.pack(fill="both", expand=True)
-        self.log_text = tk.Text(log_inner, height=10, wrap="word")
+        self.log_text = tk.Text(log_inner, height=5, wrap="word")
         log_scroll = ttk.Scrollbar(log_inner, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
         self.log_text.pack(side="left", fill="both", expand=True)
@@ -338,13 +561,58 @@ class MarkdownImportWizardApp(tk.Tk):
     def _persist_prefs(self) -> None:
         save_non_sensitive_config(
             {
-                "site_url": self.url_var.get().strip(),
+                "site_url": _safe_config_site_url(self.url_var.get()),
                 "allow_insecure_http": bool(self.insecure_http_var.get()),
                 "containers_only": bool(self.containers_only_var.get()),
                 "allow_new_tags": bool(self.allow_new_tags_var.get()),
                 "last_type_key": self._selected_type_key(),
             }
         )
+
+    def _selected_batch_item(self) -> BatchItemResult | None:
+        if self.selected_source_path:
+            return self.import_batch.get(self.selected_source_path)
+        if self.scanned is not None:
+            return self.import_batch.get(self.scanned.markdown_path)
+        return None
+
+    def _set_detail_text(self, text: str) -> None:
+        # sanitize_text 会拦截换行符，因此按行清洗以保留合法的多行详情展示。
+        safe_lines = [sanitize_text(line) if line else "" for line in str(text).splitlines()]
+        self.detail_text.configure(state="normal")
+        self.detail_text.delete("1.0", "end")
+        self.detail_text.insert("1.0", "\n".join(safe_lines))
+        self.detail_text.configure(state="disabled")
+
+    def _refresh_batch_controls(self) -> None:
+        """统一刷新顶部汇总条、详情区与各批次操作按钮的文案和启停状态。"""
+        self.batch_summary_var.set(format_batch_summary(self.import_batch))
+        selected = self._selected_batch_item()
+        self._set_detail_text(format_item_detail(selected))
+        states = compute_batch_action_states(
+            self.import_batch,
+            selected,
+            is_busy=self._is_busy,
+            last_edit_url=self.last_edit_url,
+            allow_html_embeds=bool(self.allow_html_embeds_var.get()),
+        )
+        self.btn_retry_failed.configure(
+            text=states["retry_label"],
+            state="normal" if states["retry_enabled"] else "disabled",
+        )
+        self.btn_reconcile_unknown.configure(
+            text=states["reconcile_label"],
+            state="normal" if states["reconcile_enabled"] else "disabled",
+        )
+        self.btn_open_selected.configure(
+            text=states["open_selected_label"],
+            state="normal" if states["open_selected_enabled"] else "disabled",
+        )
+        self.btn_open_last.configure(state="normal" if states["open_last_enabled"] else "disabled")
+        try:
+            self.btn_ai.configure(state="normal" if states["ai_enabled"] else "disabled")
+        except Exception:
+            pass
 
     def _set_busy(self, busy: bool, status_text: str = "") -> None:
         self._is_busy = busy
@@ -354,13 +622,20 @@ class MarkdownImportWizardApp(tk.Tk):
                 btn.configure(state=state)
             except Exception:
                 pass
-        if not busy and bool(self.allow_html_embeds_var.get()):
-            try:
-                self.btn_ai.configure(state="disabled")
-            except Exception:
-                pass
+        try:
+            self.type_combo.configure(state="disabled" if busy else "readonly")
+            self.chk_html_embeds.configure(state=state)
+            self.chk_batch_ai.configure(
+                state="disabled" if (busy or bool(self.allow_html_embeds_var.get())) else "normal"
+            )
+            self.chk_no_resume.configure(
+                state="normal" if (not busy and bool(self.allow_html_embeds_var.get())) else "disabled"
+            )
+        except Exception:
+            pass
+        self._refresh_batch_controls()
         if status_text:
-            self.status_var.set(status_text)
+            self.status_var.set(sanitize_text(status_text))
 
     def _on_html_embed_mode_toggled(self) -> None:
         enabled = bool(self.allow_html_embeds_var.get())
@@ -382,12 +657,19 @@ class MarkdownImportWizardApp(tk.Tk):
             self._scan(self.scanned.markdown_path, self.scanned.root_dir, keep_edits=True)
 
     def _log(self, msg: str) -> None:
-        self.log_text.insert("end", msg + "\n")
+        self.log_text.insert("end", sanitize_text(msg) + "\n")
         self.log_text.see("end")
 
     def _open_last_edit_url(self) -> None:
         if self.last_edit_url:
             webbrowser.open(self.last_edit_url)
+
+    def _open_selected_draft(self) -> None:
+        if self._is_busy:
+            return
+        item = self._selected_batch_item()
+        if item is not None and item.state == ImportState.SUCCEEDED and item.draft_url:
+            webbrowser.open(item.draft_url)
 
     def _selected_type_key(self) -> str:
         label = self.type_var.get()
@@ -666,7 +948,14 @@ class MarkdownImportWizardApp(tk.Tk):
         self.client = client
         if pair_res:
             self.auth_var.set(pair_res["token"])
-            self._log(f"配对成功，已换取短期导入令牌 ({pair_res['prefix']}...)。")
+            self._log("配对成功，已换取短期导入令牌。")
+        # 若连接前已载入文件列表，重新按客户端读取未完成断点，但不覆盖本次会话已有结果。
+        for md_path in self.folder_mds:
+            existing = self.import_batch.get(md_path)
+            if existing is None or existing.state == ImportState.PENDING:
+                loaded = client.load_item(md_path)
+                if loaded.state != ImportState.PENDING:
+                    self._apply_batch_item(loaded)
 
         self.catalog_types = {t["type_key"]: t for t in catalog.get("types", [])}
         values = [f"{t['label']} ({t['type_key']})" for t in self.catalog_types.values()]
@@ -705,9 +994,10 @@ class MarkdownImportWizardApp(tk.Tk):
             self.refresh_parents()
 
     def _on_worker_error(self, title: str, message: str) -> None:
+        safe_msg = sanitize_text(message)
         self._set_busy(False, f"{title}")
-        self._log(f"[{title}] {message}")
-        messagebox.showerror(title, message)
+        self._log(f"[{title}] {safe_msg}")
+        messagebox.showerror(title, safe_msg)
 
     def refresh_parents(self) -> None:
         if not self.client:
@@ -752,26 +1042,57 @@ class MarkdownImportWizardApp(tk.Tk):
         self._log(f"已复制 [{tkey}] 标准 YAML Front Matter 模板到剪贴板。")
 
     # ---------------- 文件选择与批量列表 ----------------
+    def _tree_iid(self, md_path: str | Path) -> str:
+        return normalize_source_path(md_path)
+
+    def _apply_batch_item(self, item: BatchItemResult) -> None:
+        """将最新逐篇结果写入 ImportBatch 并同步列表「导入结果」列、汇总条与详情区。"""
+        self.import_batch.update_result(item)
+        iid = item.source_path
+        if self.file_tree.exists(iid):
+            vals = list(self.file_tree.item(iid, "values"))
+            if len(vals) >= 4:
+                vals[3] = format_item_result_cell(item)
+                self.file_tree.item(iid, values=vals)
+        if item.state == ImportState.SUCCEEDED and item.draft_url:
+            self.last_edit_url = item.draft_url
+        self._refresh_batch_controls()
+
     def _populate_file_tree(self, mds: list[Path], default_checked: bool) -> None:
         self.file_tree.delete(*self.file_tree.get_children())
         self.batch_checked.clear()
+        self.scan_statuses.clear()
+        self.import_batch = ImportBatch()
+        self.selected_source_path = ""
         for p in mds:
-            iid = str(p)
+            item = load_initial_batch_item(p, self.client)
+            self.import_batch.update_result(item)
+            iid = item.source_path
             self.batch_checked[iid] = default_checked
+            self.scan_statuses[iid] = "待扫描"
             mark = "☑" if default_checked else "☐"
-            self.file_tree.insert("", "end", iid=iid, values=(mark, p.name, "待扫描"))
+            self.file_tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(mark, p.name, "待扫描", format_item_result_cell(item)),
+            )
         if mds:
-            first_iid = str(mds[0])
+            first_iid = self._tree_iid(mds[0])
+            self.selected_source_path = first_iid
             self.file_tree.selection_set(first_iid)
             self.file_tree.focus(first_iid)
         self._update_batch_info_label()
+        self._refresh_batch_controls()
 
     def _update_batch_info_label(self) -> None:
         total = len(self.folder_mds)
         checked = sum(1 for v in self.batch_checked.values() if v)
-        self.batch_info_var.set(f"共 {total} 篇 Markdown，已勾选批量导入 {checked} 篇（点击“批量”列或双击行切换勾选）")
+        self.batch_info_var.set(f"已载入 {total} 篇，已勾选 {checked} 篇（点击“批量”列勾选，Enter 打开所选草稿）")
 
     def _set_all_batch_checked(self, state: bool) -> None:
+        if self._is_busy:
+            return
         for iid in list(self.batch_checked.keys()):
             self.batch_checked[iid] = state
             vals = list(self.file_tree.item(iid, "values"))
@@ -781,7 +1102,7 @@ class MarkdownImportWizardApp(tk.Tk):
         self._update_batch_info_label()
 
     def _toggle_tree_item_check(self, iid: str) -> None:
-        if iid not in self.batch_checked:
+        if self._is_busy or iid not in self.batch_checked:
             return
         new_state = not self.batch_checked[iid]
         self.batch_checked[iid] = new_state
@@ -798,27 +1119,42 @@ class MarkdownImportWizardApp(tk.Tk):
             self._toggle_tree_item_check(iid)
 
     def _on_file_tree_double_click(self, event) -> None:
+        col = self.file_tree.identify_column(event.x)
         iid = self.file_tree.identify_row(event.y)
-        if iid:
-            self._toggle_tree_item_check(iid)
+        if not iid:
+            return
+        if col == "#4":
+            self.selected_source_path = iid
+            self._open_selected_draft()
+            return
+        self._toggle_tree_item_check(iid)
+
+    def _on_file_tree_return(self, _event=None) -> None:
+        self._open_selected_draft()
 
     def _on_file_tree_select(self, _event=None) -> None:
         sel = self.file_tree.selection()
         if not sel or not self.folder_root:
             return
-        chosen = Path(sel[0])
-        if self.scanned and self.scanned.markdown_path == chosen:
+        iid = sel[0]
+        self.selected_source_path = iid
+        self._refresh_batch_controls()
+        chosen = Path(iid)
+        if self.scanned and self._tree_iid(self.scanned.markdown_path) == iid:
             return
         self.cover_override_path = None
         self.src_var.set(str(chosen))
         self._scan(chosen, self.folder_root)
 
-    def _set_tree_status(self, md_path: Path, status_text: str) -> None:
-        iid = str(md_path)
+    def _set_scan_status(self, md_path: Path, status_text: str) -> None:
+        """仅更新「扫描 / 预检」列，绝不覆盖「导入结果」列或 ImportBatch。"""
+        iid = self._tree_iid(md_path)
+        safe_status = sanitize_text(status_text)
+        self.scan_statuses[iid] = safe_status
         if self.file_tree.exists(iid):
             vals = list(self.file_tree.item(iid, "values"))
-            if len(vals) >= 3:
-                vals[2] = status_text
+            if len(vals) >= 4:
+                vals[2] = safe_status
                 self.file_tree.item(iid, values=vals)
 
     def pick_file(self) -> None:
@@ -868,7 +1204,7 @@ class MarkdownImportWizardApp(tk.Tk):
             )
             if allow_html or self.scanned.has_html_embeds:
                 summary_status += f" | HTML块 {len(self.scanned.html_embeds)}"
-            self._set_tree_status(md_path, summary_status)
+            self._set_scan_status(md_path, summary_status)
             self._log(
                 f"扫描完成: {self.scanned.source_name} | 本地资源 {len(self.scanned.assets)} 个"
                 f" | html-embed {len(self.scanned.html_embeds)} 个"
@@ -885,7 +1221,7 @@ class MarkdownImportWizardApp(tk.Tk):
                 self._log(f"  [路径拦截] {b}")
         except Exception as exc:
             self.scanned = None
-            messagebox.showerror("扫描失败", str(exc))
+            messagebox.showerror("扫描失败", sanitize_text(exc))
 
     def _collect_edits(self) -> dict[str, Any]:
         """从动态字段控件按服务端下发 Schema 收集用户编辑值，零硬编码具体 Page 类型。"""
@@ -1044,7 +1380,7 @@ class MarkdownImportWizardApp(tk.Tk):
             self._log(f"  [提醒] {w['message']}")
         for blk in blockers:
             self._log(f"  [发布前需补齐] {blk['message']}")
-        self._set_tree_status(md_path, "预检有错误" if errs else "预检通过")
+        self._set_scan_status(md_path, "预检有错误" if errs else "预检通过")
 
     def run_import(self) -> None:
         if not self.client or not self.scanned:
@@ -1067,37 +1403,74 @@ class MarkdownImportWizardApp(tk.Tk):
             return
         client = self.client
         scanned = self.scanned
+        current_item = self.import_batch.get(scanned.markdown_path) or load_initial_batch_item(
+            scanned.markdown_path, client
+        )
+        if current_item.state == ImportState.SUCCEEDED:
+            messagebox.showinfo(
+                "已导入草稿",
+                f"《{current_item.display_name}》已导入为草稿（Page ID={current_item.page_id}），可直接点击「打开所选草稿」。",
+            )
+            return
+        if current_item.state == ImportState.UNKNOWN:
+            messagebox.showwarning(
+                "请先核对原作业",
+                "该文档存在结果未知的导入作业，请先点击「核对未知结果」确认服务端状态，避免重复创建草稿。",
+            )
+            return
         edits = self._collect_edits()
+        cover_override = None if allow_html else self.cover_override_path
+        running_item = BatchItemResult(
+            source_path=current_item.source_path,
+            display_name=current_item.display_name,
+            state=ImportState.RUNNING,
+            stage="scan",
+            idempotency_key=current_item.idempotency_key,
+            input_digest=current_item.input_digest,
+            job_id=current_item.job_id,
+            frozen_edits=current_item.frozen_edits,
+            frozen_options=dict(current_item.frozen_options),
+        )
+        self._apply_batch_item(running_item)
         self._set_busy(True, f"正在导入 {scanned.source_name}...")
 
         def _worker() -> None:
-            try:
-                res = client.import_source(
-                    type_key=tkey,
-                    parent_id=pid,
-                    scanned=scanned,
-                    edits=edits,
-                    progress_cb=lambda st, i, n: self.after(0, self._log, f"上传媒体 ({i}/{n}): {st}"),
-                    allow_html_embeds=allow_html,
-                    resume_html_checkpoint=not no_resume,
-                )
-                self.after(0, self._on_import_success, scanned.markdown_path, res)
-            except Exception as exc:
-                self.after(0, self._on_worker_error, "导入失败", str(exc))
+            result = client.import_item(
+                current_item,
+                type_key=tkey,
+                parent_id=pid,
+                scanned=scanned,
+                edits=edits,
+                root_dir=scanned.root_dir,
+                cover_override_path=cover_override,
+                progress_cb=lambda st, i, n: self.after(0, self._log, f"上传媒体 ({i}/{n}): {st}"),
+                allow_html_embeds=allow_html,
+                resume_html_checkpoint=not no_resume,
+            )
+            self.after(0, self._on_single_import_done, result)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_import_success(self, md_path: Path, res: dict) -> None:
-        self._set_busy(False, f"草稿导入成功 (Page ID={res['page_id']})")
-        url = res.get("edit_full_url") or res.get("edit_url") or ""
-        self.last_edit_url = url
-        if url:
-            self.btn_open_last.configure(state="normal")
-        self._set_tree_status(md_path, f"已导入草稿 #{res['page_id']}")
-        self._log(f"草稿已创建！Page ID={res['page_id']}, Revision={res['revision_id']}")
-        self._log(f"后台编辑地址: {url}")
-        if messagebox.askyesno("导入成功", f"草稿已创建（Page ID={res['page_id']}）。是否在浏览器打开编辑？"):
-            webbrowser.open(url)
+    def _on_single_import_done(self, result: BatchItemResult) -> None:
+        self._apply_batch_item(result)
+        if result.state == ImportState.SUCCEEDED:
+            self._set_busy(False, f"草稿导入成功 (Page ID={result.page_id})")
+            self._log(f"草稿已创建！Page ID={result.page_id}, Revision={result.revision_id}")
+            if result.draft_url:
+                self._log(f"后台草稿入口: {result.draft_url}")
+                action = "预览" if result.preview_only else "编辑"
+                if messagebox.askyesno("导入成功", f"草稿已创建（Page ID={result.page_id}）。是否在浏览器打开{action}？"):
+                    webbrowser.open(result.draft_url)
+            elif result.safe_hint:
+                self._log(f"[提醒] {result.safe_hint}")
+        elif result.state == ImportState.UNKNOWN:
+            self._set_busy(False, "导入结果待核对，请点击「核对未知结果」")
+            self._log(f"[待核对] {result.display_name}: {result.safe_reason} {result.safe_hint}".strip())
+            messagebox.showwarning("导入结果待核对", format_item_detail(result))
+        else:
+            self._set_busy(False, "导入失败")
+            self._log(f"[导入失败] {result.display_name}: {result.safe_reason}")
+            messagebox.showerror("导入失败", format_item_detail(result))
 
     def run_batch_import(self) -> None:
         if not self.client or not self.folder_root:
@@ -1108,11 +1481,34 @@ class MarkdownImportWizardApp(tk.Tk):
         if pid <= 0:
             messagebox.showwarning("提示", "请先选择有效的目标父栏目。")
             return
-        targets = [p for p in self.folder_mds if self.batch_checked.get(str(p))]
-        if not targets:
+        checked_paths = [p for p in self.folder_mds if self.batch_checked.get(self._tree_iid(p))]
+        if not checked_paths:
             messagebox.showwarning("提示", "请至少勾选 1 篇 Markdown 文档后再批量导入。")
             return
-        if not messagebox.askyesno("确认批量导入", f"即将逐篇导入已勾选的 {len(targets)} 篇 Markdown 为未发布草稿，是否继续？"):
+        targets: list[tuple[Path, BatchItemResult]] = []
+        skipped_succeeded = 0
+        skipped_unknown = 0
+        for p in checked_paths:
+            item = self.import_batch.get(p) or load_initial_batch_item(p, self.client)
+            if item.state == ImportState.SUCCEEDED:
+                skipped_succeeded += 1
+                continue
+            if item.state == ImportState.UNKNOWN:
+                skipped_unknown += 1
+                continue
+            if item.state == ImportState.FAILED and not item.retryable:
+                continue
+            targets.append((p, item))
+        if not targets:
+            messagebox.showinfo(
+                "无可导入项",
+                f"已勾选的篇目中无待导入项（已成功 {skipped_succeeded} 篇、待核对 {skipped_unknown} 篇；待核对项请点击「核对未知结果」）。",
+            )
+            return
+        skip_note = ""
+        if skipped_succeeded or skipped_unknown:
+            skip_note = f"（自动跳过已成功 {skipped_succeeded} 篇、待核对 {skipped_unknown} 篇）"
+        if not messagebox.askyesno("确认批量导入", f"即将逐篇导入 {len(targets)} 篇 Markdown 为未发布草稿{skip_note}，是否继续？"):
             return
 
         client = self.client
@@ -1145,74 +1541,191 @@ class MarkdownImportWizardApp(tk.Tk):
         self._set_busy(True, f"正在批量导入 {len(targets)} 篇文档...")
 
         def _worker() -> None:
-            ok_items: list[tuple[str, int, str]] = []
-            fail_items: list[tuple[str, str]] = []
+            results: list[BatchItemResult] = []
             total = len(targets)
-            for idx, md_path in enumerate(targets, start=1):
+            for idx, (md_path, base_item) in enumerate(targets, start=1):
+                running_item = BatchItemResult(
+                    source_path=base_item.source_path,
+                    display_name=base_item.display_name,
+                    state=ImportState.RUNNING,
+                    stage="scan",
+                    idempotency_key=base_item.idempotency_key,
+                    input_digest=base_item.input_digest,
+                    job_id=base_item.job_id,
+                    frozen_edits=base_item.frozen_edits,
+                    frozen_options=dict(base_item.frozen_options),
+                )
                 self.after(0, self.status_var.set, f"批量导入进度 ({idx}/{total}): {md_path.name}")
-                self.after(0, self._set_tree_status, md_path, f"处理中 ({idx}/{total})...")
-                try:
-                    sc = scan_markdown_source(md_path, root_dir=folder_root, offline_html_embeds=allow_html)
-                    for w in sc.warnings:
-                        self.after(0, self._log, f"[{md_path.name} 提醒] {w}")
-                    edits = dict(shared_defaults)
-                    if sc.cover_asset_key:
-                        edits["cover"] = sc.cover_asset_key
-                    if use_ai:
-                        sug = client.ai_suggest(
-                            type_key=tkey,
-                            parent_id=pid,
-                            source_name=sc.source_name,
-                            markdown_text=sc.raw_text,
-                            allow_external_processing=True,
-                            allow_new_tags=allow_new_tags,
-                            template_key=template_key,
-                            user_instruction=user_instruction,
+                self.after(0, self._apply_batch_item, running_item)
+                sc: ScannedMarkdownSource | None = None
+                edits: dict[str, Any] | None = None
+                if base_item.frozen_edits is None:
+                    try:
+                        sc = scan_markdown_source(md_path, root_dir=folder_root, offline_html_embeds=allow_html)
+                        for w in sc.warnings:
+                            self.after(0, self._log, f"[{md_path.name} 提醒] {w}")
+                        edits = dict(shared_defaults)
+                        if sc.cover_asset_key:
+                            edits["cover"] = sc.cover_asset_key
+                        if use_ai:
+                            sug = client.ai_suggest(
+                                type_key=tkey,
+                                parent_id=pid,
+                                source_name=sc.source_name,
+                                markdown_text=sc.raw_text,
+                                allow_external_processing=True,
+                                allow_new_tags=allow_new_tags,
+                                template_key=template_key,
+                                user_instruction=user_instruction,
+                            )
+                            for w in sug.get("warnings") or []:
+                                self.after(0, self._log, f"[{md_path.name} AI 告警] {w}")
+                            s = sug.get("suggestions") or {}
+                            if s.get("title") and not sc.front_matter.get("title"):
+                                edits["title"] = s["title"]
+                            if s.get("summary") and not (sc.front_matter.get("intro") or sc.front_matter.get("summary")):
+                                edits[summary_field_name] = s["summary"]
+                            if s.get("tags") and not sc.front_matter.get("tags"):
+                                edits["tags"] = s["tags"]
+                    except Exception as exc:
+                        failed_res = BatchItemResult(
+                            source_path=base_item.source_path,
+                            display_name=base_item.display_name,
+                            state=ImportState.FAILED,
+                            stage="scan",
+                            error_code="prepare_failed",
+                            safe_reason=sanitize_text(exc),
+                            retryable=True,
+                            frozen_options=dict(base_item.frozen_options),
                         )
-                        for w in sug.get("warnings") or []:
-                            self.after(0, self._log, f"[{md_path.name} AI 告警] {w}")
-                        s = sug.get("suggestions") or {}
-                        if s.get("title") and not sc.front_matter.get("title"):
-                            edits["title"] = s["title"]
-                        if s.get("summary") and not (sc.front_matter.get("intro") or sc.front_matter.get("summary")):
-                            edits[summary_field_name] = s["summary"]
-                        if s.get("tags") and not sc.front_matter.get("tags"):
-                            edits["tags"] = s["tags"]
-                    res = client.import_source(
-                        type_key=tkey,
-                        parent_id=pid,
-                        scanned=sc,
-                        edits=edits,
-                        allow_html_embeds=allow_html,
-                        resume_html_checkpoint=not no_resume,
-                    )
-                    edit_url = res.get("edit_full_url") or res.get("edit_url") or ""
-                    ok_items.append((md_path.name, int(res["page_id"]), edit_url))
-                    self.after(0, self._set_tree_status, md_path, f"已导入草稿 #{res['page_id']}")
-                    self.after(0, self._log, f"[成功 {idx}/{total}] {md_path.name} -> Page #{res['page_id']} ({edit_url})")
-                except Exception as exc:
-                    fail_items.append((md_path.name, str(exc)))
-                    self.after(0, self._set_tree_status, md_path, f"失败: {str(exc)[:40]}")
-                    self.after(0, self._log, f"[失败 {idx}/{total}] {md_path.name}: {exc}")
+                        results.append(failed_res)
+                        self.after(0, self._apply_batch_item, failed_res)
+                        self.after(0, self._log, f"[失败 {idx}/{total}] {md_path.name}: {failed_res.safe_reason}")
+                        continue
 
-            self.after(0, self._on_batch_done, ok_items, fail_items)
+                res_item = client.import_item(
+                    base_item,
+                    type_key=base_item.frozen_options.get("type_key") or tkey,
+                    parent_id=int(base_item.frozen_options.get("parent_id") or pid),
+                    scanned=sc,
+                    edits=edits,
+                    root_dir=folder_root,
+                    allow_html_embeds=bool(base_item.frozen_options.get("allow_html_embeds", allow_html)),
+                    resume_html_checkpoint=not no_resume,
+                )
+                results.append(res_item)
+                self.after(0, self._apply_batch_item, res_item)
+                self.after(0, self._log_batch_item_outcome, idx, total, res_item)
+
+            self.after(0, self._on_batch_run_done, "批量导入", results)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_batch_done(self, ok_items: list[tuple[str, int, str]], fail_items: list[tuple[str, str]]) -> None:
-        self._set_busy(False, f"批量导入结束：成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇")
-        if ok_items:
-            self.last_edit_url = ok_items[-1][2]
-            if self.last_edit_url:
-                self.btn_open_last.configure(state="normal")
+    def run_retry_failed(self) -> None:
+        """仅重试当前批次中可重试的失败项，复用原冻结编辑值与幂等键，不重跑成功项或 AI。"""
+        if not self.client:
+            messagebox.showwarning("提示", "请先连接站点后再重试失败项。")
+            return
+        targets = self.import_batch.retry_targets()
+        if not targets:
+            messagebox.showinfo("提示", "当前没有可重试的失败项。")
+            return
+        client = self.client
+        fallback_tkey = self._selected_type_key()
+        fallback_pid = self._selected_parent_id()
+        fallback_html = bool(self.allow_html_embeds_var.get())
+        folder_root = self.folder_root
+        self._set_busy(True, f"正在仅重试 {len(targets)} 篇失败项...")
+
+        def _worker() -> None:
+            results: list[BatchItemResult] = []
+            total = len(targets)
+            for idx, item in enumerate(targets, start=1):
+                running_item = BatchItemResult(
+                    source_path=item.source_path,
+                    display_name=item.display_name,
+                    state=ImportState.RUNNING,
+                    stage="scan",
+                    idempotency_key=item.idempotency_key,
+                    input_digest=item.input_digest,
+                    job_id=item.job_id,
+                    frozen_edits=item.frozen_edits,
+                    frozen_options=dict(item.frozen_options),
+                )
+                self.after(0, self.status_var.set, f"重试失败项 ({idx}/{total}): {item.display_name}")
+                self.after(0, self._apply_batch_item, running_item)
+                opts = item.frozen_options
+                res_item = client.import_item(
+                    item,
+                    type_key=str(opts.get("type_key") or fallback_tkey),
+                    parent_id=int(opts.get("parent_id") or fallback_pid),
+                    root_dir=opts.get("root_dir") or folder_root,
+                    cover_override_path=opts.get("cover_override_path"),
+                    allow_html_embeds=bool(opts.get("allow_html_embeds", fallback_html)),
+                    resume_html_checkpoint=True,
+                )
+                results.append(res_item)
+                self.after(0, self._apply_batch_item, res_item)
+                self.after(0, self._log_batch_item_outcome, idx, total, res_item)
+            self.after(0, self._on_batch_run_done, "失败项重试", results)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def run_reconcile_unknown(self) -> None:
+        """仅核对当前批次中结果未知（UNKNOWN）的篇目，查询服务端原作业避免重复创建草稿。"""
+        if not self.client:
+            messagebox.showwarning("提示", "请先连接站点后再核对未知结果。")
+            return
+        targets = self.import_batch.unknown_targets()
+        if not targets:
+            messagebox.showinfo("提示", "当前没有待核对项。")
+            return
+        client = self.client
+        folder_root = self.folder_root
+        self._set_busy(True, f"正在核对 {len(targets)} 篇待核对项...")
+
+        def _worker() -> None:
+            results: list[BatchItemResult] = []
+            total = len(targets)
+            for idx, item in enumerate(targets, start=1):
+                self.after(0, self.status_var.set, f"核对未知结果 ({idx}/{total}): {item.display_name}")
+                res_item = client.reconcile_item(
+                    item,
+                    root_dir=item.frozen_options.get("root_dir") or folder_root,
+                    cover_override_path=item.frozen_options.get("cover_override_path"),
+                )
+                results.append(res_item)
+                self.after(0, self._apply_batch_item, res_item)
+                self.after(0, self._log_batch_item_outcome, idx, total, res_item)
+            self.after(0, self._on_batch_run_done, "未知结果核对", results)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _log_batch_item_outcome(self, idx: int, total: int, item: BatchItemResult) -> None:
+        if item.state == ImportState.SUCCEEDED:
+            self._log(f"[成功 {idx}/{total}] {item.display_name} -> Page #{item.page_id} ({item.draft_url or '入口待查'})")
+        elif item.state == ImportState.UNKNOWN:
+            self._log(f"[待核对 {idx}/{total}] {item.display_name}: {item.safe_reason} {item.safe_hint}".strip())
+        else:
+            self._log(f"[失败 {idx}/{total}] {item.display_name}: {item.safe_reason}")
+
+    def _on_batch_run_done(self, action_label: str, results: list[BatchItemResult]) -> None:
+        summary = self.import_batch.summary()
+        ok_count = sum(1 for r in results if r.state == ImportState.SUCCEEDED)
+        fail_count = sum(1 for r in results if r.state == ImportState.FAILED)
+        unk_count = sum(1 for r in results if r.state == ImportState.UNKNOWN)
+        self._set_busy(
+            False,
+            f"{action_label}结束：本次成功 {ok_count}、失败 {fail_count}、待核对 {unk_count}（总计 {format_batch_summary(self.import_batch)}）",
+        )
         self._log("=" * 60)
-        self._log(f"批量导入汇总：成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇。")
-        for name, pid, url in ok_items:
-            self._log(f"  ✓ {name} -> Page #{pid} | {url}")
-        for name, reason in fail_items:
-            self._log(f"  ✗ {name} -> {reason}")
+        self._log(f"{action_label}汇总：本次成功 {ok_count} 篇，失败 {fail_count} 篇，待核对 {unk_count} 篇。")
+        self._log(f"当前批次总计：{format_batch_summary(self.import_batch)}（可重试 {summary['retryable_failed']} 篇）。")
         self._log("=" * 60)
-        messagebox.showinfo("批量导入完成", f"成功 {len(ok_items)} 篇，失败 {len(fail_items)} 篇（详情见下方日志区）。")
+        messagebox.showinfo(
+            f"{action_label}完成",
+            f"本次成功 {ok_count} 篇，失败 {fail_count} 篇，待核对 {unk_count} 篇。\n当前批次：{format_batch_summary(self.import_batch)}",
+        )
 
 
 def main() -> None:

@@ -4,7 +4,7 @@
 在仓库根目录运行前，将 myblog/apps 加入 PYTHONPATH。
 示例：
   python -m tools.markdown_import.cli template blog_page
-  python -m tools.markdown_import.cli pair --url http://192.168.20.5:8000 --allow-insecure-http --code PAIR-XXXX-YYYY
+  python -m tools.markdown_import.cli pair --url http://192.168.20.5:8000 --allow-insecure-http --code PAIR-XXXX-YYYY --show-token
   python -m tools.markdown_import.cli import --url http://192.168.20.5:8000 --allow-insecure-http --token mdimp_... --type blog_page --parent 3 ./post/demo.md
 """
 
@@ -14,7 +14,8 @@ import json
 import sys
 from urllib.parse import urlsplit
 
-from .client import MarkdownImportClient
+from .batch import ImportState
+from .client import MarkdownImportClient, SafeImportError
 from .scanner import scan_markdown_source
 from .templates import render_front_matter_template
 
@@ -43,8 +44,14 @@ def _cli_error(message: str) -> int:
     return 1
 
 
+class _SafeArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        # argparse 的默认错误会回显非法参数，可能包含令牌或配对码。
+        super().error("参数不正确，请运行 --help 检查用法。")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="myblog 通用多页面 Markdown 导入命令行工具")
+    parser = _SafeArgumentParser(description="myblog 通用多页面 Markdown 导入命令行工具")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_tpl = sub.add_parser("template", help="打印指定页面类型的标准 YAML Front Matter 模板")
@@ -54,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pair.add_argument("--url", required=True)
     p_pair.add_argument("--code", required=True)
     p_pair.add_argument("--allow-insecure-http", action="store_true", help="仅内网开发测试允许非本机 HTTP")
+    p_pair.add_argument("--show-token", action="store_true", help="显式显示本次返回的完整令牌，请勿在共享日志中使用")
 
     p_imp = sub.add_parser("import", help="预检并导入本地 Markdown 为未发布草稿")
     p_imp.add_argument("source", help="本地 .md 文件路径")
@@ -84,9 +92,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "pair":
-        client = MarkdownImportClient(args.url, allow_insecure_http=args.allow_insecure_http)
-        res = client.exchange_pair_code(args.code)
-        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if not args.show_token and not sys.stdout.isatty():
+            return _cli_error("请在交互式终端执行配对，或显式使用 --show-token。未兑换配对码。")
+        try:
+            client = MarkdownImportClient(args.url, allow_insecure_http=args.allow_insecure_http)
+            res = client.exchange_pair_code(args.code)
+        except (SafeImportError, ValueError) as exc:
+            return _cli_error(str(exc))
+        print(json.dumps({"token": res["token"]}, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "import":
@@ -102,8 +115,6 @@ def main(argv: list[str] | None = None) -> int:
         try:
             client = MarkdownImportClient(args.url, args.token, allow_insecure_http=args.allow_insecure_http)
         except ValueError as exc:
-            if not args.allow_html_embeds:
-                raise
             return _cli_error(str(exc))
         try:
             scanned = scan_markdown_source(
@@ -113,31 +124,50 @@ def main(argv: list[str] | None = None) -> int:
                 offline_html_embeds=args.allow_html_embeds,
             )
         except (OSError, ValueError):
-            if not args.allow_html_embeds:
-                raise
-            return _cli_error("html-embed 文件扫描失败，请在本地检查 Markdown 和资源。")
-        if not args.allow_html_embeds:
-            for w in scanned.warnings:
-                print(f"[警告] {w}", file=sys.stderr)
+            return _cli_error("文件扫描失败，请在本地检查 Markdown、html-embed 围栏和资源。")
+        if not args.allow_html_embeds and scanned.warnings:
+            print("[警告] 扫描发现本地资源提醒，请核查文件及引用。", file=sys.stderr)
         edits: dict[str, object] = {}
         if args.allow_new_tags:
             edits["allow_new_tags"] = True
         if scanned.cover_asset_key:
             edits["cover"] = scanned.cover_asset_key
         if args.ai:
-            sug = client.ai_suggest(
-                type_key=args.type_key,
-                parent_id=args.parent,
-                source_name=scanned.source_name,
-                markdown_text=scanned.raw_text,
-                allow_external_processing=True,
-                allow_new_tags=bool(args.allow_new_tags),
-                template_key=args.ai_template,
-                user_instruction=args.ai_instruction,
-            )
-            for w in sug.get("warnings") or []:
-                print(f"[AI 提醒] {w}", file=sys.stderr)
+            prior = client.load_item(scanned.markdown_path)
+            if prior.state == ImportState.UNKNOWN:
+                if prior.frozen_options.get("type_key") != args.type_key or prior.frozen_options.get("parent_id") != args.parent:
+                    return _cli_error(prior.safe_reason or "原断点与当前目标不匹配，不会重新生成 AI 字段或创建作业。")
+                # 不将原 AI 字段落盘。重新运行 CLI 时只核对，不重新生成这些字段。
+                result = client.reconcile_item(prior)
+                if result.state == ImportState.SUCCEEDED:
+                    print(json.dumps({
+                        "status": "draft_created", "page_id": result.page_id, "revision_id": result.revision_id,
+                        "edit_full_url": result.draft_url, "preview_only": result.preview_only,
+                    }, ensure_ascii=False, indent=2))
+                    if result.safe_hint:
+                        print(result.safe_hint, file=sys.stderr)
+                    return 0
+                return _cli_error(
+                    f"{result.safe_reason} {result.safe_hint} 不会重新生成 AI 字段；续传须使用原字段。".strip()
+                )
+            try:
+                sug = client.ai_suggest(
+                    type_key=args.type_key,
+                    parent_id=args.parent,
+                    source_name=scanned.source_name,
+                    markdown_text=scanned.raw_text,
+                    allow_external_processing=True,
+                    allow_new_tags=bool(args.allow_new_tags),
+                    template_key=args.ai_template,
+                    user_instruction=args.ai_instruction,
+                )
+            except SafeImportError as exc:
+                return _cli_error(str(exc))
+            if sug.get("warnings"):
+                print("[AI 提醒] 请核查 AI 建议字段。", file=sys.stderr)
             s = sug.get("suggestions") or {}
+            if not isinstance(s, dict):
+                return _cli_error("AI 未返回有效建议，请检查服务状态。")
             if s.get("title"):
                 edits["title"] = s["title"]
             if s.get("summary"):
@@ -153,14 +183,8 @@ def main(argv: list[str] | None = None) -> int:
                 allow_html_embeds=args.allow_html_embeds,
                 resume_html_checkpoint=not args.no_resume,
             )
-        except RuntimeError as exc:
-            if not args.allow_html_embeds:
-                raise
+        except SafeImportError as exc:
             return _cli_error(str(exc))
-        except (KeyError, OSError, TypeError):
-            if not args.allow_html_embeds:
-                raise
-            return _cli_error("未能确认 html-embed 导入完成，请检查本地断点与开发站的草稿状态。")
         if args.allow_html_embeds:
             # Never print arbitrary response fields or publish blockers in the trial path.
             page_id, revision_id = res.get("page_id"), res.get("revision_id")
@@ -169,9 +193,10 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 return _cli_error("未收到有效的 html-embed 草稿回执，请检查开发站的草稿状态。")
             receipt = {"status": "draft_created", "page_id": page_id, "revision_id": revision_id}
-            expected_url = f"{client.site_url}/admin/pages/{page_id}/edit/"
-            if res.get("edit_full_url") == expected_url:
-                receipt["edit_full_url"] = expected_url
+            if res.get("edit_full_url"):
+                receipt["edit_full_url"] = res["edit_full_url"]
+            if res.get("preview_only"):
+                receipt["preview_only"] = True
             res = receipt
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0

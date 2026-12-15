@@ -16,6 +16,7 @@ from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client, TestCase
 from PIL import Image as PILImage
+from requests import Timeout
 from wagtail.models import Page, PageViewRestriction, Site
 
 from blog.models import BlogIndexPage, BlogPage
@@ -30,6 +31,7 @@ from media_library.models import CustomDocument, CustomImage, MediaReferenceReco
 from people.models import Person
 from portfolio.models import PortfolioIndexPage, ProjectPage
 from tools.markdown_import import scan_markdown_source
+from tools.markdown_import.batch import BatchItemResult, ImportState
 from tools.markdown_import.cli import main as cli_main
 from tools.markdown_import.client import MarkdownImportClient, load_session_checkpoint
 
@@ -327,34 +329,24 @@ class MarkdownImportIntegrationTests(TestCase):
         self.assertEqual(list(p_page.body), [])
         self.assertEqual(p_page.authors.first().person_id, self.person.id)
 
+    @staticmethod
+    def _bridge_request(django_client, method, url, **kwargs):
+        """替换网络传输；鉴权、作业服务、数据库和页面修订均使用 Django 实际实现。"""
+        path = "/" + url.split("://", 1)[1].split("/", 1)[1]
+        extra = {f"HTTP_{k.upper().replace('-', '_')}": v for k, v in kwargs.get("headers", {}).items()}
+        if method == "GET":
+            return django_client.get(path, data=kwargs.get("params", {}), **extra)
+        if "json" in kwargs:
+            return django_client.post(path, data=kwargs["json"], content_type="application/json", **extra)
+        payload = dict(kwargs.get("data", {}))
+        for key, (name, fh) in kwargs.get("files", {}).items():
+            payload[key] = SimpleUploadedFile(name, fh.read())
+        return django_client.post(path, data=payload, **extra)
+
     def test_cli_template_and_client_checkpoint_without_token_leak(self):
         self.assertEqual(cli_main(["template", "guide_page"]), 0)
         token = self._exchange_author_token()
         django_client = Client()
-
-        def _bridge_request(method, url, headers=None, json_body=None, data=None, files=None, params=None):
-            path = "/" + url.split("://", 1)[1].split("/", 1)[1]
-            extra = {}
-            if headers:
-                for k, v in headers.items():
-                    extra[f"HTTP_{k.upper().replace('-', '_')}"] = v
-            if method == "GET":
-                r = django_client.get(path, data=params or {}, **extra)
-            elif json_body is not None:
-                r = django_client.post(path, data=json.dumps(json_body), content_type="application/json", **extra)
-            else:
-                payload = dict(data or {})
-                if files:
-                    for fk, (fname, fh) in files.items():
-                        payload[fk] = SimpleUploadedFile(fname, fh.read())
-                r = django_client.post(path, data=payload, **extra)
-            resp = mock.MagicMock()
-            resp.status_code = r.status_code
-            resp.reason = ""
-            resp.text = r.content.decode("utf-8", errors="ignore")
-            resp.json = r.json
-            return resp
-
         with tempfile.TemporaryDirectory() as tmp:
             md_path = Path(tmp) / "note.md"
             md_path.write_text("# 客户端联调测试\n\n正文内容。", encoding="utf-8")
@@ -362,7 +354,10 @@ class MarkdownImportIntegrationTests(TestCase):
             with self.assertRaises(ValueError):
                 MarkdownImportClient("http://example.com", token=token)
             client = MarkdownImportClient("https://testserver", token=token)
-            with mock.patch("tools.markdown_import.client.requests.post", side_effect=lambda u, **kw: _bridge_request("POST", u, headers=kw.get("headers"), json_body=kw.get("json"), data=kw.get("data"), files=kw.get("files"))):
+            with mock.patch(
+                "tools.markdown_import.client.requests.post",
+                side_effect=lambda url, **kw: self._bridge_request(django_client, "POST", url, **kw),
+            ):
                 res = client.import_source(type_key="blog_page", parent_id=self.blog_idx.id, scanned=scanned)
             self.assertEqual(res["status"], "draft_created")
             cp = load_session_checkpoint(md_path)
@@ -370,6 +365,69 @@ class MarkdownImportIntegrationTests(TestCase):
             self.assertEqual(cp["page_id"], res["page_id"])
             raw_cp_text = md_path.with_name(".note.md.markdown-import-session.json").read_text(encoding="utf-8")
             self.assertNotIn(token, raw_cp_text)
+
+    def test_job_query_same_key_replay_and_lost_commit_response_do_not_duplicate_draft(self):
+        token = self._exchange_author_token()
+        django_client = Client()
+        transport = MarkdownImportClient("https://testserver", token=token)
+        creates, commits = [], []
+        target = {"type_key": "blog_page", "parent_id": self.blog_idx.id}
+        baseline_pages = self.blog_idx.get_children().count()
+
+        def post(url, **kwargs):
+            reply = self._bridge_request(django_client, "POST", url, **kwargs)
+            if url.endswith("/jobs/"):
+                creates.append((kwargs["headers"]["Idempotency-Key"], reply.status_code, reply.json()))
+                if len(creates) == 1:
+                    self.assertEqual(reply.status_code, 201)
+                    raise Timeout("模拟服务端已建单、客户端未收到响应")
+            elif url.endswith("/commit/"):
+                self.assertEqual(reply.status_code, 200, reply.content)
+                commits.append(reply.json())
+                if len(commits) == 1:
+                    raise Timeout("模拟草稿已经创建、客户端未收到提交回执")
+            return reply
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch("tools.markdown_import.client.requests.post", side_effect=post),
+            mock.patch("tools.markdown_import.client.requests.get",
+                       side_effect=lambda url, **kw: self._bridge_request(django_client, "GET", url, **kw)),
+        ):
+            path = Path(tmp) / "receipt.md"
+            path.write_text("# 对账防重集成验证\n\n正文内容。", encoding="utf-8")
+            row = transport.import_item(BatchItemResult(str(path), path.name), **target, edits={"title": "首次确认标题"})
+            self.assertEqual((row.state, row.stage, row.job_id), (ImportState.UNKNOWN, "create_job", ""))
+            self.assertEqual(load_session_checkpoint(path)["idempotency_key"], row.idempotency_key)
+            row = transport.reconcile_item(row)
+            self.assertEqual((row.state, row.retryable), (ImportState.FAILED, True))
+            job_id = row.job_id
+            self.assertEqual([(key, status, data["job_id"]) for key, status, data in creates],
+                             [(row.idempotency_key, 201, job_id), (row.idempotency_key, 200, job_id)])
+            self.assertFalse(creates[1][2]["created"])
+            self.assertEqual(transport.get_job(job_id)["status"], ImportJobStatus.READY)
+            self.assertEqual(self.blog_idx.get_children().count(), baseline_pages)
+            self.assertEqual(commits, [])
+            detail_url = f"/api/markdown-import/jobs/{job_id}/"
+            self.assertEqual(django_client.get(detail_url).status_code, 403)
+
+            row = transport.import_item(row, **target)
+            self.assertEqual((row.state, row.stage, row.job_id), (ImportState.UNKNOWN, "commit", job_id))
+            self.assertEqual(load_session_checkpoint(path)["stage"], "commit")
+            detail = transport.get_job(job_id)
+            self.assertEqual(detail["status"], ImportJobStatus.DRAFT_CREATED)
+            row = transport.reconcile_item(row)
+            self.assertEqual((row.state, row.page_id, row.revision_id),
+                             (ImportState.SUCCEEDED, detail["page_id"], detail["revision_id"]))
+            self.assertEqual(row.draft_url, f"https://testserver/admin/pages/{row.page_id}/edit/")
+            self.assertEqual(commits, [commits[0], commits[0]])
+            self.assertEqual(len(creates), 2)
+            self.assertEqual(ImportJob.objects.filter(actor=self.author, site=self.site, idempotency_key=row.idempotency_key).count(), 1)
+            self.blog_idx.refresh_from_db()  # Treebeard uses the parent's cached numchild in get_children().
+            self.assertEqual(self.blog_idx.get_children().count(), baseline_pages + 1)
+            page = BlogPage.objects.get(pk=row.page_id)
+            self.assertFalse(page.live)
+            self.assertEqual(list(page.revisions.values_list("id", flat=True)), [row.revision_id])
 
     def test_security_hardening_session_epoch_manifest_and_mongo_retry_stability(self):
         from identity.account_lifecycle import AccountLifecycleService

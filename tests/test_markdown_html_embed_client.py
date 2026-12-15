@@ -16,9 +16,11 @@ from tools.markdown_import.scanner import scan_markdown_source
 
 HTML_SOURCE = "\ufeff<!doctype html>\r\n<p>私有演示源码</p>\r\n"
 FENCE = "```html-embed\n./demo.html\n```\n"
-JOB = {"job_id": "test-job", "status": "awaiting_assets", "created": True, "assets": [], "page_id": None}
+JOB_ID = "11111111-1111-4111-8111-111111111111"
+REPLACEMENT_ID = "22222222-2222-4222-8222-222222222222"
+JOB = {"job_id": JOB_ID, "status": "uploading", "created": True, "assets": [], "page_id": None}
 DRAFT = {
-    "job_id": "test-job",
+    "job_id": JOB_ID,
     "status": "draft_created",
     "page_id": 4,
     "revision_id": 5,
@@ -43,6 +45,7 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         self.client = MarkdownImportClient("https://example.invalid")
         self.enterContext(patch("requests.sessions.Session.request", side_effect=AssertionError("real transport")))
         self.post = self.enterContext(patch("tools.markdown_import.client.requests.post"))
+        self.get = self.enterContext(patch("tools.markdown_import.client.requests.get"))
 
     def import_markdown(self, text, **kwargs):
         self.markdown.write_text(text, encoding="utf-8")
@@ -64,7 +67,7 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         preflight, create, commit = self.post.call_args_list
         self.assertTrue(preflight.args[0].endswith("/preflight/"))
         self.assertTrue(create.args[0].endswith("/jobs/"))
-        self.assertTrue(commit.args[0].endswith("/jobs/test-job/commit/"))
+        self.assertTrue(commit.args[0].endswith(f"/jobs/{JOB_ID}/commit/"))
         for call in (preflight, create):
             payload = call.kwargs["json"]
             self.assertEqual(payload["markdown"], markdown)
@@ -169,6 +172,7 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         ):
             for stage in ([], [ack], [ack, response(JOB, 201)]):
                 with self.subTest(status=getattr(failure, "status_code", None), completed=len(stage)):
+                    (self.root / ".note.md.markdown-import-session.json").unlink(missing_ok=True)
                     self.post.reset_mock()
                     self.post.side_effect = [*stage, failure]
                     with self.assertRaises(RuntimeError) as raised:
@@ -185,7 +189,7 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         preflight, create, _ = self.post.call_args_list
         for call in (preflight, create):
             self.assertNotIn("html_sources", call.kwargs["json"])
-            self.assertNotIn("allow_redirects", call.kwargs)
+            self.assertFalse(call.kwargs["allow_redirects"])
         self.assertEqual(create.kwargs["json"]["plan_token"], "legacy")
         self.assertEqual(result["status"], "draft_created")
 
@@ -268,6 +272,25 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         self.assertIn("--allow-html-embeds", err)
         self.post.assert_not_called()
 
+    def test_legacy_html_checkpoint_with_job_id_resumes_without_creating_a_job(self):
+        self.post.side_effect = [
+            response({"errors": [], "html_embed_count": 1, "plan_token": "plan"}),
+            response(JOB, 201),
+            response(DRAFT),
+        ]
+        self.import_markdown(FENCE, allow_html_embeds=True)
+        cp_path = self.root / ".note.md.markdown-import-session.json"
+        cp = json.loads(cp_path.read_text(encoding="utf-8"))
+        legacy_keys = {"html_input_digest", "job_id", "idempotency_key", "page_id", "type_key", "parent_id", "status"}
+        cp_path.write_text(json.dumps({k: cp[k] for k in legacy_keys}), encoding="utf-8")
+        self.get.return_value = response({**JOB, **DRAFT})
+        self.post.reset_mock()
+        self.post.side_effect = [response(DRAFT)]
+        self.assertEqual(self.import_markdown(FENCE, allow_html_embeds=True)["page_id"], DRAFT["page_id"])
+        self.assertTrue(self.post.call_args.args[0].endswith(f"/jobs/{JOB_ID}/commit/"))
+        self.post.assert_called_once()
+        self.get.assert_called_once()
+
     def test_cli_legacy_ack_never_creates_job(self):
         self.post.return_value = response({"errors": [], "plan_token": "legacy"})
         status, _, err = self.run_cli(FENCE, "--allow-html-embeds", "--allow-insecure-http")
@@ -333,21 +356,25 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         for error, http_status in (("job_expired", 409), ("job_aborted", 409), ("permission_denied", 403)):
             with self.subTest(error=error):
                 self.post.reset_mock()
-                self.post.side_effect = [ack, response(JOB), response({"code": error}, http_status)]
+                self.get.reset_mock()
+                self.get.return_value = response({**JOB, **DRAFT})
+                self.post.side_effect = [response({"code": error}, http_status)]
                 self.assertNotEqual(self.run_cli(FENCE, *flags)[0], 0)
-                self.assertEqual(self.post.call_count, 3)
-                self.assertEqual(self.post.call_args_list[1].kwargs["headers"]["Idempotency-Key"], old_key)
-                self.assertTrue(self.post.call_args.args[0].endswith("/jobs/test-job/commit/"))
+                self.get.assert_called_once()
+                self.post.assert_called_once()
+                self.assertTrue(self.post.call_args.args[0].endswith(f"/jobs/{JOB_ID}/commit/"))
+                checkpoint = json.loads((self.root / ".note.md.markdown-import-session.json").read_text(encoding="utf-8"))
+                self.assertEqual(checkpoint["idempotency_key"], old_key)
 
         self.post.reset_mock()
         self.post.side_effect = [
-            ack, response({**JOB, "job_id": "replacement"}, 201),
-            response({**DRAFT, "job_id": "replacement"}),
+            ack, response({**JOB, "job_id": REPLACEMENT_ID}, 201),
+            response({**DRAFT, "job_id": REPLACEMENT_ID}),
         ]
         self.assertEqual(self.run_cli(FENCE, *flags, "--no-resume")[0], 0)
         new_key = self.post.call_args_list[1].kwargs["headers"]["Idempotency-Key"]
         self.assertNotEqual(new_key, old_key)
-        self.assertTrue(self.post.call_args.args[0].endswith("/jobs/replacement/commit/"))
+        self.assertTrue(self.post.call_args.args[0].endswith(f"/jobs/{REPLACEMENT_ID}/commit/"))
         checkpoint = json.loads((self.root / ".note.md.markdown-import-session.json").read_text(encoding="utf-8"))
         self.assertEqual(checkpoint["idempotency_key"], new_key)
 
@@ -359,8 +386,16 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         uploaded = []
         keys = []
         steps = []
+        lost_upload = False
+
+        def job_detail(url, **kwargs):
+            self.assertTrue(url.endswith(f"/jobs/{JOB_ID}/"))
+            self.assertFalse(kwargs["allow_redirects"])
+            self.assertEqual(kwargs["proxies"], {"no_proxy": "*"})
+            return response({**JOB, "assets": [{"asset_key": name, "uploaded": True} for name in uploaded]})
 
         def reply(url, **kwargs):
+            nonlocal lost_upload
             step = url.split("/api/markdown-import/")[1]
             steps.append(step)
             self.assertFalse(kwargs["allow_redirects"])
@@ -382,19 +417,21 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
                     "created": len(keys) == 1,
                     "assets": [{"asset_key": name, "uploaded": True} for name in uploaded],
                 }, 201 if len(keys) == 1 else 200)
-            if step == "jobs/test-job/assets/":
+            if step == f"jobs/{JOB_ID}/assets/":
                 name, stream = kwargs["files"]["file"]
                 self.assertEqual(kwargs["data"], {"asset_key": name})
                 self.assertEqual(stream.read(), name.encode())
                 self.assertNotIn("json", kwargs)
-                if len(keys) == 1 and len(uploaded) == 2:
+                if not lost_upload and len(uploaded) == 2:
+                    lost_upload = True
                     raise ConnectionError(HTML_SOURCE)
                 uploaded.append(name)
                 return response({"asset_key": name})
-            self.assertEqual(step, "jobs/test-job/commit/")
+            self.assertEqual(step, f"jobs/{JOB_ID}/commit/")
             return response({**DRAFT, "html_sources": {"demo.html": HTML_SOURCE}})
 
         self.post.side_effect = reply
+        self.get.side_effect = job_detail
         flags = ("--allow-html-embeds", "--allow-insecure-http")
         status, failed_out, failed_err = self.run_cli(markdown, *flags)
         self.assertNotEqual(status, 0)
@@ -402,10 +439,10 @@ class MarkdownHtmlEmbedClientTests(unittest.TestCase):
         status, out, err = self.run_cli(markdown, *flags)
         self.assertEqual(status, 0)
         self.assertEqual(uploaded, names)
-        self.assertEqual(len(keys), 2)
-        self.assertEqual(keys[0], keys[1])
-        self.assertEqual(steps.count("preflight/"), 2)
-        self.assertEqual(steps.count("jobs/test-job/commit/"), 1)
+        self.assertEqual(len(keys), 1)
+        self.get.assert_called_once()
+        self.assertEqual(steps.count("preflight/"), 1)
+        self.assertEqual(steps.count(f"jobs/{JOB_ID}/commit/"), 1)
         self.assertEqual(json.loads(out)["status"], "draft_created")
         self.assertEqual(json.loads(out)["edit_full_url"], "http://192.168.20.5:8123/admin/pages/4/edit/")
         checkpoint = (self.root / ".note.md.markdown-import-session.json").read_text(encoding="utf-8")

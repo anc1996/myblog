@@ -76,6 +76,7 @@
   - 根据服务端 `/api/markdown-import/catalog/` 动态下发的 `fields` 自动渲染各详情页专属表单（日期、跨目录本地封面选图、指南主题下拉、项目仓库等，新增页面类型客户端零改动）；
   - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
   - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
+  - **UX-09 批量结果、断点核对与仅重试失败项**：新增 `tools/markdown_import/batch.py`（`ImportState` / `BatchItemResult` / `ImportBatch`）与客户端 `load_item` / `import_item` / `reconcile_item` / `get_job` / `SafeImportError` 脱敏链路；建单前将幂等键与输入摘要原子落盘为同目录 `.<filename>.markdown-import-session.json` 断点，网络异常或重启后标记为 `UNKNOWN`（待核对）并优先查询原作业避免重复创建草稿；GUI 将「扫描/预检」与「导入结果」分离为独立列（切换或重扫不覆盖已确认结果），顶部实时汇总 `共 N 篇 · 成功 X · 失败 Y · 待核对 Z`，提供「打开/预览所选草稿」（含 `Enter` 快捷键）、「仅重试失败项 (N)」（复用冻结字段与幂等键、不重跑成功项或 AI）、「核对未知结果 (N)」与所选文章安全详情面板，所有日志、弹窗与保存的站点地址均做凭据脱敏；
   - 桌面端的 `html-embed` 导入需手动开启，默认不保存此开关；开启后禁用 AI 补全，封面从 Front Matter 读取。客户端预检与导入继续复用现有 API，不能绕过服务端权限、源码摘要和生产试导范围限制。
   - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
 - **浏览器扩展脚本（`tools/userscript/`，当前 `v1.0.5`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
