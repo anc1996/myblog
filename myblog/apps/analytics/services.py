@@ -23,11 +23,12 @@ from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.db.models import Count, Max, Q, Sum
+from django.db.models import Count, Exists, Max, OuterRef, Q, Sum
 from django.utils import timezone
 from wagtail.models import Page, Site
 
 from analytics.models import (
+    AnalyticsAlert,
     AnalyticsSettings,
     PageAnalyticsDaily,
     PageAnalyticsTotal,
@@ -55,6 +56,49 @@ from discovery.registry import (
     get_type_adapter,
     list_analytics_adapters,
 )
+from myblog.admin_page_links import page_content_links
+
+_OPEN_QUALITY_ALERT_STATUSES = ("observing", "active", "confirmed_demoted")
+_VALID_QUALITY_FILTERS = {"", "attention", "alerts", "unpublished"}
+
+
+def _normalize_quality_filter(raw: str | None) -> str:
+    val = (raw or "").strip().lower()
+    return val if val in _VALID_QUALITY_FILTERS else ""
+
+
+def _open_alerts_exists(site: Site | None):
+    if site is None:
+        return Exists(AnalyticsAlert.objects.none())
+    return Exists(
+        AnalyticsAlert.objects.filter(
+            site_id=site.id,
+            page_id=OuterRef("pk"),
+            status__in=_OPEN_QUALITY_ALERT_STATUSES,
+        )
+    )
+
+
+def _apply_quality_filter(qs, *, site: Site | None, quality_filter: str):
+    if quality_filter == "alerts":
+        return qs.filter(_open_alerts_exists(site))
+    if quality_filter == "unpublished":
+        return qs.filter(live=False)
+    if quality_filter == "attention":
+        return qs.filter(Q(live=False) | _open_alerts_exists(site))
+    return qs
+
+
+def _build_maintenance_counts(base_qs, *, site: Site | None) -> dict[str, int]:
+    """在用户有权访问的页面范围内计算有界维护提示计数，与筛选条件口径严格一致。"""
+    alerts_cnt, _ = _bounded_count(base_qs.filter(_open_alerts_exists(site)))
+    unpub_cnt, _ = _bounded_count(base_qs.filter(live=False))
+    attn_cnt, _ = _bounded_count(base_qs.filter(Q(live=False) | _open_alerts_exists(site)))
+    return {
+        "alerts": alerts_cnt,
+        "unpublished": unpub_cnt,
+        "attention": attn_cnt,
+    }
 
 _HEALTH_PRIORITY = {"normal": 1, "partial": 2, "missing": 3}
 _STATUS_LABELS = {
@@ -691,6 +735,7 @@ def _hydrate_page_rows_by_slice(
     end_date: date,
     today: date,
     precomputed_window: dict[int, dict[str, Any]] | None = None,
+    user=None,
 ) -> list[dict[str, Any]]:
     """仅针对当前页 <= 20 个 page_id 批量拉取 Page 对象、窗口汇总、今日 PV 与历史累计总表。"""
     if not slice_ids:
@@ -700,6 +745,13 @@ def _hydrate_page_rows_by_slice(
         p.id: p
         for p in accessible_pages_qs.filter(id__in=slice_ids).specific()
     }
+    alerts_by_page: dict[int, list[AnalyticsAlert]] = defaultdict(list)
+    for alert in AnalyticsAlert.objects.filter(
+        site=site,
+        page_id__in=slice_ids,
+        status__in=_OPEN_QUALITY_ALERT_STATUSES,
+    ).order_by("-updated_at", "-id"):
+        alerts_by_page[int(alert.page_id)].append(alert)
     totals_by_page = {
         row["page_id"]: row
         for row in PageAnalyticsTotal.objects.filter(
@@ -761,6 +813,28 @@ def _hydrate_page_rows_by_slice(
         c_rate = _safe_rate(completed, measurable)
         b_rate = _safe_rate(short_bounce, measurable)
         avg_sec = round(active_sec / measurable, 1) if measurable > 0 else None
+        is_live = bool(getattr(page_obj, "live", False))
+        is_recycled = _is_page_recycled(page_obj)
+        v_pct = _safe_pct(v_rate)
+        c_pct = _safe_pct(c_rate)
+        b_pct = _safe_pct(b_rate)
+        quality_hints: list[dict[str, str]] = []
+        seen_labels: set[str] = set()
+        for al in alerts_by_page.get(pid, []):
+            lbl = al.get_alert_kind_display()
+            if lbl not in seen_labels:
+                seen_labels.add(lbl)
+                tone = "danger" if al.alert_kind in {"HIGH_TRAFFIC_LOW_REPUTATION", "TRAFFIC_ANOMALY"} else "warn"
+                quality_hints.append({"label": lbl, "tone": tone})
+        if is_recycled:
+            quality_hints.append({"label": "回收站中", "tone": "warn"})
+        elif not is_live:
+            quality_hints.append({"label": "未发布草稿", "tone": "muted"})
+        if measurable >= 20 and b_pct is not None and b_pct >= 60.0:
+            quality_hints.append({"label": f"短读偏高 {b_pct}%", "tone": "warn"})
+        if measurable >= 20 and c_pct is not None and c_pct < 20.0:
+            quality_hints.append({"label": f"完读偏低 {c_pct}%", "tone": "warn"})
+        links = page_content_links(page_obj, user) if user is not None else {"edit_page_url": "", "public_page_url": ""}
         items.append(
             {
                 "page_id": pid,
@@ -768,8 +842,11 @@ def _hydrate_page_rows_by_slice(
                 "url_path": getattr(page_obj, "url_path", "") or "",
                 "type_key": tk,
                 "type_label": _resolve_type_label(tk, page=page_obj),
-                "live": bool(getattr(page_obj, "live", False)),
-                "is_recycled": _is_page_recycled(page_obj),
+                "live": is_live,
+                "is_recycled": is_recycled,
+                "quality_hints": quality_hints,
+                "edit_url": links.get("edit_page_url", ""),
+                "public_url": links.get("public_page_url", ""),
                 "today_pv": today_pv_map.get(pid, 0),
                 "window_pv": win_pv,
                 "visitor_days": vis_days,
@@ -778,9 +855,9 @@ def _hydrate_page_rows_by_slice(
                 "measurable_views": measurable,
                 "valid_views": valid,
                 "completed_views": completed,
-                "valid_read_rate_pct": _safe_pct(v_rate),
-                "completion_rate_pct": _safe_pct(c_rate),
-                "short_bounce_rate_pct": _safe_pct(b_rate),
+                "valid_read_rate_pct": v_pct,
+                "completion_rate_pct": c_pct,
+                "short_bounce_rate_pct": b_pct,
                 "avg_active_seconds": avg_sec,
                 "last_settled_date": tot.get("last_settled_date"),
             }
@@ -797,6 +874,8 @@ def get_site_dashboard_data(
     include_today: bool = True,
     q: str = "",
     sort: str = "window_valid",
+    quality_filter: str = "",
+    from_term: str = "",
     page_num: int = 1,
     cursor: str | None = None,
     per_page: int = 20,
@@ -835,6 +914,10 @@ def get_site_dashboard_data(
     sort = (sort or "window_valid").strip().lower()
     if sort not in ("window_valid", "total_pv", "latest"):
         sort = "window_valid"
+    quality_filter = _normalize_quality_filter(quality_filter)
+    from_term = (from_term or "").strip().lower()
+    if from_term not in ("", "zero", "hot"):
+        from_term = ""
     page_num = max(1, int(page_num or 1))
     per_page = max(1, min(int(per_page or 20), 100))
     max_jump_page = compute_max_jump_page(per_page)
@@ -852,9 +935,13 @@ def get_site_dashboard_data(
                 "include_today": include_today,
                 "q": q,
                 "sort": sort,
+                "quality_filter": quality_filter,
+                "from_term": from_term,
                 "start_date": start_date,
                 "end_date": end_date,
             },
+            "maintenance_counts": {"alerts": 0, "unpublished": 0, "attention": 0},
+            "zero_term_diagnosis": None,
             "settings": settings_snapshot,
             "summary": {},
             "trend_series": [],
@@ -1177,10 +1264,16 @@ def get_site_dashboard_data(
         if site.root_page_id
         else accessible_pages_qs
     )
-    candidate_pages_qs = _apply_page_search_filter(site_pages_qs, q, type_key)
+    scoped_type_qs = _apply_page_search_filter(site_pages_qs, "", type_key)
+    maintenance_counts = _build_maintenance_counts(scoped_type_qs, site=site)
+    candidate_pages_qs = _apply_quality_filter(
+        _apply_page_search_filter(site_pages_qs, q, type_key),
+        site=site,
+        quality_filter=quality_filter,
+    )
 
-    # 若携带搜索关键词，一律搜索全站所有可访问详情页（包含 0 PV 页面）
-    effective_sort = "latest" if q else sort
+    # 若携带搜索关键词或质量维护筛选，一律搜索全站所有可访问详情页（包含 0 PV 或未发布页面）
+    effective_sort = "latest" if (q or quality_filter) else sort
     cursor_data = _decode_analytics_cursor(cursor, effective_sort) if cursor else None
     page_mode = "keyset" if cursor_data is not None else "shallow_page"
     current_page: int | None = None if page_mode == "keyset" else page_num
@@ -1197,7 +1290,7 @@ def get_site_dashboard_data(
             candidate_pages_qs,
             site_id=site.id,
             type_key=type_key,
-            allow_archive_summary=not bool(q),
+            allow_archive_summary=not bool(q or quality_filter),
         )
         ordered_qs = candidate_pages_qs.order_by("-id")
         if cursor_data is not None:
@@ -1356,8 +1449,24 @@ def get_site_dashboard_data(
         end_date=end_date,
         today=today,
         precomputed_window=precomputed_window,
+        user=user,
     )
     count_meta = build_count_meta(value=total_count, kind=count_kind)
+
+    # D5 隐私守卫：仅当 q 属于当前窗口白名单无结果词时，展示无结果词诊断提示
+    zero_term_diagnosis: dict[str, Any] | None = None
+    if from_term == "zero" and q:
+        matched_zero = next(
+            (t for t in safe_search_terms.get("zero_result_terms", []) if t.get("term") == q),
+            None,
+        )
+        if matched_zero is not None:
+            zero_term_diagnosis = {
+                "term": matched_zero["term"],
+                "pv": matched_zero["pv"],
+                "matched_count_label": count_meta["label"],
+                "has_matches": total_count > 0,
+            }
     pagination_payload = build_pagination_payload(
         mode=page_mode,
         current_page=current_page,
@@ -1392,9 +1501,13 @@ def get_site_dashboard_data(
             "include_today": include_today,
             "q": q,
             "sort": sort,
+            "quality_filter": quality_filter,
+            "from_term": from_term,
             "start_date": start_date,
             "end_date": end_date,
         },
+        "maintenance_counts": maintenance_counts,
+        "zero_term_diagnosis": zero_term_diagnosis,
         "settings": settings_snapshot,
         "summary": summary,
         "trend_series": trend_series,
@@ -1898,6 +2011,7 @@ def get_author_pages_analytics_list(
     days: int = 7,
     include_today: bool = True,
     q: str = "",
+    quality_filter: str = "",
     page_num: int = 1,
     cursor: str | None = None,
     per_page: int = 20,
@@ -1917,6 +2031,7 @@ def get_author_pages_analytics_list(
     start_date = end_date - timedelta(days=days - 1)
 
     q = (q or "").strip()[:120]
+    quality_filter = _normalize_quality_filter(quality_filter)
     page_num = max(1, int(page_num or 1))
     per_page = max(1, min(int(per_page or 20), 100))
     max_jump_page = compute_max_jump_page(per_page)
@@ -1924,7 +2039,12 @@ def get_author_pages_analytics_list(
         raise PageWindowExceededError(page_num, max_jump_page)
 
     accessible_qs = filter_accessible_pages_for_analytics(user, Page.objects.all())
-    filtered_qs = _apply_page_search_filter(accessible_qs, q)
+    maintenance_counts = _build_maintenance_counts(accessible_qs, site=site)
+    filtered_qs = _apply_quality_filter(
+        _apply_page_search_filter(accessible_qs, q),
+        site=site,
+        quality_filter=quality_filter,
+    )
     total_count, count_kind = _bounded_count(filtered_qs)
 
     cursor_data = _decode_analytics_cursor(cursor, "author_latest") if cursor else None
@@ -1971,6 +2091,7 @@ def get_author_pages_analytics_list(
             start_date=start_date,
             end_date=end_date,
             today=today,
+            user=user,
         )
         if site is not None
         else []
@@ -1994,9 +2115,13 @@ def get_author_pages_analytics_list(
             "include_today": include_today,
             "q": q,
             "sort": "latest",
+            "quality_filter": quality_filter,
+            "from_term": "",
             "start_date": start_date,
             "end_date": end_date,
         },
+        "maintenance_counts": maintenance_counts,
+        "zero_term_diagnosis": None,
         "top_pages": pages_items,
         "count_meta": count_meta,
         "pages_pagination": pagination_payload,

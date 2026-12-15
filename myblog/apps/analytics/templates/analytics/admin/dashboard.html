@@ -8,7 +8,7 @@
 {% block extra_css %}
 {{ block.super }}
 <link rel="stylesheet" href="{% static 'css/admin-workbench.css' %}?v=20261129b">
-<link rel="stylesheet" href="{% static 'analytics/css/analytics-admin.css' %}?v=20261123b">
+<link rel="stylesheet" href="{% static 'analytics/css/analytics-admin.css' %}?v=20261215a">
 <style>
 .analytics-wb-tabs {
     display: flex;
@@ -138,7 +138,7 @@
             {% endif %}
 
             <button type="submit" class="button button-primary">应用筛选</button>
-            {% if dashboard.filters.q or dashboard.filters.type_key or dashboard.filters.sort != "window_valid" %}
+            {% if dashboard.filters.q or dashboard.filters.type_key or dashboard.filters.quality_filter or dashboard.filters.sort != "window_valid" %}
                 <a href="{% if is_author_scope %}{% url 'analytics_admin_my_pages' %}{% else %}{% url 'analytics_admin_dashboard' %}{% endif %}" class="button button-secondary">重置</a>
             {% endif %}
             <a
@@ -391,10 +391,14 @@
                     {% if dashboard.safe_search_terms.hot_terms %}
                     <div class="analytics-term-chips">
                         {% for term in dashboard.safe_search_terms.hot_terms %}
-                        <span class="analytics-term-chip">
+                        <a
+                            href="?{% if dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ term.term|urlencode }}&amp;sort=latest&amp;from_term=hot#analytics-pages-panel"
+                            class="analytics-term-chip analytics-term-chip--link{% if dashboard.filters.q == term.term and dashboard.filters.from_term == 'hot' %} is-active{% endif %}"
+                            title="点击定位包含「{{ term.term }}」的可维护文章"
+                        >
                             <strong>{{ term.term }}</strong>
                             <span>{{ term.pv }} 次</span>
-                        </span>
+                        </a>
                         {% endfor %}
                     </div>
                     {% else %}
@@ -402,14 +406,18 @@
                     {% endif %}
                 </div>
                 <div>
-                    <h3 class="admin-wb-subhead">安全无结果词</h3>
+                    <h3 class="admin-wb-subhead">安全无结果词（点击直查站内可维护文章）</h3>
                     {% if dashboard.safe_search_terms.zero_result_terms %}
                     <div class="analytics-term-chips">
                         {% for term in dashboard.safe_search_terms.zero_result_terms %}
-                        <span class="analytics-term-chip">
+                        <a
+                            href="?{% if dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ term.term|urlencode }}&amp;sort=latest&amp;from_term=zero#analytics-pages-panel"
+                            class="analytics-term-chip analytics-term-chip--link analytics-term-chip--zero{% if dashboard.filters.q == term.term and dashboard.filters.from_term == 'zero' %} is-active{% endif %}"
+                            title="点击排查「{{ term.term }}」无结果原因并定位可维护文章"
+                        >
                             <strong>{{ term.term }}</strong>
                             <span>{{ term.pv }} 次</span>
-                        </span>
+                        </a>
                         {% endfor %}
                     </div>
                     {% else %}
@@ -420,7 +428,7 @@
         </div>
     {% endif %}
 
-    <div class="admin-wb-panel">
+    <div class="admin-wb-panel" id="analytics-pages-panel">
         <div class="admin-wb-panel-head">
             <h2>
                 {% if is_author_scope %}我授权管理的页面统计{% else %}授权页面分析明细{% endif %}
@@ -430,6 +438,37 @@
             </h2>
             <span class="admin-wb-note">千万级混合分页（浅页直跳 ≤100 页 + 双向游标深翻 + 5,000 有界计数）；支持「定位文章」秒级检索</span>
         </div>
+        {% if dashboard.maintenance_counts %}
+        <div class="analytics-maintenance-bar" role="region" aria-label="内容质量与维护筛选">
+            <span class="admin-wb-note">内容维护筛选：</span>
+            <a
+                href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}#analytics-pages-panel"
+                class="button button-small {% if not dashboard.filters.quality_filter %}button-primary{% else %}button-secondary{% endif %}"
+            >全部授权页面</a>
+            <a
+                href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort=latest&amp;quality_filter=attention#analytics-pages-panel"
+                class="button button-small {% if dashboard.filters.quality_filter == 'attention' %}button-primary{% else %}button-secondary{% endif %}"
+            >需关注维护 ({{ dashboard.maintenance_counts.attention }})</a>
+            <a
+                href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort=latest&amp;quality_filter=alerts#analytics-pages-panel"
+                class="button button-small {% if dashboard.filters.quality_filter == 'alerts' %}button-primary{% else %}button-secondary{% endif %}"
+            >存在降噪预警 ({{ dashboard.maintenance_counts.alerts }})</a>
+            <a
+                href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort=latest&amp;quality_filter=unpublished#analytics-pages-panel"
+                class="button button-small {% if dashboard.filters.quality_filter == 'unpublished' %}button-primary{% else %}button-secondary{% endif %}"
+            >未发布草稿 ({{ dashboard.maintenance_counts.unpublished }})</a>
+        </div>
+        {% endif %}
+        {% if dashboard.zero_term_diagnosis %}
+        <div class="analytics-zero-diagnosis" role="status">
+            <strong>无结果搜索词诊断：「{{ dashboard.zero_term_diagnosis.term }}」（窗口内无结果 {{ dashboard.zero_term_diagnosis.pv }} 次）</strong>
+            {% if dashboard.zero_term_diagnosis.has_matches %}
+                <p>当前在你有权访问的页面中定位到 {{ dashboard.zero_term_diagnosis.matched_count_label }}。若读者前台仍搜不到，请优先检查下方标注为「未发布草稿 / 回收站中」的页面，或点击「编辑正文」补充标题、摘要与标签。</p>
+            {% else %}
+                <p>当前授权范围内暂无标题或网址包含该词的文章。建议结合选题规划补充新文章，或为相关存量文章补充该主题关键词与标签。</p>
+            {% endif %}
+        </div>
+        {% endif %}
         {% if dashboard.top_pages %}
         <div class="admin-wb-table-wrap">
             <table class="admin-wb-table">
@@ -453,10 +492,12 @@
                         <td>
                             <strong>{{ row.title }}</strong>
                             <span class="admin-wb-note admin-wb-note--ml">#{{ row.page_id }}</span>
-                            {% if row.is_recycled %}
-                                <span class="admin-wb-badge admin-wb-badge--warn">回收站</span>
-                            {% elif not row.live %}
-                                <span class="admin-wb-badge admin-wb-badge--muted">未发布</span>
+                            {% if row.quality_hints %}
+                            <div class="analytics-quality-hints">
+                                {% for hint in row.quality_hints %}
+                                    <span class="admin-wb-badge admin-wb-badge--{{ hint.tone }}">{{ hint.label }}</span>
+                                {% endfor %}
+                            </div>
                             {% endif %}
                         </td>
                         <td><span class="admin-wb-badge admin-wb-badge--info">{{ row.type_label }}</span></td>
@@ -468,12 +509,17 @@
                         <td class="num">{% if row.completion_rate_pct is not None %}{{ row.completion_rate_pct }}%{% else %}—{% endif %}</td>
                         <td class="num">{% if row.avg_active_seconds is not None %}{{ row.avg_active_seconds }}s{% else %}—{% endif %}</td>
                         <td>
+                            <div class="analytics-row-actions">
                             <a
                                 href="{% url 'analytics_admin_page_drawer' row.page_id %}"
                                 class="button button-small button-secondary js-analytics-drawer-trigger"
                                 data-drawer-url="{% url 'analytics_admin_page_drawer' row.page_id %}?partial=1"
                                 data-page-title="{{ row.title }}"
                             >查看漏斗</a>
+                            {% if row.edit_url %}
+                            <a href="{{ row.edit_url }}" class="button button-small button-secondary">编辑正文</a>
+                            {% endif %}
+                            </div>
                         </td>
                     </tr>
                     {% endfor %}
@@ -491,7 +537,7 @@
             </span>
             <div class="admin-wb-pills">
                 {% if dashboard.pages_pagination.has_previous and dashboard.pages_pagination.previous_cursor %}
-                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&cursor={{ dashboard.pages_pagination.previous_cursor|urlencode }}">← 上一页</a>
+                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&cursor={{ dashboard.pages_pagination.previous_cursor|urlencode }}">← 上一页</a>
                 {% endif %}
                 {% for pl in dashboard.pages_pagination.page_links %}
                     {% if pl.type == "ellipsis" %}
@@ -499,11 +545,11 @@
                     {% elif pl.is_current %}
                         <span class="button button-small button-primary" aria-current="page">{{ pl.label }}</span>
                     {% else %}
-                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&p={{ pl.page }}">{{ pl.label }}</a>
+                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&p={{ pl.page }}">{{ pl.label }}</a>
                     {% endif %}
                 {% endfor %}
                 {% if dashboard.pages_pagination.has_next and dashboard.pages_pagination.next_cursor %}
-                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&cursor={{ dashboard.pages_pagination.next_cursor|urlencode }}">下一页 →</a>
+                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&cursor={{ dashboard.pages_pagination.next_cursor|urlencode }}">下一页 →</a>
                 {% endif %}
             </div>
         </div>

@@ -213,6 +213,8 @@ def admin_analytics_dashboard_view(request):
     include_today = _parse_bool_param(request.GET.get("include_today"), default=True)
     q = (request.GET.get("q") or "").strip()
     sort = (request.GET.get("sort") or "window_valid").strip()
+    quality_filter = (request.GET.get("quality_filter") or "").strip()
+    from_term = (request.GET.get("from_term") or "").strip()
     page_num = _parse_int_param(request.GET.get("p"), default=1) or 1
     cursor = (request.GET.get("cursor") or "").strip() or None
 
@@ -225,6 +227,8 @@ def admin_analytics_dashboard_view(request):
             include_today=include_today,
             q=q,
             sort=sort,
+            quality_filter=quality_filter,
+            from_term=from_term,
             page_num=page_num,
             cursor=cursor,
         )
@@ -254,6 +258,7 @@ def admin_analytics_my_pages_view(request):
     days = _parse_int_param(request.GET.get("days"), default=7) or 7
     include_today = _parse_bool_param(request.GET.get("include_today"), default=True)
     q = (request.GET.get("q") or "").strip()
+    quality_filter = (request.GET.get("quality_filter") or "").strip()
     page_num = _parse_int_param(request.GET.get("p"), default=1) or 1
     cursor = (request.GET.get("cursor") or "").strip() or None
     try:
@@ -262,6 +267,7 @@ def admin_analytics_my_pages_view(request):
             days=days,
             include_today=include_today,
             q=q,
+            quality_filter=quality_filter,
             page_num=page_num,
             cursor=cursor,
         )
@@ -667,10 +673,12 @@ def admin_analytics_alerts_view(request):
             alert_version = int(getattr(alert, "version", None) or ev.get("_version") or 1)
             comp_rate = ev.get("completion_rate")
             bounce_rate = ev.get("short_bounce_rate")
+            page_links = page_content_links(alert.page, request.user)
             rows_data.append(
                 {
                     "alert": alert,
                     "expected_version": alert_version,
+                    "edit_url": page_links.get("edit_page_url", ""),
                     "can_exempt": alert.alert_kind != "TRAFFIC_ANOMALY" and alert.status != "resolved",
                     "can_demote": alert.status not in {"confirmed_demoted", "resolved"},
                     "organic_pv_30d": ev.get("organic_pv_30d"),

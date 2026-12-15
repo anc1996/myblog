@@ -706,3 +706,101 @@ class ReputationHysteresisCurationAndHomeTests(TestCase):
         self.assertEqual(c.get(reverse("analytics_admin_alerts") + "?p=105").status_code, 422)
 
         call_command("settle_analytics", "--force", "--evaluate", f"--stat-date={yesterday.isoformat()}")
+
+    def test_ux11_zero_result_term_drilldown_quality_filter_and_permissions(self):
+        """UX-11：安全无结果词可点击直查可维护文章，质量筛选计数准确，严格遵守权限与 D5 隐私白名单。"""
+        from analytics.models import ScopeAnalyticsDaily
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Permission
+
+        today = timezone.localdate()
+        yesterday = today - timedelta(days=1)
+        ScopeAnalyticsDaily.objects.create(
+            site=self.site,
+            stat_date=yesterday,
+            scope_kind="safe_search_term",
+            scope_key="zero:django",
+            pv=7,
+            daily_uv=4,
+        )
+        # 给 blog 创建一个活跃降噪预警，再创建一个未发布草稿页
+        AnalyticsAlert.objects.create(
+            site=self.site,
+            page=self.blog,
+            live_revision_id=self.blog.live_revision_id or 1,
+            alert_kind="HIGH_TRAFFIC_LOW_ENGAGEMENT",
+            status="active",
+            consecutive_hit_days=3,
+        )
+        draft_blog = BlogPage(
+            title="Django 未发布排查草稿",
+            slug=f"django-draft-{today.strftime('%Y%m%d')}",
+            intro="草稿简介",
+            body=[("markdown", "Django 草稿正文")],
+            live=False,
+        )
+        self.blog_idx.add_child(instance=draft_blog)
+        draft_blog.save_revision()
+
+        c = Client()
+        User = get_user_model()
+        ux11_admin = User.objects.create_superuser(
+            username="ux11_admin",
+            email="ux11_admin@example.com",
+            password="Password123!",
+        )
+        c.force_login(ux11_admin)
+
+        # 1. 大盘展示可点击的安全无结果词链接，点击后带 from_term=zero 展示诊断提示与直达编辑入口
+        dash_url = reverse("analytics_admin_dashboard")
+        resp_home = c.get(f"{dash_url}?site_id={self.site.id}&days=7")
+        self.assertEqual(resp_home.status_code, 200)
+        html_home = resp_home.content.decode("utf-8")
+        self.assertIn("from_term=zero#analytics-pages-panel", html_home)
+        self.assertIn("django", html_home)
+
+        resp_zero = c.get(f"{dash_url}?site_id={self.site.id}&days=7&q=django&sort=latest&from_term=zero")
+        self.assertEqual(resp_zero.status_code, 200)
+        html_zero = resp_zero.content.decode("utf-8")
+        self.assertIn("无结果搜索词诊断", html_zero)
+        self.assertIn("Django 未发布排查草稿", html_zero)
+        self.assertIn(reverse("wagtailadmin_pages:edit", args=[draft_blog.id]), html_zero)
+
+        # 2. D5 隐私守卫：非白名单词传 from_term=zero 不展示无结果词诊断条
+        resp_unlisted = c.get(f"{dash_url}?site_id={self.site.id}&days=7&q=private_secret_query&from_term=zero")
+        self.assertEqual(resp_unlisted.status_code, 200)
+        self.assertNotIn("无结果搜索词诊断", resp_unlisted.content.decode("utf-8"))
+
+        # 3. 质量筛选与计数一致：alerts / unpublished
+        resp_alerts = c.get(f"{dash_url}?site_id={self.site.id}&days=7&quality_filter=alerts")
+        self.assertEqual(resp_alerts.status_code, 200)
+        dash_alerts = resp_alerts.context["dashboard"]
+        self.assertEqual(dash_alerts["maintenance_counts"]["alerts"], len(dash_alerts["top_pages"]))
+        self.assertEqual([r["page_id"] for r in dash_alerts["top_pages"]], [self.blog.id])
+        self.assertTrue(any("高浏览" in h["label"] for h in dash_alerts["top_pages"][0]["quality_hints"]))
+
+        resp_unpub = c.get(f"{dash_url}?site_id={self.site.id}&days=7&quality_filter=unpublished")
+        self.assertEqual(resp_unpub.status_code, 200)
+        dash_unpub = resp_unpub.context["dashboard"]
+        self.assertEqual(dash_unpub["maintenance_counts"]["unpublished"], len(dash_unpub["top_pages"]))
+        self.assertIn(draft_blog.id, [r["page_id"] for r in dash_unpub["top_pages"]])
+
+        # 4. 降噪预警页提供直达「编辑正文」入口
+        alerts_resp = c.get(reverse("analytics_admin_alerts") + f"?site_id={self.site.id}")
+        self.assertEqual(alerts_resp.status_code, 200)
+        self.assertIn(reverse("wagtailadmin_pages:edit", args=[self.blog.id]), alerts_resp.content.decode("utf-8"))
+
+        # 5. 权限边界：仅有 view_site_analytics 且无页面编辑权的用户看不到「编辑正文」链接
+        readonly_analyst = User.objects.create_user(
+            username="ux11_readonly_analyst",
+            email="ux11_analyst@example.com",
+            password="Password123!",
+            is_staff=True,
+        )
+        access_admin = Permission.objects.get(content_type__app_label="wagtailadmin", codename="access_admin")
+        view_site = Permission.objects.get(content_type__app_label="analytics", codename="view_site_analytics")
+        readonly_analyst.user_permissions.add(access_admin, view_site)
+        c.force_login(readonly_analyst)
+        ro_resp = c.get(f"{dash_url}?site_id={self.site.id}&days=7&quality_filter=alerts")
+        self.assertEqual(ro_resp.status_code, 200)
+        self.assertNotIn("编辑正文", ro_resp.content.decode("utf-8"))
