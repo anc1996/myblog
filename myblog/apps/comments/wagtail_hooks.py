@@ -17,6 +17,7 @@ from django.http import HttpResponseNotAllowed, JsonResponse
 from django.urls import path, reverse
 from django.shortcuts import get_object_or_404, redirect
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils import timezone
 from django.utils.html import format_html
 from django.utils.functional import cached_property
 from django.utils.safestring import mark_safe
@@ -391,6 +392,35 @@ class CommentHistoryView(CommentViewPermissionMixin, generic_history.HistoryView
     header_buttons = []
 
 
+class CommentContentColumn(Column):
+    """评论正文与来源主列：直接委派 viewset 渲染并挂稳定语义类名。"""
+
+    def get_value(self, instance):
+        return comment_viewset.content_overview(instance)
+
+
+class CommentStatusColumn(Column):
+    def get_value(self, instance):
+        return comment_viewset.status_badge(instance)
+
+
+class CommentVisibilityColumn(Column):
+    def get_value(self, instance):
+        return comment_viewset.visibility_badge(instance)
+
+
+class CommentActionsColumn(Column):
+    def get_cell_context_data(self, instance, parent_context):
+        context = super().get_cell_context_data(instance, parent_context)
+        request = parent_context.get("request") if parent_context else None
+        user = getattr(request, "user", None)
+        can_moderate = bool(
+            user and (user.is_superuser or user.has_perm("comments.moderate_comment"))
+        )
+        context["value"] = comment_viewset.render_actions_column(instance, can_moderate=can_moderate)
+        return context
+
+
 class CommentViewSet(ModelViewSet):
     """Wagtail 8.1 全站评论管理与审核视图集"""
     model = Comment
@@ -406,16 +436,10 @@ class CommentViewSet(ModelViewSet):
     history_view_class = CommentHistoryView
 
     list_display = [
-        "id",
-        Column("page_display", label="所属页面"),
-        Column("author_display", label="作者"),
-        Column("content_snippet", label="正文预览"),
-        "status",
-        "is_publicly_visible",
-        "reply_count",
-        "like_count",
-        "created_at",
-        Column("actions_column", label="审核操作"),
+        CommentContentColumn("content_overview", label="正文预览与来源", classname="comment-col-content"),
+        CommentStatusColumn("status_badge", label="审核状态", classname="comment-col-status"),
+        CommentVisibilityColumn("visibility_badge", label="前台可见", classname="comment-col-visibility"),
+        CommentActionsColumn("actions_column", label="审核操作", classname="comment-col-actions"),
     ]
     list_filter = ["status", "is_publicly_visible", "created_at"]
     search_fields = [
@@ -504,14 +528,89 @@ class CommentViewSet(ModelViewSet):
     author_display.short_description = "作者"
 
     def content_snippet(self, obj):
-        ver_id = obj.pending_version_id or obj.approved_version_id or obj.latest_version_id
-        if ver_id:
-            ver = CommentVersion.objects.filter(id=ver_id).first()
-            if ver:
-                status_tag = f"[{ver.get_status_display()}] " if obj.pending_version_id else ""
-                return f"{status_tag}{ver.raw_content[:60]}"
+        # 优先读取 get_queryset 已 select_related 的版本对象，避免列表逐行 N+1 查询。
+        ver = obj.pending_version or obj.approved_version or obj.latest_version
+        if ver:
+            status_tag = f"[{ver.get_status_display()}] " if obj.pending_version_id else ""
+            return f"{status_tag}{ver.raw_content[:60]}"
         return "（无内容）"
     content_snippet.short_description = "正文预览"
+
+    def content_overview(self, obj):
+        """突出评论正文预览与核心来源，将 ID/互动数/时间等次要字段折叠进原生 details 按需查看。"""
+        ver = obj.pending_version or obj.approved_version or obj.latest_version
+        raw_text = (ver.raw_content or "").strip() if ver else ""
+        snippet = f"{raw_text[:120]}{'…' if len(raw_text) > 120 else ''}" if raw_text else "（无内容）"
+        inspect_url = reverse(self.get_url_name("inspect"), args=(quote(obj.pk),))
+        page_title = self.page_display(obj)
+        author_name = self.author_display(obj)
+        created_local = timezone.localtime(obj.created_at).strftime("%Y-%m-%d %H:%M") if obj.created_at else "-"
+
+        pending_badge = (
+            mark_safe('<span class="comment-inline-tag comment-inline-tag--pending">待审新版本</span> ')
+            if obj.pending_version_id
+            else ""
+        )
+        pinned_badge = (
+            mark_safe(' <span class="comment-inline-tag comment-inline-tag--pinned">置顶</span>')
+            if obj.is_pinned
+            else ""
+        )
+        return format_html(
+            '<div class="comment-cell-main">'
+            '<a href="{inspect_url}" class="comment-body-link">{pending_badge}{snippet}</a>'
+            '<div class="comment-row-source">'
+            '<span class="comment-row-source__author">{author_name}</span>'
+            '<span class="comment-row-source__sep" aria-hidden="true">·</span>'
+            '<span class="comment-row-source__page">{page_title}</span>'
+            '{pinned_badge}'
+            '</div>'
+            '<details class="comment-row-meta">'
+            '<summary class="comment-row-meta__summary">更多信息</summary>'
+            '<dl class="comment-row-meta__list">'
+            '<div><dt>编号</dt><dd class="comment-num">#{comment_id}</dd></div>'
+            '<div><dt>所属页面</dt><dd>{page_title}</dd></div>'
+            '<div><dt>作者</dt><dd>{author_name}</dd></div>'
+            '<div><dt>互动</dt><dd class="comment-num">回复 {reply_count} · 赞 {like_count}</dd></div>'
+            '<div><dt>提交时间</dt><dd class="comment-num">{created_local}</dd></div>'
+            '<div><dt>详情</dt><dd><a href="{inspect_url}" class="comment-row-meta__link">查看完整详情与审计</a></dd></div>'
+            '</dl>'
+            '</details>'
+            '</div>',
+            inspect_url=inspect_url,
+            pending_badge=pending_badge,
+            snippet=snippet,
+            author_name=author_name,
+            page_title=page_title,
+            pinned_badge=pinned_badge,
+            comment_id=obj.id,
+            reply_count=obj.reply_count,
+            like_count=obj.like_count,
+            created_local=created_local,
+        )
+    content_overview.short_description = "评论正文与来源"
+
+    def status_badge(self, obj):
+        tone_map = {
+            "pending": "warn",
+            "active": "ok",
+            "rejected": "danger",
+            "hidden": "neutral",
+            "deleted": "neutral",
+        }
+        tone = tone_map.get(obj.status, "neutral")
+        return format_html(
+            '<span class="comment-pill comment-pill--{tone}">{label}</span>',
+            tone=tone,
+            label=obj.get_status_display(),
+        )
+    status_badge.short_description = "审核状态"
+
+    def visibility_badge(self, obj):
+        if obj.is_publicly_visible:
+            return format_html('<span class="comment-pill comment-pill--{}">{}</span>', "ok", "公开可见")
+        return format_html('<span class="comment-pill comment-pill--{}">{}</span>', "neutral", "前台不可见")
+    visibility_badge.short_description = "前台可见"
 
     def current_safe_html(self, obj):
         return format_current_safe_html(obj)
@@ -521,38 +620,55 @@ class CommentViewSet(ModelViewSet):
         return format_pending_raw_content(obj)
     pending_raw_content.short_description = "待审核新版本正文"
 
-    def actions_column(self, obj):
+    def render_actions_column(self, obj, *, can_moderate: bool = True):
+        if not can_moderate:
+            return format_html('<span class="comment-actions-readonly">{}</span>', "仅只读")
         actions_html = []
         if obj.pending_version_id:
             approve_url = reverse(self.get_url_name("approve"), args=[obj.id])
             reject_url = reverse(self.get_url_name("reject"), args=[obj.id])
-            actions_html.append(f"""
-            <form method="POST" action="{approve_url}" style="display:inline-block;margin-right:4px;">
-                <input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">
-                <input type="hidden" name="expected_version_id" value="{obj.pending_version_id}">
-                <button type="submit" class="button button-small" style="background:#16a34a;color:#fff;">批准</button>
-            </form>
-            <form method="POST" action="{reject_url}" style="display:inline-block;margin-right:4px;">
-                <input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">
-                <input type="hidden" name="expected_version_id" value="{obj.pending_version_id}">
-                <button type="submit" class="button button-small" style="background:#ea580c;color:#fff;">驳回</button>
-            </form>
-            """)
+            actions_html.append(
+                format_html(
+                    '<form method="POST" action="{approve_url}" class="comment-action-form">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">'
+                    '<input type="hidden" name="expected_version_id" value="{ver_id}">'
+                    '<button type="submit" class="button button-small comment-action-btn comment-action-btn--approve">批准</button>'
+                    '</form>'
+                    '<form method="POST" action="{reject_url}" class="comment-action-form">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">'
+                    '<input type="hidden" name="expected_version_id" value="{ver_id}">'
+                    '<button type="submit" class="button button-small comment-action-btn comment-action-btn--reject">驳回</button>'
+                    '</form>',
+                    approve_url=approve_url,
+                    reject_url=reject_url,
+                    ver_id=obj.pending_version_id,
+                )
+            )
         elif obj.status == "active":
             hide_url = reverse(self.get_url_name("hide"), args=[obj.id])
             pin_url = reverse(self.get_url_name("pin"), args=[obj.id])
             pin_text = "取消置顶" if obj.is_pinned else "置顶"
-            actions_html.append(f"""
-            <form method="POST" action="{hide_url}" style="display:inline-block;margin-right:4px;">
-                <input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">
-                <button type="submit" class="button button-small button-secondary">下架隐藏</button>
-            </form>
-            <form method="POST" action="{pin_url}" style="display:inline-block;">
-                <input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">
-                <button type="submit" class="button button-small button-secondary">{pin_text}</button>
-            </form>
-            """)
-        return mark_safe("".join(actions_html)) if actions_html else "-"
+            actions_html.append(
+                format_html(
+                    '<form method="POST" action="{hide_url}" class="comment-action-form">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">'
+                    '<button type="submit" class="button button-small button-secondary comment-action-btn">下架隐藏</button>'
+                    '</form>'
+                    '<form method="POST" action="{pin_url}" class="comment-action-form">'
+                    '<input type="hidden" name="csrfmiddlewaretoken" value="" class="js-csrf-token">'
+                    '<button type="submit" class="button button-small button-secondary comment-action-btn">{pin_text}</button>'
+                    '</form>',
+                    hide_url=hide_url,
+                    pin_url=pin_url,
+                    pin_text=pin_text,
+                )
+            )
+        if not actions_html:
+            return format_html('<span class="comment-actions-empty">{}</span>', "-")
+        return format_html('<div class="comment-actions-group">{}</div>', mark_safe("".join(actions_html)))
+
+    def actions_column(self, obj):
+        return self.render_actions_column(obj, can_moderate=True)
     actions_column.short_description = "审核操作"
 
     def get_urlpatterns(self):

@@ -844,3 +844,71 @@ class CommentGovernanceTests(TestCase):
             self.assertIsNotNone(good_batch.processed_at)
         finally:
             OutboxEvent.objects.filter(id__in=created_ids).delete()
+
+    def test_ux10_comment_listing_hierarchy_keyboard_and_readonly_boundary(self):
+        """UX-10：评论列表突出正文/审核状态/可见性/操作，次要字段折叠按需查看，支持键盘聚焦与只读权限边界。"""
+        pending_c = CommentService.post_comment(
+            page=self.test_page,
+            author=self.normal_user,
+            raw_content="UX-10 待审核测试评论正文内容",
+            auto_approve=False,
+        )
+        active_c = CommentService.post_comment(
+            page=self.test_page,
+            author=self.reader_user,
+            raw_content="UX-10 已公开测试评论正文内容",
+            auto_approve=True,
+        )
+
+        # 1. 审核员视图：4 列核心结构 + 次要信息折叠 + 键盘可进入表格容器 + 无内联 style
+        self.client.force_login(self.admin_user)
+        resp = self.client.get(f"/admin/comments/?page_id={self.test_page.id}&next=/admin/pages/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.content.decode("utf-8")
+        self.assertIn('class="comment-results-table" tabindex="0" role="region" aria-label="评论列表表格"', html)
+        self.assertIn("正文预览与来源", html)
+        self.assertIn("审核状态", html)
+        self.assertIn("前台可见", html)
+        self.assertIn("审核操作", html)
+        self.assertIn('<details class="comment-row-meta">', html)
+        self.assertIn("更多信息", html)
+        self.assertIn("UX-10 待审核测试评论正文内容", html)
+        self.assertIn("UX-10 已公开测试评论正文内容", html)
+        self.assertIn("公开可见", html)
+        self.assertIn("前台不可见", html)
+        self.assertIn("comment-action-btn--approve", html)
+        self.assertIn("返回页面列表", html)
+        self.assertNotIn("background:#16a34a", html)
+        self.assertNotIn("background:#ea580c", html)
+
+        # 2. 仅具备 view_comment 的只读用户：可查看列表与详情，但操作列不展示审核表单且 POST 仍 403
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Permission
+
+        User = get_user_model()
+        viewer = User.objects.create_user(
+            username="ux10_comment_viewer",
+            email="ux10_viewer@example.com",
+            password="Password123!",
+            is_staff=True,
+        )
+        access_admin = Permission.objects.get(content_type__app_label="wagtailadmin", codename="access_admin")
+        view_perm = Permission.objects.get(content_type__app_label="comments", codename="view_comment")
+        viewer.user_permissions.add(access_admin, view_perm)
+
+        self.client.force_login(viewer)
+        viewer_resp = self.client.get("/admin/comments/")
+        self.assertEqual(viewer_resp.status_code, 200)
+        viewer_html = viewer_resp.content.decode("utf-8")
+        self.assertIn("仅只读", viewer_html)
+        self.assertNotIn(f"/admin/comments/{pending_c.id}/approve/", viewer_html)
+        self.assertNotIn(f"/admin/comments/{active_c.id}/hide/", viewer_html)
+        self.assertEqual(
+            self.client.post(
+                f"/admin/comments/{pending_c.id}/approve/",
+                HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+            ).status_code,
+            403,
+        )
+        pending_c.refresh_from_db()
+        self.assertEqual(pending_c.status, "pending")
