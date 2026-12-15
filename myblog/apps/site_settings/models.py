@@ -40,7 +40,7 @@ from site_settings.blocks import (
 
 logger = logging.getLogger(__name__)
 
-THEME_SETTINGS_CACHE_KEY = "site_theme_settings:v1"
+THEME_SETTINGS_CACHE_KEY = "site_theme_settings:v2"
 THEME_SETTINGS_CACHE_TTL = 300
 THEME_PALETTE_CHOICES = [
     ("botanical-editorial", "深林书桌（默认）"),
@@ -243,9 +243,13 @@ class SiteThemeSettings(BaseGenericSetting):
     """
     全站前台外观与主题默认配置（独立单例，不继承 BaseSiteSetting）：
     1. 绝不递增 ContentDiscoveryEpoch，避免改一次配色使全站列表游标与归档缓存失效；
-    2. 使用独立缓存 site_theme_settings:v1 (TTL 300s) 并在 transaction.on_commit 刷新；
+    2. 使用独立缓存 site_theme_settings:v2 (TTL 300s) 并在 transaction.on_commit 刷新；
     3. 公开 GET 仅通过 get_readonly_dict() / {% get_theme_settings %} 只读访问，空表绝不隐式写库。
     """
+
+    class StudyMode(models.TextChoices):
+        MANUAL = "manual", "手动开启"
+        AUTO = "auto", "识别到规范习题后自动进入"
 
     singleton_key = models.PositiveSmallIntegerField(default=1, unique=True, editable=False)
     default_palette = models.CharField(
@@ -262,12 +266,20 @@ class SiteThemeSettings(BaseGenericSetting):
         verbose_name="默认昼夜模式",
         help_text="首次访问或访客未手动覆盖时的默认明暗策略（推荐跟随系统）。",
     )
+    default_study_mode = models.CharField(
+        max_length=16,
+        choices=StudyMode.choices,
+        default=StudyMode.MANUAL,
+        verbose_name="学习模式默认策略",
+        help_text="读者仍可随时手动进入或退出学习模式。",
+    )
     version = models.PositiveIntegerField(default=1, verbose_name="外观配置版本号")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="最后更新时间")
 
     panels = [
         FieldPanel("default_palette"),
         FieldPanel("default_appearance_mode"),
+        FieldPanel("default_study_mode"),
     ]
 
     class Meta:
@@ -278,13 +290,22 @@ class SiteThemeSettings(BaseGenericSetting):
                 condition=models.Q(singleton_key=1),
                 name="site_settings_sitethemesettings_singleton_key_one",
             ),
+            models.CheckConstraint(
+                condition=models.Q(default_study_mode__in=("manual", "auto")),
+                name="theme_study_mode_valid",
+            ),
         ]
+
+    @classmethod
+    def _normalize_study_mode(cls, value) -> str:
+        return value if value in cls.StudyMode.values else cls.StudyMode.MANUAL.value
 
     @classmethod
     def default_dict(cls) -> dict:
         return {
             "default_palette": "botanical-editorial",
             "default_appearance_mode": "system",
+            "default_study_mode": cls.StudyMode.MANUAL.value,
             "version": 1,
         }
 
@@ -294,6 +315,7 @@ class SiteThemeSettings(BaseGenericSetting):
         return {
             "default_palette": palette,
             "default_appearance_mode": mode,
+            "default_study_mode": self._normalize_study_mode(self.default_study_mode),
             "version": int(self.version or 1),
         }
 
@@ -303,7 +325,10 @@ class SiteThemeSettings(BaseGenericSetting):
         try:
             cached = cache.get(THEME_SETTINGS_CACHE_KEY)
             if isinstance(cached, dict) and cached.get("default_palette") in ALLOWED_PALETTES:
-                return cached
+                return {
+                    **cached,
+                    "default_study_mode": cls._normalize_study_mode(cached.get("default_study_mode")),
+                }
         except Exception:
             pass
 
@@ -327,6 +352,7 @@ class SiteThemeSettings(BaseGenericSetting):
             self.default_palette = "botanical-editorial"
         if self.default_appearance_mode not in ALLOWED_APPEARANCE_MODES:
             self.default_appearance_mode = "system"
+        self.default_study_mode = self._normalize_study_mode(self.default_study_mode)
         if self.pk:
             self.version = int(self.version or 1) + 1
         res = super().save(*args, **kwargs)

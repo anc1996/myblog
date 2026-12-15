@@ -541,6 +541,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     - toc_tree: 嵌套树形目录节点列表（支持二级/三级/四级标题逐级折叠与定位）
     - has_toc: 是否存在至少 1 个有效目录项
     - series / has_series / has_left_sidebar: 完整公开章节、连读可用性和左栏可用性
+    - reading: 公开阅读所需的站点、页面和正式发布版本标识
     - breadcrumbs / authors / tag_links / is_preview
     """
     stream_val = list(getattr(page, body_field, None) or ())
@@ -754,6 +755,8 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
             direct_child_count_label = ""
             children_listing_url = ""
 
+    from discovery.public_articles import build_public_reading_context
+
     return {
         "rendered_body_html": mark_safe("".join(rendered_blocks)),
         "toc_items": toc_items,
@@ -762,6 +765,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "has_series": series is not None,
         "has_left_sidebar": bool(toc_items) or series is not None,
         "series": series,
+        "reading": build_public_reading_context(page, request, is_preview=is_preview),
         "breadcrumbs": breadcrumbs,
         "authors": authors,
         "tag_links": tag_links,

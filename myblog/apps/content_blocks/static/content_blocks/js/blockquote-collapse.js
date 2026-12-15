@@ -323,6 +323,27 @@
         }
     }
 
+    function isWrapperExpanded(wrapper) {
+        if (!wrapper || !wrapper.classList) return false;
+        return wrapper.classList.contains("is-expanded") && !wrapper.classList.contains("is-collapsed");
+    }
+
+    function dispatchReadyEvent() {
+        if (typeof document === "undefined" || typeof document.dispatchEvent !== "function") return;
+        var evt = null;
+        if (typeof CustomEvent === "function") {
+            evt = new CustomEvent("myblog:blockquotes-ready");
+        } else if (typeof window !== "undefined" && typeof window.CustomEvent === "function") {
+            evt = new window.CustomEvent("myblog:blockquotes-ready");
+        } else if (typeof document.createEvent === "function") {
+            evt = document.createEvent("CustomEvent");
+            evt.initCustomEvent("myblog:blockquotes-ready", false, false, null);
+        }
+        if (evt) {
+            document.dispatchEvent(evt);
+        }
+    }
+
     function toggleAllAnswers() {
         var answerWrappers = getAnswerWrappers();
         if (answerWrappers.length === 0) {
@@ -596,6 +617,15 @@
         ensureBatchBar();
         expandForHashTarget();
         registerStudyShortcuts();
+        dispatchReadyEvent();
+    }
+
+    if (typeof window !== "undefined") {
+        window.MyBlogBlockquotes = {
+            getAnswers: getAnswerWrappers,
+            setExpanded: setWrapperExpanded,
+            isExpanded: isWrapperExpanded
+        };
     }
 
     if (typeof window !== "undefined" && typeof document !== "undefined") {
@@ -616,7 +646,8 @@
             classifyBlockquote: classifyBlockquote,
             isAnswerKind: isAnswerKind,
             buildSummaryTitle: buildSummaryTitle,
-            getActionLabels: getActionLabels
+            getActionLabels: getActionLabels,
+            isWrapperExpanded: isWrapperExpanded
         };
     }
 })();

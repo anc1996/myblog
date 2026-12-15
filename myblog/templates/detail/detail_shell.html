@@ -7,6 +7,7 @@
 {% block extra_css %}
 {% include "content_blocks/includes/_block_assets_css.html" %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261215a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261215a">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
 {% block detail_extra_css %}{% endblock %}
 {% endblock %}
@@ -15,6 +16,12 @@
 <div id="page-top" class="detail-top-anchor" tabindex="-1" aria-hidden="true"></div>
 <div class="detail-shell {% if detail.has_left_sidebar %}has-left{% else %}no-left{% endif %} {% if detail.has_toc %}has-toc{% else %}no-toc{% endif %} {% if detail.has_series %}has-series{% else %}no-series{% endif %} {% if detail.has_right_sidebar %}has-right{% else %}no-right{% endif %}"
      data-detail-shell
+     {% if detail.reading.enabled %}
+     data-reading-enabled="1"
+     data-reading-site-id="{{ detail.reading.site_id }}"
+     data-reading-page-id="{{ detail.reading.page_id }}"
+     data-reading-revision-id="{{ detail.reading.revision_id }}"
+     {% endif %}
      {% if detail.has_series %}
      data-series-site-id="{{ detail.series.site_id }}"
      data-series-parent-id="{{ detail.series.parent_id }}"
@@ -295,6 +302,8 @@
         </details>
         {% endif %}
 
+        {% include "detail/_detail_reading_tools.html" %}
+
         <section id="article-start" tabindex="-1" class="detail-body-section" itemprop="articleBody">
             {% block detail_body %}
                 {{ detail.rendered_body_html }}
@@ -443,6 +452,8 @@
 {% if detail.has_series %}
 <script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261215b" defer></script>
 {% endif %}
+<script type="text/javascript" src="{% static 'js/reading-store.js' %}?v=20261215a" defer></script>
+<script type="text/javascript" src="{% static 'js/detail-study.js' %}?v=20261215a" defer></script>
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}

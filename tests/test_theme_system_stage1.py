@@ -116,6 +116,7 @@ class ThemeSettingsModelAndCacheTests(TestCase):
 
         self.assertEqual(cfg["default_palette"], "botanical-editorial")
         self.assertEqual(cfg["default_appearance_mode"], "system")
+        self.assertEqual(cfg["default_study_mode"], "manual")
         self.assertEqual(SiteThemeSettings.objects.count(), 0)
         for q in ctx.captured_queries:
             sql_upper = q["sql"].lstrip().upper()
@@ -131,7 +132,9 @@ class ThemeSettingsModelAndCacheTests(TestCase):
             setting = SiteThemeSettings.objects.create(
                 default_palette="moss-lab",
                 default_appearance_mode="dark",
+                default_study_mode=SiteThemeSettings.StudyMode.AUTO,
             )
+            self.assertIsNone(cache.get(THEME_SETTINGS_CACHE_KEY))
 
         after_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly()
         self.assertEqual(before_epoch, after_epoch)
@@ -141,15 +144,19 @@ class ThemeSettingsModelAndCacheTests(TestCase):
         self.assertIsInstance(cached, dict)
         self.assertEqual(cached["default_palette"], "moss-lab")
         self.assertEqual(cached["default_appearance_mode"], "dark")
+        self.assertEqual(cached["default_study_mode"], "auto")
         self.assertEqual(SiteThemeSettings.get_readonly_dict()["default_palette"], "moss-lab")
 
         # 再次保存会递增自身 version，仍不触碰 ContentDiscoveryEpoch
         setting.default_appearance_mode = "light"
+        setting.default_study_mode = SiteThemeSettings.StudyMode.MANUAL
         with self.captureOnCommitCallbacks(execute=True):
             setting.save()
+            self.assertEqual(cache.get(THEME_SETTINGS_CACHE_KEY)["default_study_mode"], "auto")
         self.assertEqual(setting.version, 2)
         self.assertEqual(ContentDiscoveryEpoch.get_current_epoch_readonly(), before_epoch)
         self.assertEqual(SiteThemeSettings.get_readonly_dict()["default_appearance_mode"], "light")
+        self.assertEqual(SiteThemeSettings.get_readonly_dict()["default_study_mode"], "manual")
 
         # NavigationSettings 保存才会递增 ContentDiscoveryEpoch（对照组）
         nav, _ = NavigationSettings.objects.get_or_create(singleton_key=1)
@@ -161,9 +168,12 @@ class ThemeSettingsModelAndCacheTests(TestCase):
         s = SiteThemeSettings.objects.create(
             default_palette="not-a-palette",
             default_appearance_mode="invalid",
+            default_study_mode="invalid",
         )
         self.assertEqual(s.default_palette, "botanical-editorial")
         self.assertEqual(s.default_appearance_mode, "system")
+        s.refresh_from_db()
+        self.assertEqual(s.default_study_mode, "manual")
         with self.assertRaises(IntegrityError):
             with transaction.atomic():
                 SiteThemeSettings.objects.create(singleton_key=1)

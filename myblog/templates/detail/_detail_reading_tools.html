@@ -1,0 +1,23 @@
+<div class="detail-reading-tools" data-study-toolbar hidden role="region" aria-label="学习模式工具栏">
+    <div class="detail-study-bar-main">
+        <div class="detail-study-meta">
+            <span class="detail-study-icon" aria-hidden="true">
+                {% include "includes/_ui_icon.html" with name="book" %}
+            </span>
+            <span class="detail-study-summary" data-study-summary></span>
+            <span class="detail-study-marked-summary" data-study-marked-summary hidden></span>
+        </div>
+        <div class="detail-study-actions">
+            <button type="button"
+                    class="detail-study-toggle-btn"
+                    data-study-toggle
+                    aria-pressed="false">
+                <span class="detail-study-toggle-icon" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="check" %}
+                </span>
+                <span data-study-toggle-label>进入学习模式</span>
+            </button>
+        </div>
+    </div>
+    <div class="detail-study-status" data-study-status role="status" aria-live="polite" aria-atomic="true"></div>
+</div>

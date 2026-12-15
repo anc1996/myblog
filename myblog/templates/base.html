@@ -7,6 +7,7 @@
       data-palette="{{ theme_cfg.default_palette }}"
       data-default-palette="{{ theme_cfg.default_palette }}"
       data-default-mode="{{ theme_cfg.default_appearance_mode }}"
+      data-default-study-mode="{{ theme_cfg.default_study_mode|default:'manual' }}"
       data-in-preview="{% if request.in_preview_panel %}1{% else %}0{% endif %}">
     <head>
         <meta charset="utf-8" />

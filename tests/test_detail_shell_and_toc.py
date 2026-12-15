@@ -223,6 +223,36 @@ class DetailShellAndTocTests(TestCase):
             for tp in existing_tags_pages:
                 tp.save_revision().publish()
 
+    def test_reading_context_exposes_only_the_live_revision_on_a_public_request(self):
+        blog = self.home.add_child(instance=BlogPage(title="Reading context", slug="reading-context", live=False))
+        self.created_pages.append(blog)
+        request = self.factory.get("/", HTTP_HOST=f"{self.site.hostname}:{self.site.port}")
+        disabled = {"enabled": False, "site_id": None, "page_id": None, "revision_id": None}
+        self.assertEqual(build_detail_presentation(blog, request)["reading"], disabled)
+
+        live_revision = blog.save_revision()
+        live_revision.publish()
+        blog.refresh_from_db()
+        blog.title = "Unpublished edit"
+        draft_revision = blog.save_revision()
+        blog.refresh_from_db()
+        self.assertNotEqual(blog.latest_revision_id, blog.live_revision_id)
+        self.assertEqual(build_detail_presentation(blog, request)["reading"], {
+            "enabled": True,
+            "site_id": self.site.pk,
+            "page_id": blog.pk,
+            "revision_id": live_revision.pk,
+        })
+
+        for flag in ("is_preview", "in_preview_panel"):
+            with self.subTest(flag=flag):
+                preview = self.factory.get("/", HTTP_HOST=f"{self.site.hostname}:{self.site.port}")
+                setattr(preview, flag, True)
+                self.assertEqual(build_detail_presentation(draft_revision.as_object(), preview)["reading"], disabled)
+        self.assertEqual(build_detail_presentation(blog, None)["reading"], disabled)
+        wrong_host = self.factory.get("/", HTTP_HOST="unconfigured.example.test")
+        self.assertEqual(build_detail_presentation(blog, wrong_host)["reading"], disabled)
+
     def test_left_sidebar_combinations_and_series_position_are_independent_of_read_progress(self):
         def publish(parent, model, slug):
             parent.refresh_from_db()

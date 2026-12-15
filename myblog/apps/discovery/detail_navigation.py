@@ -8,17 +8,16 @@ import logging
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import unquote, urlsplit
 
 from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
 from django.db.models import Exists, OuterRef, QuerySet
-from django.urls import NoReverseMatch
 from django.utils import timezone
 from wagtail.models import Page, Site
 
 from content_lifecycle.public_access import _match_site_strict_for_request
 from discovery.eligibility import apply_public_eligibility_filter
+from discovery.eligibility import get_safe_public_page_url as _series_url
 from discovery.facets import get_type_display_label
 from discovery.models import PublishedSearchDocument, PublishedSearchTag
 from discovery.ordering import order_boundary, order_fields, reading_type_keys, resolve_column_order
@@ -98,29 +97,6 @@ def _navigation_item(row: dict, title: str, url: str) -> dict:
         "source": row.get("source", ""),
         "source_label": row.get("source_label", ""),
     }
-
-
-def _series_url(page: Page, site: Site, cache_object: Any) -> str:
-    """取 Wagtail 规范路由的本站相对路径，不用投影地址或请求路径拼接链接。"""
-    try:
-        parts = page.get_url_parts(request=cache_object)
-        if not parts or parts[0] != site.pk or not isinstance(parts[2], str):
-            return ""
-        url = parts[2]
-        decoded_path = unquote(url)
-        parsed = urlsplit(url)
-        if (
-            not url.startswith("/")
-            or decoded_path.startswith("//")
-            or "\\" in decoded_path
-            or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)
-            or any(part in {".", ".."} for part in decoded_path.split("/"))
-            or parsed.netloc or parsed.scheme or parsed.path != url
-        ):
-            return ""
-        return url
-    except (NoReverseMatch, ValueError):
-        return ""
 
 
 def _get_detail_series(

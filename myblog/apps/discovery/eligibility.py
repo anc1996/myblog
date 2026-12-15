@@ -8,13 +8,51 @@
 3. 纯只读 SQL 集合操作，绝不触发外部网络 IO 或实例化业务 Page 模型。
 """
 
+from urllib.parse import unquote, urlsplit
+
 from django.apps import apps
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.db.models.functions import Length
+from django.urls import NoReverseMatch
 from wagtail.models import Page, PageViewRestriction, Site
 
 from content_lifecycle.models import CustomBasePage, RecycleEntry
 from content_lifecycle.public_access import get_public_blocked_path_prefixes
+
+
+def matching_live_projection_page() -> QuerySet:
+    """关联正式发布投影，只接受与当前 Wagtail 页面版本和树位置一致的记录。"""
+    return Page.objects.filter(
+        pk=OuterRef("page_id"),
+        live=True,
+        alias_of_id__isnull=True,
+        live_revision_id=OuterRef("effective_revision_id"),
+        path=OuterRef("root_path"),
+        depth=OuterRef("depth"),
+    )
+
+
+def get_safe_public_page_url(page: Page, site: Site, cache_object) -> str:
+    """取 Wagtail 规范路由的本站相对路径，不用投影地址或请求路径拼接链接。"""
+    try:
+        parts = page.get_url_parts(request=cache_object)
+        if not parts or parts[0] != site.pk or not isinstance(parts[2], str):
+            return ""
+        url = parts[2]
+        decoded_path = unquote(url)
+        parsed = urlsplit(url)
+        if (
+            not url.startswith("/")
+            or decoded_path.startswith("//")
+            or "\\" in decoded_path
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)
+            or any(part in {".", ".."} for part in decoded_path.split("/"))
+            or parsed.netloc or parsed.scheme or parsed.path != url
+        ):
+            return ""
+        return url
+    except (NoReverseMatch, ValueError):
+        return ""
 
 
 def _without_public_blockers(pages: QuerySet) -> QuerySet:
@@ -39,14 +77,7 @@ def apply_public_eligibility_filter(
     传入 direct_parent_path 时，限定为 site 内同一父页的直接子页。
     """
     # 1. 联合校验当前 Wagtail Page 实体状态与生效版本 (BLK-02)
-    valid_page_exists = Page.objects.filter(
-        pk=OuterRef("page_id"),
-        live=True,
-        alias_of_id__isnull=True,
-        live_revision_id=OuterRef("effective_revision_id"),
-        path=OuterRef("root_path"),
-        depth=OuterRef("depth"),
-    )
+    valid_page_exists = matching_live_projection_page()
     qs = candidates.filter(index_generation=1)
 
     if direct_parent_path is not None:
