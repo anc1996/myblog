@@ -47,7 +47,14 @@ from .services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
-from .text_extractor import extract_text_from_blocks
+from .text_extractor import (
+    MARKDOWN_BLOCK_TYPES,
+    MAX_BLOCK_TEXT_CHARS,
+    BlockSource,
+    TextExtractionResult,
+    extract_text_from_blocks,
+    markdown_block_content,
+)
 
 logger = logging.getLogger("content_ai.audit")
 
@@ -1349,7 +1356,12 @@ _FILENAME_ALT_RE = re.compile(
     r"|\d+(?:[ _.-]\d+)*)(?:\.(?:png|jpe?g|gif|webp|avif|bmp|svg))?",
     re.IGNORECASE,
 )
-_MARKDOWN_BLOCK_TYPES = {"markdown", "markdown_block", "md", "raw_markdown"}
+_LOCATABLE_MD_IMAGE_RE = re.compile(r"!\[[^\]\\\n]*\]\(([^()\s<>\\]+)\)")
+_TARGET_URL_RE = re.compile(
+    r"""(?ix)(?:\b[a-z][a-z0-9+.-]*://|//|\b(?:mailto|tel|data|javascript):|(?<!\w)/(?=\w))"""
+    r"""[^\s<>"'`\])]+|\b(?:[a-z0-9-]+\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]+)(?=\b|/)[^\s<>"'`\])]*"""
+)
+_STRUCTURE_LINE_RE = re.compile(r"([^\r\n]*)(?:\r\n|\r|\n|$)")
 
 
 class _MarkdownImageAltParser(HTMLParser):
@@ -1358,7 +1370,7 @@ class _MarkdownImageAltParser(HTMLParser):
 
     def __init__(self):
         super().__init__()
-        self.alts: list[str] = []
+        self.images: list[tuple[str, str]] = []
         self._skipped: list[str] = []
 
     def handle_starttag(self, tag, attrs):
@@ -1370,46 +1382,82 @@ class _MarkdownImageAltParser(HTMLParser):
         if tag in self._SKIP_TAGS or self._SKIP_CLASSES.intersection((attrs.get("class") or "").split()):
             self._skipped.append(tag)
         elif tag == "img":
-            self.alts.append(attrs.get("alt") or "")
+            self.images.append((attrs.get("alt") or "", attrs.get("src") or ""))
 
     def handle_startendtag(self, tag, attrs):
         if tag == "img" and not self._skipped:
-            self.alts.append(dict(attrs).get("alt") or "")
+            attrs = dict(attrs)
+            self.images.append((attrs.get("alt") or "", attrs.get("src") or ""))
 
     def handle_endtag(self, tag):
         if self._skipped and tag == self._skipped[-1]:
             self._skipped.pop()
 
 
-def _markdown_image_alts(value):
-    if isinstance(value, dict):
-        value = value.get("markdown") or value.get("content") or value.get("text") or value.get("value")
-    if not isinstance(value, str) or ("![" not in value and "<img" not in value.lower()):
-        return
+def _rendered_markdown_images(value: str) -> list[tuple[str, str]]:
     parser = _MarkdownImageAltParser()
-    # 与正文共用 Markdown 解析规则；围栏和行内代码中的图片语法不会成为 img 元素。
     parser.feed(render_markdown_to_html(_escape_pipes_in_md_images(value, uuid4().hex)))
     parser.close()
-    for alt in parser.alts:
-        yield parse_image_alt_and_attrs(alt)[0]
+    return parser.images
 
 
-def _original_image_alts(raw_blocks, raw_markdown):
+def _markdown_image_alts(value, source: BlockSource | None = None):
+    value, subfield = markdown_block_content(value)
+    if not isinstance(value, str) or ("![" not in value and "<img" not in value.lower()):
+        return
+    # 与正文共用 Markdown 解析规则；围栏和行内代码中的图片语法不会成为 img 元素。
+    images = _rendered_markdown_images(value)
+    lines_by_image: dict[int, int] = {}
+    if images and source and len(value) < MAX_BLOCK_TEXT_CHARS:
+        normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+        marker = f"-ux08-{uuid4().hex}-"
+        line, offset = 1, 0
+
+        def mark_image(match: re.Match) -> str:
+            nonlocal line, offset
+            line += normalized.count("\n", offset, match.start())
+            offset = match.start()
+            return f"{match[0][:-1]}{marker}{line})"
+
+        marked = _LOCATABLE_MD_IMAGE_RE.sub(mark_image, normalized)
+        if marked != normalized:
+            rendered = _rendered_markdown_images(marked)
+            # 只使用渲染器确认的原图顺序和标记；引用式、多行等格式没有标记就降级。
+            marker_re = re.compile(rf"{marker}(\d+)$")
+            if [(alt, marker_re.sub("", src)) for alt, src in rendered] == images:
+                for i, (_alt, src) in enumerate(rendered):
+                    match = marker_re.search(src)
+                    if match:
+                        lines_by_image[i] = int(match[1])
+    for i, (alt, _src) in enumerate(images):
+        clean_alt = parse_image_alt_and_attrs(alt)[0]
+        target = _block_target(source, subfield=subfield)
+        if target is not None and i in lines_by_image:
+            target.update(kind="snippet", line=lines_by_image[i], heading="", snippet=_target_text(clean_alt))
+        yield clean_alt, target
+
+
+def _original_image_alts(raw_blocks, raw_markdown, block_sources):
     if isinstance(raw_blocks, str):
         try:
             raw_blocks = json.loads(raw_blocks)
         except ValueError:
             raw_blocks = None
     if isinstance(raw_blocks, (list, tuple)):
-        for block in raw_blocks:
+        for input_index, block in enumerate(raw_blocks):
             if not isinstance(block, dict):
                 continue
             kind = str(block.get("type") or "").strip().lower()
             value = block.get("value")
-            if kind in _MARKDOWN_BLOCK_TYPES:
-                yield from _markdown_image_alts(value)
+            source = block_sources.get(input_index)
+            if kind in MARKDOWN_BLOCK_TYPES or kind == "raw_markdown":
+                content, _ = markdown_block_content(value)
+                if not isinstance(content, str) or len(content) >= MAX_BLOCK_TEXT_CHARS:
+                    source = None
+                yield from _markdown_image_alts(value, source)
             elif kind in {"image", "media_text", "step"} and isinstance(value, dict) and value.get("image"):
-                yield value.get("title" if kind == "step" else "alt_text")
+                subfield = "title" if kind == "step" else "alt_text"
+                yield value.get(subfield), _block_target(source, subfield=subfield)
     yield from _markdown_image_alts(raw_markdown)
 
 
@@ -1430,11 +1478,10 @@ def _analyze_markdown_structure(markdown_text: str) -> dict[str, Any]:
     - 空章节（某个标题下直接紧跟另一个标题且中间无正文，或文末空标题）；
     - 正文自然段统计与超长段落（>500 字）。
     """
-    lines = (markdown_text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    headings: list[tuple[int, str]] = []
-    heading_jumps: list[str] = []
-    empty_sections: list[str] = []
-    paragraphs: list[str] = []
+    headings: list[tuple[int, str, int]] = []
+    heading_jumps: list[tuple[str, int]] = []
+    empty_sections: list[tuple[str, int]] = []
+    paragraphs: list[tuple[str, int]] = []
 
     in_fence = False
     fence_char = ""
@@ -1442,18 +1489,21 @@ def _analyze_markdown_structure(markdown_text: str) -> dict[str, Any]:
     in_extractor_non_prose = False
 
     prev_heading_level: int | None = None
-    active_heading_title: str | None = None
+    active_heading: tuple[str, int] | None = None
     active_heading_has_body = False
     para_buf: list[str] = []
+    para_start = 0
 
     def _flush_para() -> None:
         if para_buf:
             merged = " ".join(s.strip() for s in para_buf if s.strip()).strip()
             if merged:
-                paragraphs.append(merged)
+                paragraphs.append((merged, para_start))
             para_buf.clear()
 
-    for line in lines:
+    for line_match in _STRUCTURE_LINE_RE.finditer(markdown_text):
+        line = line_match[1]
+        position = line_match.start() + len(line) - len(line.lstrip())
         stripped = line.strip()
 
         # 跳过 text_extractor.py 产出的 [代码块: ...] / [Mermaid 图表: ...] 预览段落，防止其中的 # 注释被误判为标题
@@ -1493,13 +1543,13 @@ def _analyze_markdown_structure(markdown_text: str) -> dict[str, Any]:
             _flush_para()
             level = len(hm.group(1))
             htitle = hm.group(2).strip()
-            if active_heading_title is not None and not active_heading_has_body:
-                empty_sections.append(active_heading_title)
+            if active_heading is not None and not active_heading_has_body:
+                empty_sections.append(active_heading)
             if prev_heading_level is not None and level > prev_heading_level + 1:
-                heading_jumps.append(f"H{prev_heading_level} → H{level}（{htitle[:40]}）")
-            headings.append((level, htitle))
+                heading_jumps.append((f"H{prev_heading_level} → H{level}（{htitle[:40]}）", position))
+            headings.append((level, htitle, position))
             prev_heading_level = level
-            active_heading_title = htitle
+            active_heading = (htitle, position)
             active_heading_has_body = False
             continue
 
@@ -1512,13 +1562,15 @@ def _analyze_markdown_structure(markdown_text: str) -> dict[str, Any]:
         if stripped.startswith("|") or re.fullmatch(r"[-*_]{3,}", stripped):
             _flush_para()
             continue
+        if not para_buf:
+            para_start = position
         para_buf.append(stripped)
 
     _flush_para()
-    if active_heading_title is not None and not active_heading_has_body:
-        empty_sections.append(active_heading_title)
+    if active_heading is not None and not active_heading_has_body:
+        empty_sections.append(active_heading)
 
-    long_paragraphs = [len(p) for p in paragraphs if len(p) > LONG_PARAGRAPH_THRESHOLD]
+    long_paragraphs = [(len(p), start) for p, start in paragraphs if len(p) > LONG_PARAGRAPH_THRESHOLD]
     return {
         "headings": headings,
         "heading_jumps": heading_jumps,
@@ -1528,7 +1580,59 @@ def _analyze_markdown_structure(markdown_text: str) -> dict[str, Any]:
     }
 
 
-def _validate_adapter_issue(raw: Any) -> dict[str, str] | None:
+def _field_target(value: Any, fields: set[str]) -> dict[str, Any] | None:
+    if isinstance(value, str) and value in fields:
+        return {"kind": "field", "field": value}
+    return None
+
+
+def _block_target(source: BlockSource | None, *, subfield: str | None = None) -> dict[str, Any] | None:
+    if source is None or source.field is None:
+        return None
+    return {
+        "kind": "block", "field": source.field, "block_id": source.block_id,
+        "block_index": source.block_index, "block_type": source.block_type, "subfield": subfield,
+    }
+
+
+def _target_text(value: str) -> str:
+    # 先解码实体，再去掉 HTML、链接目标及敏感信息，最后截断，避免泄漏被截短的 URL。
+    text = _clean_plain_line(html.unescape(value), max_len=0)
+    text = re.sub(r"\]\s*(?:\(|\[).*$", "]", text)
+    text = _TARGET_URL_RE.sub(" ", redact_sensitive_tokens(text))
+    text = re.sub(r"\[(?:MEDIA_URL_REDACTED|BASE64_DATA_OMITTED|REDACTED)\]", " ", text)
+    return re.sub(r"\s+", " ", text.replace("<", " ").replace(">", " ")).strip()[:80]
+
+
+def _text_target(
+    extraction: TextExtractionResult, position: int, headings: list[tuple[int, str, int]],
+) -> dict[str, Any] | None:
+    for span in extraction.spans:
+        if not span.start <= position < span.end:
+            continue
+        target = _block_target(span.source, subfield=span.subfield)
+        if target is None or span.first_line is None:
+            return target
+        text = extraction.markdown_text
+        line_start = text.rfind("\n", span.start, position) + 1
+        line_start = max(line_start, span.start)
+        line_end = text.find("\n", position, span.end)
+        line_end = span.end if line_end == -1 else line_end
+        heading = next(
+            (title for _level, title, start in reversed(headings) if span.start <= start <= position),
+            "",
+        )
+        target.update(
+            kind="snippet",
+            line=span.first_line + text.count("\n", span.start, position),
+            heading=_target_text(heading),
+            snippet=_target_text(text[line_start:line_end]),
+        )
+        return target
+    return None
+
+
+def _validate_adapter_issue(raw: Any, fields: set[str]) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     severity = str(raw.get("severity") or raw.get("level") or "").strip().lower()
@@ -1545,6 +1649,7 @@ def _validate_adapter_issue(raw: Any) -> dict[str, str] | None:
         "title": title,
         "detail": detail,
         "source": "local",
+        "target": _field_target(raw.get("field"), fields),
     }
 
 
@@ -1602,6 +1707,8 @@ def check_page_structure(
     extraction = extract_text_from_blocks(
         raw_blocks,
         raw_markdown=raw_markdown,
+        track_spans=True,
+        source_fields=adapter.source_fields,
     )
     warnings = list(extraction.warnings)
 
@@ -1624,7 +1731,9 @@ def check_page_structure(
         "extra": extra_meta,
     }
 
-    issues: list[dict[str, str]] = []
+    issues: list[dict[str, Any]] = []
+    target_fields = set(adapter.field_map()) | set(adapter.source_fields) | set(adapter.structure_target_fields)
+    body_field = adapter.source_fields[0]
 
     # --- 规则 1：标题检查 ---
     if not title:
@@ -1634,6 +1743,7 @@ def check_page_structure(
                 "category": "meta",
                 "title": "文章标题为空",
                 "detail": "请填写清晰的页面标题，便于列表展示、目录归档与站内检索。",
+                "target": _field_target("title", target_fields),
             }
         )
     elif len(title) > LONG_TITLE_THRESHOLD:
@@ -1643,6 +1753,7 @@ def check_page_structure(
                 "category": "meta",
                 "title": "文章标题偏长",
                 "detail": f"当前标题共 {len(title)} 字（建议不超过 {LONG_TITLE_THRESHOLD} 字），过长在卡片列表与移动端容易截断。",
+                "target": _field_target("title", target_fields),
             }
         )
     else:
@@ -1663,6 +1774,7 @@ def check_page_structure(
                 "category": "meta",
                 "title": "简介/摘要为空",
                 "detail": "缺少简介或摘要会影响列表卡片导读与搜索引擎摘要展示，建议补充 80-160 字核心导读。",
+                "target": _field_target(adapter.summary_target_field(), target_fields),
             }
         )
     else:
@@ -1683,6 +1795,7 @@ def check_page_structure(
                 "category": "meta",
                 "title": "尚未设置标签",
                 "detail": "建议补充 3-5 个具体主题标签，便于站内关联阅读与专题检索。",
+                "target": _field_target("tags", target_fields),
             }
         )
     else:
@@ -1703,6 +1816,7 @@ def check_page_structure(
                 "category": "meta",
                 "title": "尚未设置封面图",
                 "detail": "当前未配置封面图，补充清晰封面配图可提升列表与分享卡片辨识度。",
+                "target": _field_target("featured_image", target_fields),
             }
         )
     elif has_cover is True:
@@ -1724,6 +1838,7 @@ def check_page_structure(
                 "category": "content",
                 "title": "正文内容为空",
                 "detail": "当前未检测到有效正文内容，请先补充正文积木后再发布。",
+                "target": _field_target(body_field, target_fields),
             }
         )
     elif plain_len < MIN_CONTENT_LENGTH_WARNING:
@@ -1733,6 +1848,7 @@ def check_page_structure(
                 "category": "content",
                 "title": "正文内容偏短",
                 "detail": f"当前提取正文共 {plain_len} 字（少于 {MIN_CONTENT_LENGTH_WARNING} 字），建议补充核心细节或结论说明。",
+                "target": _field_target(body_field, target_fields),
             }
         )
     else:
@@ -1754,7 +1870,7 @@ def check_page_structure(
     long_paragraphs = struct_info["long_paragraphs"]
 
     if heading_jumps:
-        preview = "；".join(heading_jumps[:5])
+        preview = "；".join(description for description, _ in heading_jumps[:5])
         extra_note = f"（另有 {len(heading_jumps) - 5} 处）" if len(heading_jumps) > 5 else ""
         issues.append(
             {
@@ -1762,6 +1878,7 @@ def check_page_structure(
                 "category": "structure",
                 "title": "标题层级存在跳级",
                 "detail": f"检测到标题层级跨越，可能影响目录大纲与阅读层次：{preview}{extra_note}。",
+                "target": _text_target(extraction, heading_jumps[0][1], headings),
             }
         )
     elif headings:
@@ -1775,7 +1892,7 @@ def check_page_structure(
         )
 
     if empty_sections:
-        preview = "、".join(f"《{h[:30]}》" for h in empty_sections[:5])
+        preview = "、".join(f"《{h[:30]}》" for h, _ in empty_sections[:5])
         extra_note = f"等共 {len(empty_sections)} 处" if len(empty_sections) > 5 else ""
         issues.append(
             {
@@ -1783,6 +1900,7 @@ def check_page_structure(
                 "category": "structure",
                 "title": "存在空章节",
                 "detail": f"以下标题下未检测到正文内容：{preview}{extra_note}，请补充正文或合并多余标题。",
+                "target": _text_target(extraction, empty_sections[0][1], headings),
             }
         )
     elif headings:
@@ -1803,8 +1921,9 @@ def check_page_structure(
                 "title": "存在单段过长",
                 "detail": (
                     f"检测到 {len(long_paragraphs)} 个自然段超过 {LONG_PARAGRAPH_THRESHOLD} 字"
-                    f"（最长 {max(long_paragraphs)} 字），建议拆分为短段或要点列表以改善移动端阅读体验。"
+                    f"（最长 {max(length for length, _ in long_paragraphs)} 字），建议拆分为短段或要点列表以改善移动端阅读体验。"
                 ),
+                "target": _text_target(extraction, long_paragraphs[0][1], headings),
             }
         )
     elif paragraph_count > 0:
@@ -1834,6 +1953,7 @@ def check_page_structure(
                 "category": "content",
                 "title": "存在未完成占位词",
                 "detail": f"正文中残留疑似未完成标记（{', '.join(distinct_tokens)}，共 {len(placeholder_matches)} 处），请补充完整或清理后再发布。",
+                "target": _text_target(extraction, placeholder_matches[0].start(), headings),
             }
         )
     elif plain_len > 0:
@@ -1848,12 +1968,18 @@ def check_page_structure(
 
     # --- 规则 10：直接读取原始积木，不依赖已剥离图片的正文提取结果 ---
     missing_alt = filename_alt = 0
-    for alt in _original_image_alts(raw_blocks, raw_markdown):
+    first_image_target = None
+    for alt, target in _original_image_alts(raw_blocks, raw_markdown, extraction.block_sources):
         normalized = unicodedata.normalize("NFKC", str(alt or "")).strip()
+        first_issue = not (missing_alt or filename_alt)
         if not normalized:
             missing_alt += 1
         elif _FILENAME_ALT_RE.fullmatch(normalized):
             filename_alt += 1
+        else:
+            continue
+        if first_issue:
+            first_image_target = target
     if missing_alt or filename_alt:
         issues.append({
             "severity": "suggestion",
@@ -1863,6 +1989,7 @@ def check_page_structure(
                 f"缺失 {missing_alt} 张，疑似文件名 {filename_alt} 张。"
                 "行测/习题配图描述应概括图形特征，不要提前透露正确选项、答案或解题规律。纯装饰图片可保留空描述。"
             ),
+            "target": first_image_target,
         })
 
     # --- 适配器专属零成本本地体检规则 ---
@@ -1878,7 +2005,7 @@ def check_page_structure(
             if isinstance(custom_raw, (list, tuple)):
                 added = 0
                 for item in custom_raw:
-                    validated = _validate_adapter_issue(item)
+                    validated = _validate_adapter_issue(item, target_fields)
                     if validated is not None:
                         issues.append(validated)
                         added += 1
@@ -2014,6 +2141,12 @@ def check_page_structure(
                                 break
                 finally:
                     release_inflight_lock(rate_decision)
+
+    for item in issues:
+        if item["severity"] == "pass" or item["category"] == "ai_review":
+            item["target"] = None
+        else:
+            item.setdefault("target", None)
 
     summary_counts = {
         "warning": sum(1 for item in issues if item["severity"] == "warning"),

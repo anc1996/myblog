@@ -222,6 +222,7 @@ def build_blog_ai_adapter() -> AIPageAdapter:
         model_label="blog.BlogPage",
         label="博客文章",
         source_fields=("body",),
+        structure_target_fields=("featured_image",),
         target_fields=(
             AIFieldSpec(
                 field_name="title",

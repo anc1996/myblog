@@ -2707,6 +2707,7 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         blog_data = r_blog.json()
         self.assertTrue(blog_data["supported"])
         self.assertFalse(blog_data["adapter"]["supports_guide_steps"])
+        self.assertEqual(blog_data["adapter"]["structure_target_fields"], ["featured_image"])
         self.assertEqual(len(blog_data["outline_styles"]), 5)
         self.assertEqual([item["id"] for item in blog_data["outline_styles"]], [item["id"] for item in OUTLINE_STYLES])
         self.assertEqual(len(blog_data["rewrite_actions"]), 6)
@@ -2726,6 +2727,31 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         guide_data = r_guide.json()
         self.assertTrue(guide_data["supported"])
         self.assertTrue(guide_data["adapter"]["supports_guide_steps"])
+        self.assertEqual(guide_data["adapter"]["structure_target_fields"], ["featured_image", "topic"])
+        project_page = self._create_project_for(self.superuser)
+        r_project = self.client.get(bootstrap_url, {"page_id": project_page.pk})
+        self.assertEqual(r_project.status_code, 200, r_project.content)
+        self.assertEqual(r_project.json()["adapter"]["structure_target_fields"], ["featured_image", "repo_url"])
+
+    def test_structure_check_endpoint_serializes_snippet_targets(self):
+        page = self._create_blog_for(self.author_a)
+        self.client.force_login(self.author_a)
+        block_id = str(uuid4())
+        response = self.client.post(
+            reverse("content_ai_editor_structure_check"),
+            data=json.dumps({
+                "page_id": page.pk,
+                "blocks": [{"type": "markdown", "value": "\n## 检查\n\nTODO 待补充",
+                            "field": "body", "index": 0, "id": block_id}],
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        issue = next(item for item in response.json()["issues"] if item["title"] == "存在未完成占位词")
+        self.assertEqual(issue["target"], {
+            "kind": "snippet", "field": "body", "block_id": block_id, "block_index": 0,
+            "block_type": "markdown", "subfield": None, "line": 4, "heading": "检查", "snippet": "TODO 待补充",
+        })
 
     def test_phase2_endpoints_permission_csrf_and_unsupported_adapter(self):
         page_a = self._create_blog_for(self.author_a, "作者A文章")
@@ -3285,7 +3311,9 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         )
         long_by_title = {item["title"]: item for item in long_check["issues"]}
         self.assertEqual(long_by_title["文章标题偏长"]["severity"], "suggestion")
+        self.assertEqual(long_by_title["文章标题偏长"]["target"], {"kind": "field", "field": "title"})
         self.assertEqual(long_by_title["存在单段过长"]["severity"], "suggestion")
+        self.assertIsNone(long_by_title["存在单段过长"]["target"])  # 旧请求不假造积木来源
         self.assertEqual(long_by_title["标题层级连续规范"]["severity"], "pass")
         self.assertNotIn("标题层级存在跳级", long_by_title)
 
@@ -3372,6 +3400,8 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
                                 "severity": "suggestion",
                                 "title": "<script>alert(1)</script>建议补充性能压测对比",
                                 "detail": "在架构概述之后补充 <b>基准测试</b> 数据可增强说服力。",
+                                "target": {"kind": "field", "field": "title"},
+                                "field": "title",
                             }
                         ]
                     },
@@ -3392,6 +3422,8 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         self.assertEqual(ai_items[0]["title"], "建议补充性能压测对比")
         self.assertNotIn("<script", ai_items[0]["title"])
         self.assertNotIn("<b>", ai_items[0]["detail"])
+        self.assertIsNone(ai_items[0]["target"])
+        self.assertTrue(all(item["target"] is None for item in with_ai["issues"] if item["severity"] == "pass"))
 
         # 5) 外部模型异常时优雅降级，仍完整返回本地体检结果
         llm_review_fail = _SequenceMockLLM(
@@ -3434,6 +3466,124 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
 # ==============================================================================
 
 
+class ContentAIStructureTargetTests(SimpleTestCase):
+    def check(self, adapter=None, **payload):
+        if adapter is None:
+            adapter = next(item for item in list_ai_page_adapters() if item.type_key == "blog_page")
+        result = check_page_structure(user=None, site=None, adapter=adapter, payload=payload)
+        return {item["title"]: item["target"] for item in result["issues"]}
+
+    def test_page_field_targets_are_registered_by_adapter(self):
+        by_type = {item.type_key: item for item in list_ai_page_adapters()}
+        for type_key, summary_field, custom_title, custom_field in (
+            ("blog_page", "intro", "缺少简介导语", "intro"),
+            ("guide_page", "summary", "未绑定专栏主题", "topic"),
+            ("project_page", "summary", "未填写代码仓库链接", "repo_url"),
+        ):
+            with self.subTest(type_key=type_key):
+                issues = self.check(by_type[type_key], meta={"has_cover": False})
+                for title, field in {
+                    "文章标题为空": "title", "简介/摘要为空": summary_field, "尚未设置标签": "tags",
+                    "尚未设置封面图": "featured_image", "正文内容为空": "body", custom_title: custom_field,
+                }.items():
+                    self.assertEqual(issues[title], {"kind": "field", "field": field})
+
+    def test_cross_block_findings_use_original_lines_and_not_duplicate_text_search(self):
+        ids = [str(uuid4()) for _ in range(3)]
+        issues = self.check(blocks=[
+            {"type": "markdown", "field": "body", "index": 0, "id": ids[0],
+             "value": "\r\n\r\n## 同名标题\r\n\r\nTODO 相同待补事项\r\n\r\n## 空节\r\n"},
+            {"type": "ignored_custom", "field": "body", "index": 1, "value": "#### 不参与检查"},
+            {"type": "markdown", "field": "body", "index": 2, "id": ids[1],
+             "value": "\r\n![](/decorative.png)\r\n\r\n#### 同名标题\r\n\r\nTODO 相同待补事项"},
+            {"type": "markdown", "field": "body", "index": 3, "id": ids[2],
+             "value": "\n## 长段节\n\n  段落开头。\n" + "本文主要说明如何使用页面体检定位明显问题。" * 30},
+        ])
+        for title, block_id, index, line, heading, snippet in (
+            ("标题层级存在跳级", ids[1], 2, 4, "同名标题", "#### 同名标题"),
+            ("存在空章节", ids[0], 0, 7, "空节", "## 空节"),
+            ("存在未完成占位词", ids[0], 0, 5, "同名标题", "TODO 相同待补事项"),
+            ("存在单段过长", ids[2], 3, 4, "长段节", "段落开头。"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(issues[title], {
+                    "kind": "snippet", "field": "body", "block_id": block_id, "block_index": index,
+                    "block_type": "markdown", "subfield": None, "line": line, "heading": heading, "snippet": snippet,
+                })
+
+    def test_multi_field_order_and_untrusted_metadata(self):
+        adapter = AIPageAdapter(
+            type_key="extra", model_label="wagtailcore.Page", label="扩展",
+            source_fields=("main_text", "appendix"), supported_abilities=("structure_check",),
+            structure_check_rules=lambda _: [
+                {"severity": "warning", "title": "未注册", "field": "https://example.test/"},
+                {"severity": "pass", "title": "通过", "field": "appendix"},
+                {"severity": "suggestion", "title": "仿冒审读", "field": "appendix", "category": "ai_review"},
+            ],
+        )
+        issues = self.check(adapter, blocks=[
+            {"type": "markdown", "field": "main_text", "index": 0, "value": "普通文字"},
+            {"type": "markdown", "field": "appendix", "index": 0, "id": "#not-a-uuid", "value": "\n待补充"},
+        ])
+        self.assertEqual(issues["正文内容偏短"], {"kind": "field", "field": "main_text"})
+        self.assertEqual(issues["存在未完成占位词"], {
+            "kind": "snippet", "field": "appendix", "block_index": 0, "block_id": None,
+            "block_type": "markdown", "subfield": None, "line": 2, "heading": "", "snippet": "待补充",
+        })
+        for title in ("未注册", "通过", "仿冒审读"):
+            self.assertIsNone(issues[title])
+
+        for block in (
+            {"type": "markdown", "value": "TODO"},
+            {"type": "markdown", "value": "TODO", "field": "#bad-field", "index": 0},
+            {"type": "markdown", "value": "TODO", "field": "main_text", "index": 42},
+            {"type": "markdown", "value": "TODO", "field": "main_text", "index": False},
+        ):
+            with self.subTest(block=block):
+                self.assertIsNone(self.check(adapter, blocks=[block])["存在未完成占位词"])
+        self.assertIsNone(self.check(adapter, raw_markdown="\nTODO")["存在未完成占位词"])
+
+    def test_text_previews_are_bounded_and_never_include_markup_or_urls(self):
+        issues = self.check(blocks=[{
+            "type": "markdown", "field": "body",
+            "value": "## " + "长标题" * 30 + "\n\n"
+                     "TODO &lt;b&gt;待补充&lt;/b&gt; https://example.test/private?token=abc admin.example.test/path",
+        }])
+        target = issues["存在未完成占位词"]
+        self.assertEqual(target["snippet"], "TODO 待补充")
+        self.assertEqual(len(target["heading"]), 80)
+
+    def test_extractor_tracking_is_opt_in_and_never_maps_truncated_or_transformed_lines(self):
+        from content_ai.text_extractor import extract_text_from_blocks
+
+        blocks = [
+            {"type": "unknown", "field": "body", "value": "跳过"},
+            {"type": "markdown", "field": "body", "value": {"markdown": "\r\n正文"}},
+            {"type": "rich_text", "field": "body", "value": "<p>段落</p><p>TODO</p>"},
+        ]
+        untracked = extract_text_from_blocks(blocks)
+        tracked = extract_text_from_blocks(blocks, track_spans=True, source_fields=("body",))
+        self.assertEqual(untracked.spans, ())
+        self.assertEqual(untracked.markdown_text, tracked.markdown_text)
+        self.assertEqual(untracked.plain_text, tracked.plain_text)
+        self.assertEqual(untracked.warnings, tracked.warnings)
+        start, end = tracked.spans
+        self.assertEqual((start.input_index, start.source.block_index, start.subfield, start.first_line),
+                         (1, 1, "markdown", 2))
+        self.assertEqual(tracked.markdown_text[start.start:start.end], "正文")
+        self.assertIsNone(end.first_line)
+        self.assertEqual(self.check(blocks=blocks)["存在未完成占位词"]["kind"], "block")
+
+        clipped = extract_text_from_blocks(
+            blocks, max_total_chars=3, track_spans=True, source_fields=("body",),
+        )
+        self.assertEqual(len(clipped.spans), 1)
+        self.assertNotIn(2, clipped.block_sources)
+        # 保留的最后一行正好截在占位词后，仍统计疑似问题，但不能给出不可靠的目标。
+        giant_block = {"type": "markdown", "field": "body", "value": "文" * 199_995 + " TODO继续写"}
+        self.assertIsNone(self.check(blocks=[giant_block])["存在未完成占位词"])
+
+
 @override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)
 class ContentAIImageAltStructureCheckTests(SimpleTestCase):
     def image_alt_issues(self, **payload):
@@ -3470,6 +3620,39 @@ class ContentAIImageAltStructureCheckTests(SimpleTestCase):
         )
         self.assertNotIn("example.test", issue["detail"])
         self.assertNotIn("微信截图_12.png", issue["detail"])
+        self.assertIsNone(issue["target"])
+
+    def test_first_abnormal_image_uses_block_and_subfield(self):
+        for block_type, subfield in (("image", "alt_text"), ("media_text", "alt_text"), ("step", "title")):
+            with self.subTest(block_type=block_type):
+                block_id = str(uuid4())
+                issues = self.image_alt_issues(blocks=[
+                    {"type": "image", "field": "body", "index": 0, "value": {"image": 1, "alt_text": "示意图"}},
+                    {"type": block_type, "field": "body", "index": 1, "id": block_id, "value": {"image": 2}},
+                    {"type": "image", "field": "body", "index": 2, "value": {"image": 3, "alt_text": "IMG12"}},
+                ])
+                self.assertEqual(len(issues), 1)
+                self.assertIn("缺失 1 张，疑似文件名 1 张", issues[0]["detail"])
+                self.assertEqual(issues[0]["target"], {
+                    "kind": "block", "field": "body", "block_id": block_id, "block_index": 1,
+                    "block_type": block_type, "subfield": subfield,
+                })
+
+    def test_markdown_image_target_ignores_matching_code_and_falls_back_for_reference(self):
+        block_id = str(uuid4())
+        for raw, location in (
+            ("\r\n~~~\r\n![IMG12](/image.png)\r\n~~~\r\n\r\n![IMG12](/image.png)", {"kind": "snippet", "line": 6}),
+            ("![IMG12][ref]\n\n[ref]: /image.png", {"kind": "block"}),
+        ):
+            with self.subTest(location=location):
+                issues = self.image_alt_issues(blocks=[
+                    {"type": "markdown", "field": "body", "id": block_id, "index": 0, "value": raw},
+                ])
+                self.assertEqual(len(issues), 1)
+                target = issues[0]["target"]
+                self.assertEqual((target["block_id"], target["block_index"]), (block_id, 0))
+                self.assertEqual({key: target[key] for key in location}, location)
+                self.assertNotIn("/image.png", str(target))
 
     def test_descriptive_labels_and_nonarticle_images_are_ignored(self):
         markdown = """
@@ -3507,6 +3690,7 @@ A["![](https://example.test/mermaid)"]
         self.assertEqual(issues, [])
 
 
+@override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)
 class ContentAIPhase3ImageAnnotationTests(TestCase):
     @classmethod
     def setUpTestData(cls):

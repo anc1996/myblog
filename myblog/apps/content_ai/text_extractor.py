@@ -9,11 +9,12 @@
 4. 未知自定义积木安全跳过并计入 skipped_blocks，绝不抛出异常中断编辑。
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import html
 import json
 import re
 from typing import Any
+from uuid import UUID
 
 from .engine.digest import redact_sensitive_tokens, strip_html_media_and_links
 
@@ -30,6 +31,25 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _MD_IMAGE_BASE64_RE = re.compile(r"!\[([^\]]*)\]\(\s*data:[^)]+\)", re.IGNORECASE)
 _MD_IMAGE_URL_RE = re.compile(r"!\[([^\]]*)\]\(([^)\n]+)\)")
 _MERMAID_STYLE_LINE_RE = re.compile(r"^\s*(?:style|classDef|linkStyle|class)\b", re.IGNORECASE)
+MARKDOWN_BLOCK_TYPES = frozenset({"markdown", "markdown_block", "md"})
+
+
+@dataclass(frozen=True)
+class BlockSource:
+    field: str | None
+    block_id: str | None
+    block_index: int | None  # 字段内的有效积木顺序，不是提取后的积木顺序
+    block_type: str
+
+
+@dataclass(frozen=True)
+class TextSpan:
+    input_index: int
+    start: int  # 相对于最终 markdown_text，右端点不包含在内
+    end: int
+    source: BlockSource
+    subfield: str | None = None
+    first_line: int | None = None  # 提取片段的第一行在原积木内的行号
 
 
 @dataclass(frozen=True)
@@ -41,6 +61,8 @@ class TextExtractionResult:
     skipped_blocks: int = 0
     block_type_counts: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    spans: tuple[TextSpan, ...] = ()
+    block_sources: dict[int, BlockSource] = field(default_factory=dict)
 
 
 def _strip_html_preserve_structure(raw_html: Any) -> str:
@@ -65,24 +87,40 @@ def _strip_html_preserve_structure(raw_html: Any) -> str:
     return redact_sensitive_tokens(cleaned)[:MAX_BLOCK_TEXT_CHARS]
 
 
-def _clean_markdown_block(raw_md: Any) -> str:
+def markdown_block_content(raw_md: Any) -> tuple[Any, str | None]:
     if isinstance(raw_md, dict):
-        text = str(
-            raw_md.get("markdown")
-            or raw_md.get("content")
-            or raw_md.get("text")
-            or raw_md.get("value")
-            or ""
-        )
-    else:
-        text = str(raw_md or "")
+        for key in ("markdown", "content", "text", "value"):
+            if raw_md.get(key):
+                return raw_md[key], key
+        return "", None
+    return raw_md, None
+
+
+def _clean_markdown_block(raw_md: Any, *, line_origin: list[int] | None = None) -> str:
+    text = str(raw_md or "")
     if not text.strip():
         return ""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     # 替换 Markdown 图片中的 Base64 与长路径，仅保留有意义的 alt 描述
-    text = _MD_IMAGE_BASE64_RE.sub(lambda m: f"[图片: {m.group(1).strip()}]" if m.group(1).strip() else "", text)
-    text = _MD_IMAGE_URL_RE.sub(lambda m: f"[图片: {m.group(1).strip()}]" if m.group(1).strip() else "", text)
-    return redact_sensitive_tokens(text.strip())[:MAX_BLOCK_TEXT_CHARS]
+    def image_caption(match: re.Match) -> str:
+        alt = match.group(1).strip()
+        return f"[图片: {alt}]" if alt else ""
+
+    without_images = _MD_IMAGE_BASE64_RE.sub(image_caption, text)
+    without_images = _MD_IMAGE_URL_RE.sub(image_caption, without_images)
+    trimmed = without_images.strip()
+    cleaned = redact_sensitive_tokens(trimmed)
+    # 图片替换和脱敏可能折叠多行；HTML img 的实体解码还可能新增换行。
+    # 仅在确认转换保持行边界时，才从提取偏移推回积木中的行号。
+    if (
+        line_origin is not None
+        and isinstance(raw_md, str)
+        and text.count("\n") == without_images.count("\n")
+        and not re.search(r"<img\b", trimmed, re.IGNORECASE)
+        and trimmed.count("\n") == cleaned.count("\n")
+    ):
+        line_origin.append(1 + without_images.count("\n", 0, len(without_images) - len(without_images.lstrip())))
+    return cleaned[:MAX_BLOCK_TEXT_CHARS]
 
 
 def _preview_code_lines(code_text: Any, *, language: str = "", title: str = "") -> str:
@@ -156,8 +194,8 @@ def _extract_single_block(block_type: str, value: Any, *, depth: int = 0) -> tup
     if not btype:
         return None, False
 
-    if btype in {"markdown", "markdown_block", "md"}:
-        return _clean_markdown_block(value), True
+    if btype in MARKDOWN_BLOCK_TYPES:
+        return _clean_markdown_block(markdown_block_content(value)[0]), True
 
     if btype in {"rich_text", "richtext", "paragraph", "text"}:
         raw = value.get("content") or value.get("text") or value.get("value") if isinstance(value, dict) else value
@@ -354,6 +392,8 @@ def extract_text_from_blocks(
     raw_markdown: str = "",
     max_blocks: int = MAX_EXTRACTOR_BLOCKS,
     max_total_chars: int = MAX_TOTAL_EXTRACTED_CHARS,
+    track_spans: bool = False,
+    source_fields: tuple[str, ...] = (),
 ) -> TextExtractionResult:
     """
     从编辑器提交的实时积木列表 JSON（和/或补充原始 Markdown）提取干净结构化纯文本。
@@ -361,10 +401,16 @@ def extract_text_from_blocks(
     参数：
     - blocks: 形如 `[{"type": "markdown", "value": "..."}, {"type": "step", "value": {...}}]` 的列表；
     - raw_markdown: 可选纯 Markdown 补充文本（无积木列表或单独传 Markdown 时使用）。
+    - track_spans: 记录文本范围及可验证的积木来源；raw_markdown 本身没有编辑器来源。
     """
     warnings: list[str] = []
     type_counts: dict[str, int] = {}
     chunks: list[str] = []
+    spans: list[TextSpan] = []
+    block_sources: dict[int, BlockSource] = {}
+    field_counts: dict[str, int] = {}
+    seen_ids: set[tuple[str, str]] = set()
+    duplicate_ids: set[tuple[str, str]] = set()
     total_chars = 0
     extracted_blocks = 0
     skipped_blocks = 0
@@ -384,7 +430,7 @@ def extract_text_from_blocks(
         else:
             iterable = blocks
 
-        for item in iterable:
+        for input_index, item in enumerate(iterable):
             block_count += 1
             if isinstance(item, dict):
                 btype = str(item.get("type") or "").strip().lower()
@@ -393,24 +439,65 @@ def extract_text_from_blocks(
                 skipped_blocks += 1
                 continue
 
-            extracted, recognized = _extract_single_block(btype, bval, depth=0)
+            source = BlockSource(None, None, None, btype)
+            subfield = None
+            line_origin: list[int] = []
+            if track_spans:
+                name = item.get("field")
+                if isinstance(name, str) and name in source_fields and btype:
+                    index = field_counts.get(name, 0)
+                    field_counts[name] = index + 1
+                    supplied = item.get("index", index)
+                    if type(supplied) is int and supplied == index:
+                        block_id = item.get("id")
+                        if isinstance(block_id, str) and len(block_id) == 36:
+                            try:
+                                block_id = str(UUID(block_id))
+                            except ValueError:
+                                block_id = None
+                        else:
+                            block_id = None
+                        if block_id:
+                            key = (name, block_id)
+                            if key in seen_ids:
+                                duplicate_ids.add(key)
+                            seen_ids.add(key)
+                        source = BlockSource(name, block_id, index, btype)
+
+            if track_spans and btype in MARKDOWN_BLOCK_TYPES:
+                value, subfield = markdown_block_content(bval)
+                extracted, recognized = _clean_markdown_block(value, line_origin=line_origin), True
+            else:
+                extracted, recognized = _extract_single_block(btype, bval, depth=0)
             if not recognized:
                 skipped_blocks += 1
                 continue
 
             type_counts[btype] = type_counts.get(btype, 0) + 1
+            remaining = max_total_chars - total_chars
+            if track_spans and source.field is not None and remaining > 0 and len(extracted) <= remaining:
+                # 图片积木即使没有可提取文本，原图描述规则仍能定位；截断区不注册位置。
+                if len(extracted) < MAX_BLOCK_TEXT_CHARS:
+                    block_sources[input_index] = source
             if extracted:
-                remaining = max_total_chars - total_chars
                 if remaining <= 0:
                     warnings.append("提取总字数已达安全上限，其余内容已截断。")
                     break
                 clipped = extracted[:remaining]
+                if track_spans:
+                    start = total_chars + 2 * len(chunks)  # join 时插入的两个换行不计入提取预算
+                    end = len(clipped)
+                    if len(clipped) < len(extracted) or len(extracted) >= MAX_BLOCK_TEXT_CHARS:
+                        # 不把被截断的最后半行识别成可定位的标题或段落。
+                        end = max(clipped.rfind("\n"), clipped.rfind("\r"), 0)
+                    spans.append(TextSpan(input_index, start, start + end, source, subfield,
+                                          line_origin[0] if line_origin else None))
                 chunks.append(clipped)
                 total_chars += len(clipped)
                 extracted_blocks += 1
 
     if raw_markdown and str(raw_markdown).strip():
-        cleaned_md = _clean_markdown_block(raw_markdown)
+        cleaned_md = _clean_markdown_block(markdown_block_content(raw_markdown)[0])
         if cleaned_md:
             remaining = max_total_chars - total_chars
             if remaining > 0:
@@ -420,7 +507,27 @@ def extract_text_from_blocks(
                     extracted_blocks += 1
                     type_counts["markdown"] = type_counts.get("markdown", 0) + 1
 
-    markdown_text = "\n\n".join(chunks).strip()
+    joined = "\n\n".join(chunks)
+    markdown_text = joined.strip()
+    def without_duplicate_id(source: BlockSource) -> BlockSource:
+        return replace(source, block_id=None) if (source.field, source.block_id) in duplicate_ids else source
+
+    if spans:
+        trim_start = len(joined) - len(joined.lstrip())
+        adjusted = []
+        for span in spans:
+            start = max(span.start - trim_start, 0)
+            end = min(span.end - trim_start, len(markdown_text))
+            if start >= end:
+                continue
+            first_line = span.first_line
+            if first_line is not None and span.start < trim_start:
+                first_line += joined.count("\n", span.start, trim_start)
+            adjusted.append(replace(span, start=start, end=end, first_line=first_line,
+                                    source=without_duplicate_id(span.source)))
+        spans = adjusted
+    if duplicate_ids:
+        block_sources = {i: without_duplicate_id(source) for i, source in block_sources.items()}
     plain_text = re.sub(r"[#*`>\[\]|_~]+", " ", markdown_text)
     plain_text = re.sub(r"\s+", " ", plain_text).strip()
 
@@ -432,4 +539,6 @@ def extract_text_from_blocks(
         skipped_blocks=skipped_blocks,
         block_type_counts=type_counts,
         warnings=warnings,
+        spans=tuple(spans),
+        block_sources=block_sources,
     )

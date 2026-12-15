@@ -105,6 +105,7 @@ class AIPageAdapter:
     structure_check_rules: Callable[[dict[str, Any]], list[dict[str, Any]]] | None = None
     metadata_input_policy: dict[str, tuple[str, ...] | None] | None = None
     metadata_output_policy: bool = False
+    structure_target_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.type_key = str(self.type_key or "").strip()
@@ -169,6 +170,7 @@ class AIPageAdapter:
             "supports_guide_steps": bool(self.supports_guide_steps),
             "default_outline_style": self.default_outline_style,
             "target_fields": [spec.to_client_dict() for spec in self.target_fields],
+            "structure_target_fields": list(self.structure_target_fields),
         }
         if self.metadata_input_policy is not None:
             descriptor["metadata_input_policy"] = {

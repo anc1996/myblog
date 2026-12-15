@@ -175,6 +175,7 @@ def build_project_ai_adapter() -> AIPageAdapter:
         model_label="portfolio.ProjectPage",
         label="项目作品",
         source_fields=("body",),
+        structure_target_fields=("featured_image", "repo_url"),
         target_fields=(
             AIFieldSpec(
                 field_name="title",

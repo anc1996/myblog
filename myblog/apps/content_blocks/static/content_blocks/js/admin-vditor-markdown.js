@@ -504,6 +504,7 @@
             this._activeImgContext = null;
             this._imgToolbarEl = null;
             this._chooserOpening = false;
+            this.root._cbVditorWidget = this;
 
             this._initVditor();
         }
@@ -1136,6 +1137,359 @@
                 this.editor.focus();
             } else {
                 this.input.focus();
+            }
+        }
+
+        _findLocateScrollContainer(editableEl) {
+            var cur = editableEl;
+            while (cur && this.editorEl && this.editorEl.contains(cur)) {
+                var style = window.getComputedStyle ? window.getComputedStyle(cur) : null;
+                var oy = style ? style.overflowY : "";
+                if (
+                    (oy === "auto" || oy === "scroll" || oy === "overlay") &&
+                    cur.scrollHeight > cur.clientHeight + 2
+                ) {
+                    return cur;
+                }
+                if (cur === this.editorEl) break;
+                cur = cur.parentElement;
+            }
+            return editableEl;
+        }
+
+        _findVisibleEditableEl() {
+            if (!this.editorEl) return null;
+            var selectors = [".vditor-sv", ".vditor-ir .vditor-reset", ".vditor-wysiwyg .vditor-reset"];
+            for (var i = 0; i < selectors.length; i += 1) {
+                var el = this.editorEl.querySelector(selectors[i]);
+                if (!el) continue;
+                var st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+                if (st && (st.display === "none" || st.visibility === "hidden")) continue;
+                if (el.getClientRects && el.getClientRects().length > 0) return el;
+            }
+            return null;
+        }
+
+        _resolveTextMatchInSource(rawSource, opts) {
+            var source = String(rawSource || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            if (!source) return null;
+
+            var rawLines = source.split("\n");
+            var linesMeta = [];
+            var cursor = 0;
+            for (var i = 0; i < rawLines.length; i += 1) {
+                var lineText = rawLines[i];
+                linesMeta.push({
+                    index: i,
+                    start: cursor,
+                    end: cursor + lineText.length,
+                    text: lineText
+                });
+                cursor += lineText.length + 1;
+            }
+
+            var targetLine = opts && typeof opts.line === "number" && isFinite(opts.line) && opts.line >= 1
+                ? Math.floor(opts.line)
+                : 0;
+            var snippet = String((opts && opts.snippet) || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+            var heading = String((opts && opts.heading) || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+
+            function lineIndexForOffset(off) {
+                for (var li = 0; li < linesMeta.length; li += 1) {
+                    if (off <= linesMeta[li].end) return li;
+                }
+                return Math.max(0, linesMeta.length - 1);
+            }
+
+            function searchNeedleInSlice(slice, baseOffset, needle) {
+                if (!needle) return null;
+                var exactIdx = slice.indexOf(needle);
+                if (exactIdx !== -1) {
+                    return { start: baseOffset + exactIdx, end: baseOffset + exactIdx + needle.length };
+                }
+                var collapsed = needle.replace(/\s+/g, " ").trim();
+                if (collapsed.length >= 2 && collapsed.length <= 160) {
+                    var escaped = collapsed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "\\s+");
+                    try {
+                        var re = new RegExp(escaped);
+                        var m = re.exec(slice);
+                        if (m) {
+                            return { start: baseOffset + m.index, end: baseOffset + m.index + m[0].length };
+                        }
+                    } catch (_e) {
+                        // ignore regex fallback failure
+                    }
+                }
+                if (collapsed.length > 24) {
+                    var prefix = collapsed.slice(0, 24);
+                    var pIdx = slice.indexOf(prefix);
+                    if (pIdx !== -1) {
+                        return { start: baseOffset + pIdx, end: baseOffset + pIdx + prefix.length };
+                    }
+                }
+                return null;
+            }
+
+            if (targetLine >= 1 && targetLine <= linesMeta.length) {
+                var lineObj = linesMeta[targetLine - 1];
+                var winStartIdx = Math.max(0, targetLine - 2);
+                var winEndIdx = Math.min(linesMeta.length - 1, targetLine + 1);
+                var winBase = linesMeta[winStartIdx].start;
+                var winSlice = source.slice(winBase, linesMeta[winEndIdx].end);
+
+                if (snippet) {
+                    var winHit = searchNeedleInSlice(winSlice, winBase, snippet);
+                    if (winHit) {
+                        return {
+                            start: winHit.start,
+                            end: winHit.end,
+                            lineIndex: lineIndexForOffset(winHit.start)
+                        };
+                    }
+                }
+                if (heading) {
+                    var hWinHit = searchNeedleInSlice(winSlice, winBase, heading);
+                    if (hWinHit) {
+                        return {
+                            start: hWinHit.start,
+                            end: hWinHit.end,
+                            lineIndex: lineIndexForOffset(hWinHit.start)
+                        };
+                    }
+                }
+                if (lineObj.text.trim()) {
+                    return {
+                        start: lineObj.start,
+                        end: lineObj.end,
+                        lineIndex: lineObj.index
+                    };
+                }
+            }
+
+            if (snippet) {
+                var fullHit = searchNeedleInSlice(source, 0, snippet);
+                if (fullHit) {
+                    return {
+                        start: fullHit.start,
+                        end: fullHit.end,
+                        lineIndex: lineIndexForOffset(fullHit.start)
+                    };
+                }
+            }
+
+            if (heading) {
+                for (var hi = 0; hi < linesMeta.length; hi += 1) {
+                    if (/^\s*#{1,6}\s+/.test(linesMeta[hi].text) && linesMeta[hi].text.indexOf(heading) !== -1) {
+                        return {
+                            start: linesMeta[hi].start,
+                            end: linesMeta[hi].end,
+                            lineIndex: hi
+                        };
+                    }
+                }
+                var hFullHit = searchNeedleInSlice(source, 0, heading);
+                if (hFullHit) {
+                    return {
+                        start: hFullHit.start,
+                        end: hFullHit.end,
+                        lineIndex: lineIndexForOffset(hFullHit.start)
+                    };
+                }
+            }
+
+            if (targetLine >= 1 && targetLine <= linesMeta.length) {
+                var fallbackLine = linesMeta[targetLine - 1];
+                return {
+                    start: fallbackLine.start,
+                    end: fallbackLine.end,
+                    lineIndex: fallbackLine.index
+                };
+            }
+
+            return null;
+        }
+
+        _buildEditableDomTextIndex(editableEl) {
+            var walker = document.createTreeWalker(editableEl, NodeFilter.SHOW_TEXT);
+            var map = [];
+            var cleanChars = [];
+            var node;
+            while ((node = walker.nextNode())) {
+                var val = node.nodeValue || "";
+                for (var i = 0; i < val.length; i += 1) {
+                    var ch = val.charAt(i);
+                    if (ch === "\u200b" || ch === "\ufeff" || ch === "\r") continue;
+                    map.push({ node: node, offset: i });
+                    cleanChars.push(ch);
+                }
+            }
+            return { text: cleanChars.join(""), map: map };
+        }
+
+        _locateInDomPreview(opts) {
+            if (!this.editorEl) return null;
+            var previewEl = this.editorEl.querySelector(".vditor-preview");
+            if (!previewEl) return null;
+            var st = window.getComputedStyle ? window.getComputedStyle(previewEl) : null;
+            if (st && (st.display === "none" || st.visibility === "hidden")) return null;
+            var needle = String((opts && (opts.snippet || opts.heading)) || "").replace(/\s+/g, " ").trim();
+            if (!needle) return null;
+            var nodes = previewEl.querySelectorAll("h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, td, th");
+            for (var i = 0; i < nodes.length; i += 1) {
+                var txt = String(nodes[i].textContent || "").replace(/\s+/g, " ").trim();
+                if (txt && txt.indexOf(needle) !== -1) {
+                    var pRect = previewEl.getBoundingClientRect();
+                    var nRect = nodes[i].getBoundingClientRect();
+                    previewEl.scrollTop = Math.max(0, previewEl.scrollTop + (nRect.top - pRect.top) - Math.round(pRect.height * 0.3));
+                    return nodes[i];
+                }
+            }
+            return null;
+        }
+
+        /**
+         * 100% 只读段落/行号定位：仅滚动 Vditor 内部滚动容器、设置选区与聚焦，
+         * 绝不调用 setValue / setState / insertValue，不修改正文内容。
+         */
+        locateText(opts) {
+            var options = opts && typeof opts === "object" ? opts : {};
+            var source = this.ready && this.editor ? this.editor.getValue() : this.input.value;
+            var match = this._resolveTextMatchInSource(source, options);
+
+            if (!this.ready || !this.editor) {
+                try {
+                    this.input.focus({ preventScroll: true });
+                } catch (_e) {
+                    this.input.focus();
+                }
+                if (!match) {
+                    return { matched: false, mode: "textarea" };
+                }
+                try {
+                    if (typeof this.input.setSelectionRange === "function") {
+                        this.input.setSelectionRange(match.start, Math.max(match.start, match.end));
+                    }
+                } catch (_e2) {
+                    // ignore selection errors
+                }
+                var totalLines = Math.max(1, String(source || "").split("\n").length);
+                if (this.input.scrollHeight > this.input.clientHeight) {
+                    var ratio = match.lineIndex / totalLines;
+                    this.input.scrollTop = Math.max(0, Math.round(ratio * this.input.scrollHeight - this.input.clientHeight * 0.3));
+                }
+                return { matched: true, mode: "textarea", targetEl: this.input };
+            }
+
+            var editableEl = this._findVisibleEditableEl();
+            if (!editableEl) {
+                var previewHit = this._locateInDomPreview(options);
+                if (previewHit) {
+                    return { matched: true, mode: "vditor-preview", targetEl: previewHit };
+                }
+                this.focus();
+                return { matched: false, mode: "vditor" };
+            }
+
+            if (!match) {
+                try {
+                    editableEl.focus({ preventScroll: true });
+                } catch (_e3) {
+                    this.focus();
+                }
+                return { matched: false, mode: "vditor", targetEl: editableEl };
+            }
+
+            var domIdx = this._buildEditableDomTextIndex(editableEl);
+            var domText = domIdx.text;
+            var domMap = domIdx.map;
+            var domStart = -1;
+            var domEnd = -1;
+
+            var normalizedSource = String(source || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+            var matchedSlice = normalizedSource.slice(match.start, match.end);
+
+            if (matchedSlice && domText) {
+                var searchFrom = Math.max(0, match.start - 64);
+                var nearIdx = domText.indexOf(matchedSlice, searchFrom);
+                if (nearIdx !== -1 && nearIdx <= match.start + 128) {
+                    domStart = nearIdx;
+                    domEnd = nearIdx + matchedSlice.length;
+                } else {
+                    var anyIdx = domText.indexOf(matchedSlice);
+                    if (anyIdx !== -1) {
+                        domStart = anyIdx;
+                        domEnd = anyIdx + matchedSlice.length;
+                    }
+                }
+            }
+
+            if (domStart === -1 && domText) {
+                // 按换行计数回退定位对应行首
+                var currentLine = 0;
+                var pos = 0;
+                while (currentLine < match.lineIndex && pos < domText.length) {
+                    var nl = domText.indexOf("\n", pos);
+                    if (nl === -1) break;
+                    pos = nl + 1;
+                    currentLine += 1;
+                }
+                if (currentLine === match.lineIndex && pos < domMap.length) {
+                    var nextNl = domText.indexOf("\n", pos);
+                    domStart = pos;
+                    domEnd = nextNl === -1 ? domText.length : nextNl;
+                }
+            }
+
+            if (domStart === -1 || domStart >= domMap.length) {
+                try {
+                    editableEl.focus({ preventScroll: true });
+                } catch (_e4) {
+                    this.focus();
+                }
+                return { matched: false, mode: "vditor", targetEl: editableEl };
+            }
+
+            var clampedEnd = Math.min(Math.max(domStart, domEnd), domMap.length);
+            var startEntry = domMap[domStart];
+            var endEntry = clampedEnd > domStart ? domMap[clampedEnd - 1] : startEntry;
+            var endNodeOffset = clampedEnd > domStart ? (endEntry.offset + 1) : startEntry.offset;
+
+            try {
+                var range = document.createRange();
+                range.setStart(startEntry.node, startEntry.offset);
+                range.setEnd(endEntry.node, Math.min(endNodeOffset, (endEntry.node.nodeValue || "").length));
+
+                var scrollContainer = this._findLocateScrollContainer(editableEl);
+                var rangeRect = range.getBoundingClientRect();
+                if ((!rangeRect || (rangeRect.height === 0 && rangeRect.width === 0)) && range.getClientRects) {
+                    var rects = range.getClientRects();
+                    if (rects && rects.length > 0) rangeRect = rects[0];
+                }
+                if (scrollContainer && rangeRect && (rangeRect.height > 0 || rangeRect.width > 0)) {
+                    var boxRect = scrollContainer.getBoundingClientRect();
+                    var delta = (rangeRect.top - boxRect.top) - Math.round(boxRect.height * 0.3);
+                    scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + delta);
+                }
+
+                try {
+                    editableEl.focus({ preventScroll: true });
+                } catch (_e5) {
+                    editableEl.focus();
+                }
+
+                var sel = window.getSelection ? window.getSelection() : null;
+                if (sel) {
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                }
+                return { matched: true, mode: "vditor", targetEl: editableEl };
+            } catch (_e6) {
+                try {
+                    editableEl.focus({ preventScroll: true });
+                } catch (_e7) {
+                    this.focus();
+                }
+                return { matched: false, mode: "vditor", targetEl: editableEl };
             }
         }
 

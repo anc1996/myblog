@@ -305,6 +305,7 @@ def build_guide_ai_adapter() -> AIPageAdapter:
         model_label="guides.GuidePage",
         label="专题指南",
         source_fields=("body",),
+        structure_target_fields=("featured_image", "topic"),
         target_fields=(
             AIFieldSpec(
                 field_name="title",
