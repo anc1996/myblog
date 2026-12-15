@@ -94,6 +94,14 @@ figure.cb-image img,
     height: auto;
 }
 
+/* UX-04：服务端自动注入原图宽高 (.cb-img-intrinsic) 或按作者单边尺寸等比补全另一边 (.cb-img-derived) 时，
+   无论独立 figure 还是行内 Markdown 图片均保持响应式等比缩放，避免窄屏/小容器压扁变形 */
+img.cb-img-intrinsic,
+img.cb-img-derived {
+    max-width: 100%;
+    height: auto;
+}
+
 img.cb-img-w-25, figure.cb-img-w-25 { width: 25%; max-width: 100%; }
 img.cb-img-w-33, figure.cb-img-w-33 { width: 33.333%; max-width: 100%; }
 img.cb-img-w-50, figure.cb-img-w-50 { width: 50%; max-width: 100%; }
@@ -104,6 +112,7 @@ img.cb-img-w-100, figure.cb-img-w-100 { width: 100%; max-width: 100%; }
 /* 已包入 <figure> 的百分比缩放图，内部 <img> 填满 <figure>，避免双重缩放 */
 figure.cb-image[class*="cb-img-w-"] > img {
     width: 100%;
+    height: auto;
 }
 
 .cb-image--center,
@@ -125,6 +134,7 @@ figure.cb-image[class*="cb-img-w-"] > img {
 .cb-image--full img,
 .media-image-wrapper.format-full img {
     width: 100%;
+    height: auto;
 }
 
 /* 轻强调卡片修饰档位 */
@@ -185,6 +195,7 @@ figure.cb-image--card {
     .media-image-wrapper.format-left img,
     .media-image-wrapper.format-right img {
         width: 100%;
+        height: auto;
         max-height: 390px;
         object-fit: contain;
     }
@@ -283,6 +294,7 @@ figure.cb-image--card {
 .cb-media-text__media img {
     display: block;
     width: 100%;
+    height: auto;
     max-height: 440px;
     object-fit: contain;
 }
@@ -422,8 +434,11 @@ figure.cb-image--card {
 /* --------------------------------------------------------------------------
    8. 博客详情正文独立图：默认尺寸约束 + 按需复用等比居中缩放控件
       作用域收敛于 Schema.org BlogPosting 正文独立 figure.cb-image，零共享层 Page 硬编码。
-      无显式作者宽度的独立图受默认上限约束（桌面 max 720px / 60dvh，小图不放大）；
-      显式作者宽度（如 cb-img-w-25..75）保留作者初始尺寸，同样支持按需缩放与还原。
+      无显式作者宽度的独立图（含历史无宽高图与 UX-04 服务端注入原图尺寸的 .cb-img-intrinsic）
+      受默认上限约束（桌面 max 720px / 60dvh，小图不放大）；.cb-img-intrinsic 刻意不设
+      width: auto 以保留加载前 HTML width/height 纵横比占位，长图触发 max-height 时靠
+      object-fit: contain 等比显示；显式作者尺寸（含 .cb-img-derived 与 cb-img-w-25..75）
+      保留作者初始尺寸，同样支持按需缩放与还原。
    -------------------------------------------------------------------------- */
 [itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not(.cb-img-w-100)) {
     margin-inline: auto;
@@ -434,15 +449,20 @@ figure.cb-image--card {
     max-width: 100%;
 }
 
-[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not([class*="cb-img-w-"]):not([style*="width"]):not([data-cb-inline-resized="1"])) > img:where(:not([width]):not([height]):not([style*="width"]):not([class*="cb-img-w-"]):not(.author-avatar)) {
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not([class*="cb-img-w-"]):not([style*="width"]):not([data-cb-inline-resized="1"])) > img:where(:not([width]):not([height]), .cb-img-intrinsic):where(:not([style*="width"]):not([class*="cb-img-w-"]):not(.author-avatar)) {
     display: block;
     box-sizing: border-box;
     margin-inline: auto;
-    width: auto;
     height: auto;
     max-width: min(720px, 100%);
     max-height: max(240px, 60vh);
     max-height: max(240px, 60dvh);
+    object-fit: contain;
+}
+
+/* 仅对历史无 HTML width/height 的独立图保留 width: auto，避免覆盖 .cb-img-intrinsic 的加载前纵横比占位 */
+[itemtype$="/BlogPosting"] .detail-body-section figure.cb-image:where(:not(.cb-image--left):not(.cb-image--right):not(.cb-image--full):not(.format-left):not(.format-right):not(.format-full):not([class*="cb-img-w-"]):not([style*="width"]):not([data-cb-inline-resized="1"])) > img:where(:not([width]):not([height]):not(.cb-img-intrinsic):not([style*="width"]):not([class*="cb-img-w-"]):not(.author-avatar)) {
+    width: auto;
 }
 
 /* 表格、图文并排、Mermaid、图集、结构化卡片与带链接图豁免默认尺寸约束 */

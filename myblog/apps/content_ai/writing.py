@@ -20,12 +20,20 @@ from __future__ import annotations
 
 import difflib
 import html
+import json
 import logging
 import re
 import time
+import unicodedata
+from html.parser import HTMLParser
 from typing import Any, Callable
+from uuid import uuid4
 
 from wagtail.models import Page, Site
+
+from content_blocks.blocks.markdown import _escape_pipes_in_md_images
+from content_blocks.rendering.images import parse_image_alt_and_attrs
+from content_blocks.rendering.markdown_engine import render_markdown_to_html
 
 from .engine.contracts import LLMRequest
 from .engine.digest import StratifiedDigestBuilder, redact_sensitive_tokens
@@ -1336,6 +1344,75 @@ def rewrite_page_selection(
 # ==============================================================================
 
 
+_FILENAME_ALT_RE = re.compile(
+    r"(?:(?:image|img|screenshot|screen[ _-]?shot|未命名|截图|屏幕截图|微信截图)(?:[ _.-]*\d+)*"
+    r"|\d+(?:[ _.-]\d+)*)(?:\.(?:png|jpe?g|gif|webp|avif|bmp|svg))?",
+    re.IGNORECASE,
+)
+_MARKDOWN_BLOCK_TYPES = {"markdown", "markdown_block", "md", "raw_markdown"}
+
+
+class _MarkdownImageAltParser(HTMLParser):
+    _SKIP_TAGS = {"pre", "code", "script", "style", "iframe", "template"}
+    _SKIP_CLASSES = {"mermaid", "cb-mermaid", "cb-ih-widget"}
+
+    def __init__(self):
+        super().__init__()
+        self.alts: list[str] = []
+        self._skipped: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if self._skipped:
+            if tag == self._skipped[-1]:
+                self._skipped.append(tag)
+            return
+        attrs = dict(attrs)
+        if tag in self._SKIP_TAGS or self._SKIP_CLASSES.intersection((attrs.get("class") or "").split()):
+            self._skipped.append(tag)
+        elif tag == "img":
+            self.alts.append(attrs.get("alt") or "")
+
+    def handle_startendtag(self, tag, attrs):
+        if tag == "img" and not self._skipped:
+            self.alts.append(dict(attrs).get("alt") or "")
+
+    def handle_endtag(self, tag):
+        if self._skipped and tag == self._skipped[-1]:
+            self._skipped.pop()
+
+
+def _markdown_image_alts(value):
+    if isinstance(value, dict):
+        value = value.get("markdown") or value.get("content") or value.get("text") or value.get("value")
+    if not isinstance(value, str) or ("![" not in value and "<img" not in value.lower()):
+        return
+    parser = _MarkdownImageAltParser()
+    # 与正文共用 Markdown 解析规则；围栏和行内代码中的图片语法不会成为 img 元素。
+    parser.feed(render_markdown_to_html(_escape_pipes_in_md_images(value, uuid4().hex)))
+    parser.close()
+    for alt in parser.alts:
+        yield parse_image_alt_and_attrs(alt)[0]
+
+
+def _original_image_alts(raw_blocks, raw_markdown):
+    if isinstance(raw_blocks, str):
+        try:
+            raw_blocks = json.loads(raw_blocks)
+        except ValueError:
+            raw_blocks = None
+    if isinstance(raw_blocks, (list, tuple)):
+        for block in raw_blocks:
+            if not isinstance(block, dict):
+                continue
+            kind = str(block.get("type") or "").strip().lower()
+            value = block.get("value")
+            if kind in _MARKDOWN_BLOCK_TYPES:
+                yield from _markdown_image_alts(value)
+            elif kind in {"image", "media_text", "step"} and isinstance(value, dict) and value.get("image"):
+                yield value.get("title" if kind == "step" else "alt_text")
+    yield from _markdown_image_alts(raw_markdown)
+
+
 def _normalize_meta_tags(raw_tags: Any) -> list[str]:
     if not raw_tags:
         return []
@@ -1521,9 +1598,10 @@ def check_page_structure(
 
     req_payload = payload if isinstance(payload, dict) else {}
     raw_blocks = req_payload.get("blocks")
+    raw_markdown = str(req_payload.get("raw_markdown") or "")
     extraction = extract_text_from_blocks(
         raw_blocks,
-        raw_markdown=str(req_payload.get("raw_markdown") or ""),
+        raw_markdown=raw_markdown,
     )
     warnings = list(extraction.warnings)
 
@@ -1767,6 +1845,25 @@ def check_page_structure(
                 "detail": "正文中未检测到 TODO / TBD / FIXME / 待补充 / 待完善 等占位标记。",
             }
         )
+
+    # --- 规则 10：直接读取原始积木，不依赖已剥离图片的正文提取结果 ---
+    missing_alt = filename_alt = 0
+    for alt in _original_image_alts(raw_blocks, raw_markdown):
+        normalized = unicodedata.normalize("NFKC", str(alt or "")).strip()
+        if not normalized:
+            missing_alt += 1
+        elif _FILENAME_ALT_RE.fullmatch(normalized):
+            filename_alt += 1
+    if missing_alt or filename_alt:
+        issues.append({
+            "severity": "suggestion",
+            "category": "readability",
+            "title": "部分图片缺少有效替代文字",
+            "detail": (
+                f"缺失 {missing_alt} 张，疑似文件名 {filename_alt} 张。"
+                "行测/习题配图描述应概括图形特征，不要提前透露正确选项、答案或解题规律。纯装饰图片可保留空描述。"
+            ),
+        })
 
     # --- 适配器专属零成本本地体检规则 ---
     if callable(adapter.structure_check_rules):

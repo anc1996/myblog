@@ -17,6 +17,8 @@ from typing import Any
 
 from django.utils.safestring import mark_safe
 
+from content_blocks.rendering.images import is_loaded_image, load_image_dimensions
+
 _HEADING_TAGS = {"h1", "h2", "h3", "h4"}
 _RAW_SKIP_TAGS = {"pre", "code", "script", "style", "svg"}
 _SKIP_CLASSES = {
@@ -502,7 +504,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     - series / has_series / has_left_sidebar: 完整公开章节、连读可用性和左栏可用性
     - breadcrumbs / authors / tag_links / is_preview
     """
-    stream_val = getattr(page, body_field, None) or []
+    stream_val = list(getattr(page, body_field, None) or ())
     # 预先保留详情页壳层自身 ID，防止正文标题锚点撞车
     used_ids: set[str] = {
         "page-top",
@@ -533,6 +535,26 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "page": page,
         "is_preview": is_preview,
     }
+
+    from media_library.storage import has_private_media_prefix
+
+    image_ids = set()
+    loaded_private_images = {}
+    for bound_block in stream_val:
+        block = getattr(bound_block, "block", None)
+        kind = getattr(block, "type_name", None)
+        if kind in {"markdown", "table"}:
+            image_ids.update(
+                ref.asset_id for ref in block.extract_media_refs(bound_block.value)
+                if ref.asset_type == "image"
+            )
+        elif kind in {"image", "media_text", "step"} and bound_block.value:
+            image = bound_block.value.get("image")
+            if is_loaded_image(image) and has_private_media_prefix(image.file.name):
+                loaded_private_images[image.public_id] = image
+    block_context["image_dimensions"] = load_image_dimensions(
+        image_ids, context={**block_context, "_loaded_dimension_images": loaded_private_images},
+    )
 
     for idx, bound_block in enumerate(stream_val):
         block_type = str(getattr(bound_block, "block_type", "") or "unknown")

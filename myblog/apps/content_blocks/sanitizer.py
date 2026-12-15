@@ -4,6 +4,7 @@ HTML 安全净化器。
 基于 Rust 实现的高性能安全库 nh3，提供白名单标签、属性及 URL 协议过滤，彻底阻断 XSS 跨站脚本攻击。
 """
 
+from functools import partial
 from html import escape
 from html.parser import HTMLParser
 import re
@@ -61,7 +62,7 @@ ALLOWED_TAGS_WITH_MEDIA_TRACKS = ALLOWED_TAGS | {"track"}
 # 允许的属性白名单
 ALLOWED_ATTRIBUTES = {
     "a": {"href", "title", "target", "class", "download", "data-analytics-conv"},
-    "img": {"src", "alt", "title", "width", "height", "loading", "data-asset-id", "data-full-src", "class", "style"},
+    "img": {"src", "alt", "title", "width", "height", "loading", "decoding", "data-asset-id", "data-full-src", "class", "style"},
     "table": {"class", "align", "border"},
     "caption": {"class"},
     "thead": {"class"},
@@ -114,7 +115,18 @@ ALLOWED_ATTRIBUTES = {
 ALLOWED_URL_SCHEMES = {"http", "https", "mailto"}
 
 
-def _filter_attributes(tag: str, attr: str, value: str) -> str | None:
+def _filter_attributes(
+    tag: str, attr: str, value: str, *, allow_image_dimension_classes: bool = False,
+) -> str | None:
+    if attr == "class" and not (tag == "img" and allow_image_dimension_classes):
+        classes = value.split()
+        reserved = {"cb-img-intrinsic", "cb-img-derived"}
+        if reserved.intersection(classes):
+            value = " ".join(cls for cls in classes if cls not in reserved)
+            if not value:
+                return None
+    if tag == "img" and attr == "decoding":
+        return value if value == "async" else None
     if tag == "div" and attr == "data-cb-media-kind":
         return value if value in {"audio", "video"} else None
     if tag == "div" and attr == "data-full-src":
@@ -233,11 +245,14 @@ class _AnchorDownloadGateParser(HTMLParser):
         pass
 
 
-def sanitize_html(raw_html: str, *, allow_media_tracks: bool = False) -> str:
+def sanitize_html(
+    raw_html: str, *, allow_media_tracks: bool = False, allow_image_dimension_classes: bool = False,
+) -> str:
     """
     对富文本、Markdown 或公共积木渲染后的 HTML 执行白名单安全净化。
     默认 allow_media_tracks=False 剔除所有 <track>；
     仅公共音视频积木在服务端鉴权父资产后传 allow_media_tracks=True 放行受控字幕轨。
+    allow_image_dimension_classes 仅用于服务端拼装且作者 HTML 已先净化的图片积木。
     """
     if not raw_html:
         return ""
@@ -245,7 +260,8 @@ def sanitize_html(raw_html: str, *, allow_media_tracks: bool = False) -> str:
         raw_html,
         tags=ALLOWED_TAGS_WITH_MEDIA_TRACKS if allow_media_tracks else ALLOWED_TAGS,
         attributes=ALLOWED_ATTRIBUTES,
-        attribute_filter=_filter_attributes,
+        attribute_filter=partial(_filter_attributes, allow_image_dimension_classes=True)
+        if allow_image_dimension_classes else _filter_attributes,
         filter_style_properties={"width", "max-width"},
         url_schemes=ALLOWED_URL_SCHEMES,
         link_rel="noopener noreferrer",

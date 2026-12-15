@@ -28,6 +28,7 @@ from content_blocks.contracts import (
     BlockTextExtraction,
     MediaReference,
 )
+from content_blocks.rendering.images import chooser_image_attributes
 from content_blocks.sanitizer import sanitize_html
 
 
@@ -217,14 +218,16 @@ class CustomImageBlock(blocks.StructBlock):
 
         safe_caption = html.escape(caption)
         safe_alt = html.escape(alt_text)
+        safe_aid = html.escape(asset_id, quote=True)
+        img_attrs = chooser_image_attributes(img_instance, context, css_class="cb-image-img")
 
         html_output = f"""
-        <figure class="media-image-wrapper cb-image cb-image--{semantic_fmt} format-{fmt}{card_cls}" data-asset-id="{asset_id}">
-            <img src="/media-gateway/image/{asset_id}/" data-full-src="/media-gateway/image/{asset_id}/" alt="{safe_alt}" class="cb-image-img" loading="lazy" data-asset-id="{asset_id}" />
+        <figure class="media-image-wrapper cb-image cb-image--{semantic_fmt} format-{fmt}{card_cls}" data-asset-id="{safe_aid}">
+            <img src="/media-gateway/image/{safe_aid}/" data-full-src="/media-gateway/image/{safe_aid}/" alt="{safe_alt}" {img_attrs} data-asset-id="{safe_aid}" />
             {f'<figcaption class="media-caption">{safe_caption}</figcaption>' if caption else ''}
         </figure>
         """
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+        return BlockRenderResult(html=sanitize_html(html_output, allow_image_dimension_classes=True), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         """Wagtail 模板原生渲染集成入口"""
@@ -311,17 +314,18 @@ class CustomMediaTextBlock(blocks.StructBlock):
         safe_alt = html.escape(alt_text)
         safe_url = html.escape(gateway_url, quote=True)
         safe_aid = html.escape(asset_id, quote=True)
+        img_attrs = chooser_image_attributes(img_instance, context, css_class="cb-image-img")
 
         html_output = f"""
         <div class="cb-media-text cb-media-text--{layout} cb-media-text--ratio-{ratio} cb-media-text--valign-{valign}">
             <figure class="cb-media-text__media cb-image cb-image--card" data-asset-id="{safe_aid}">
-                <img src="{safe_url}" data-full-src="{safe_url}" alt="{safe_alt}" class="cb-image-img" loading="lazy" data-asset-id="{safe_aid}" />
+                <img src="{safe_url}" data-full-src="{safe_url}" alt="{safe_alt}" {img_attrs} data-asset-id="{safe_aid}" />
                 {f'<figcaption class="media-caption">{safe_caption}</figcaption>' if caption else ''}
             </figure>
             <div class="cb-media-text__body">{body_html}</div>
         </div>
         """
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+        return BlockRenderResult(html=sanitize_html(html_output, allow_image_dimension_classes=True), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         return mark_safe(self.render_clean(value, context).html)

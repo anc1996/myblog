@@ -24,6 +24,7 @@ from content_blocks.contracts import (
 from content_blocks.sanitizer import sanitize_html
 from content_blocks.rendering.images import (
     apply_markdown_image_sizing_in_html,
+    load_image_dimensions,
     upgrade_standalone_markdown_figures,
 )
 from content_blocks.rendering.markdown_engine import (
@@ -130,7 +131,14 @@ class CustomMarkdownBlock(blocks.TextBlock):
 
         # 5b. 增强 Markdown 表格（含 HTML 合并单元格表格）的代码/图片渲染与自适应滚动容器，并应用图片尺寸语法
         cleaned_html = enhance_markdown_tables_html(cleaned_html)
-        cleaned_html = apply_markdown_image_sizing_in_html(cleaned_html)
+        if context is not None and "image_dimensions" in context:
+            image_dimensions = context.get("image_dimensions")
+        else:
+            image_dimensions = load_image_dimensions(
+                (ref.asset_id for ref in self.extract_media_refs(raw_md) if ref.asset_type == "image"),
+                context=context,
+            )
+        cleaned_html = apply_markdown_image_sizing_in_html(cleaned_html, image_dimensions=image_dimensions)
         cleaned_html = upgrade_standalone_markdown_figures(cleaned_html)
 
         # 6. 安全回填 Mermaid 图表容器（源码经严格转义）

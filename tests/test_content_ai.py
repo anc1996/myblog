@@ -32,7 +32,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 import httpx
 from PIL import Image as PILImage
@@ -3435,6 +3435,78 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
 
 
 @override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)
+class ContentAIImageAltStructureCheckTests(SimpleTestCase):
+    def image_alt_issues(self, **payload):
+        adapter = AIPageAdapter(
+            type_key="ux04_probe", model_label="wagtailcore.Page", label="图片描述体检",
+            supported_abilities=("structure_check",),
+        )
+        result = check_page_structure(user=None, site=None, adapter=adapter, payload=payload)
+        self.assertEqual(result["source"], "local")
+        return [item for item in result["issues"] if item["title"] == "部分图片缺少有效替代文字"]
+
+    def test_one_combined_nonblocking_issue_from_original_blocks_and_raw_markdown(self):
+        issues = self.image_alt_issues(
+            blocks=[
+                {"type": "markdown", "value": "![](https://example.test/not-in-report)"},
+                {"type": "markdown_block", "value": {"markdown": "![ＩＭＧ＿１２．ＰＮＧ|320](https://example.test/a)"}},
+                {"type": "md", "value": '<img src="/local.png" alt=" 　">'},
+                {"type": "raw_markdown", "value": "![３－１２.jpg][ref]\n\n[ref]: https://example.test/ref"},
+                {"type": "image", "value": {"image": 1, "alt_text": ""}},
+                {"type": "media_text", "value": {"image": 2, "alt_text": "微信截图_12.png"}},
+                {"type": "step", "value": {"image": 3, "title": "截图"}},
+                {"type": "image", "value": {"alt_text": ""}},  # 尚未选择图片
+            ],
+            raw_markdown="![|320](https://example.test/other)\n\n![图形推理第 12 题](https://example.test/p)",
+        )
+        self.assertEqual(len(issues), 1)
+        issue = issues[0]
+        self.assertEqual(issue["severity"], "suggestion")
+        self.assertEqual(issue["category"], "readability")
+        self.assertIn("缺失 4 张，疑似文件名 4 张", issue["detail"])
+        self.assertIn(
+            "行测/习题配图描述应概括图形特征，不要提前透露正确选项、答案或解题规律。纯装饰图片可保留空描述。",
+            issue["detail"],
+        )
+        self.assertNotIn("example.test", issue["detail"])
+        self.assertNotIn("微信截图_12.png", issue["detail"])
+
+    def test_descriptive_labels_and_nonarticle_images_are_ignored(self):
+        markdown = """
+![图形推理第 12 题](https://example.test/a)
+![系统设置截图|full](https://example.test/b)
+![组合中的 12 个方格|h=240](https://example.test/c)
+
+`![](https://example.test/inline)`
+
+~~~text
+![](https://example.test/fence)
+<img src="/fenced.png">
+~~~
+
+    ![](https://example.test/indented)
+
+```mermaid
+graph LR
+A["![](https://example.test/mermaid)"]
+```
+
+<pre><img src="/raw-code.png"></pre>
+<iframe srcdoc='<img src="/iframe.png">'><img src="/fallback.png"></iframe>
+<div class="cb-ih-widget"><div><img src="/demo.png"></div></div>
+<img src="/real.png" alt="系统设置截图">
+"""
+        issues = self.image_alt_issues(
+            raw_markdown=markdown,
+            blocks=[
+                {"type": "interactive_html", "value": {"html_source": '<img src="/interactive.png">'}},
+                {"type": "step", "value": {"image": 1, "title": "查看系统设置截图"}},
+                {"type": "media_text", "value": {"image": 2, "alt_text": "左右对称图形"}},
+            ],
+        )
+        self.assertEqual(issues, [])
+
+
 class ContentAIPhase3ImageAnnotationTests(TestCase):
     @classmethod
     def setUpTestData(cls):

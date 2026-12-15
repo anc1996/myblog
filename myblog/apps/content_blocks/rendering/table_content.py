@@ -162,7 +162,7 @@ def analyze_table_grid(
     return placed_rows, header_end_idx, use_thead, errors
 
 
-def render_table_cell_content(raw_val: str, *, is_rich: bool) -> str:
+def render_table_cell_content(raw_val: str, *, is_rich: bool, image_dimensions=None) -> str:
     """
     渲染单个表格单元格的内容：
     支持：围栏代码块 (Highlight.js)、行内反引号 `code`、LaTeX 公式、受控媒体网关 URL 与基础 HTML。
@@ -206,7 +206,7 @@ def render_table_cell_content(raw_val: str, *, is_rich: bool) -> str:
     def stash_md_img(m: re.Match) -> str:
         idx = len(media_tokens)
         tok = f"CBMEDIA_{nonce}_{idx}_X"
-        tag = build_safe_img_tag(m.group(2), m.group(1) or "")
+        tag = build_safe_img_tag(m.group(2), m.group(1) or "", image_dimensions=image_dimensions)
         media_tokens.append((tok, tag))
         return tok
 
@@ -223,7 +223,7 @@ def render_table_cell_content(raw_val: str, *, is_rich: bool) -> str:
 
     if is_rich:
         resolved = resolve_media_urls(text)
-        cleaned = apply_markdown_image_sizing_in_html(sanitize_html(resolved))
+        cleaned = apply_markdown_image_sizing_in_html(sanitize_html(resolved), image_dimensions=image_dimensions)
     else:
         cleaned = html.escape(text)
 

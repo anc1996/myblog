@@ -26,6 +26,7 @@ from content_blocks.contracts import (
     BlockTextExtraction,
     MediaReference,
 )
+from content_blocks.rendering.images import load_image_dimensions
 from content_blocks.rendering.media_refs import extract_media_references
 from content_blocks.rendering.table_content import analyze_table_grid, render_table_cell_content
 from content_blocks.sanitizer import sanitize_html
@@ -141,6 +142,14 @@ class CustomTableBlock(blocks.StructBlock):
         if not rows or not isinstance(rows, list):
             return BlockRenderResult(html="", is_safe=True)
 
+        if context is not None and "image_dimensions" in context:
+            image_dimensions = context.get("image_dimensions")
+        else:
+            image_dimensions = load_image_dimensions(
+                (ref.asset_id for ref in self._extract_row_media_refs(rows, "") if ref.asset_type == "image"),
+                context=context,
+            )
+
         placed_rows, header_end_idx, use_thead, _ = analyze_table_grid(
             rows, has_header_row=bool(has_header_row)
         )
@@ -158,7 +167,7 @@ class CustomTableBlock(blocks.StructBlock):
             for r_idx in range(0, header_end_idx + 1):
                 table_parts.append("<tr>")
                 for item in placed_rows[r_idx]:
-                    table_parts.append(self._render_placed_cell(item, default_tag="th"))
+                    table_parts.append(self._render_placed_cell(item, default_tag="th", image_dimensions=image_dimensions))
                 table_parts.append("</tr>")
             table_parts.append("</thead>")
             body_range = range(header_end_idx + 1, len(placed_rows))
@@ -174,7 +183,7 @@ class CustomTableBlock(blocks.StructBlock):
                     is_row_header = (not use_thead) and has_header_row and (r_idx <= header_end_idx)
                     is_col_header = has_header_col and (item["col_idx"] == 0)
                     tag = "th" if (is_row_header or is_col_header) else "td"
-                    table_parts.append(self._render_placed_cell(item, default_tag=tag))
+                    table_parts.append(self._render_placed_cell(item, default_tag=tag, image_dimensions=image_dimensions))
                 table_parts.append("</tr>")
             table_parts.append("</tbody>")
 
@@ -229,7 +238,7 @@ class CustomTableBlock(blocks.StructBlock):
         res = self.render_clean(value, context)
         return mark_safe(res.html)
 
-    def _render_placed_cell(self, placed: dict[str, Any], default_tag: str = "td") -> str:
+    def _render_placed_cell(self, placed: dict[str, Any], default_tag: str = "td", *, image_dimensions=None) -> str:
         """渲染经逻辑网格定位的单元格"""
         cell = placed["cell"]
         rowspan = placed["rowspan"]
@@ -259,7 +268,7 @@ class CustomTableBlock(blocks.StructBlock):
             attrs.append(f'scope="{scope}"')
 
         attr_str = f" {' '.join(attrs)}" if attrs else ""
-        rendered_content = render_table_cell_content(raw_val, is_rich=is_rich)
+        rendered_content = render_table_cell_content(raw_val, is_rich=is_rich, image_dimensions=image_dimensions)
         return f"<{tag}{attr_str}>{rendered_content}</{tag}>"
 
     def _render_cell(self, cell: Any, default_tag: str = "td") -> str:
@@ -306,9 +315,17 @@ class CustomTableBlock(blocks.StructBlock):
             return []
         payload = parse_table_payload(value.get("table_data"))
         rows = payload.get("rows") or []
+        return self._extract_row_media_refs(rows, path)
+
+    @staticmethod
+    def _extract_row_media_refs(rows, path: str) -> list[MediaReference]:
+        if not isinstance(rows, list):
+            return []
         refs: list[MediaReference] = []
 
         for r_idx, row in enumerate(rows):
+            if not isinstance(row, list):
+                continue
             for c_idx, cell in enumerate(row):
                 cell_val = str(cell.get("value", "") if isinstance(cell, dict) else cell)
                 cell_refs = extract_media_references(cell_val, path=f"{path}.r{r_idx}c{c_idx}")

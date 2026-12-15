@@ -333,6 +333,11 @@
             if (st.saved ? (st.origW || st.origMaxW) : (img.style.width || img.style.maxWidth)) {
                 return "默认 · 作者尺寸";
             }
+            // UX-04 服务端为未指定像素宽高的图片自动注入原图 width/height 并标记 cb-img-intrinsic，
+            // 不应将其误显示为作者手动指定的像素宽度
+            if (img.classList.contains("cb-img-intrinsic")) {
+                return "默认尺寸";
+            }
             var wAttr = img.getAttribute("width");
             return wAttr ? ("默认 · 原 " + wAttr + "px") : "默认尺寸";
         }

@@ -26,6 +26,7 @@ from content_blocks.contracts import (
     BlockTextExtraction,
     MediaReference,
 )
+from content_blocks.rendering.images import chooser_image_attributes
 from content_blocks.sanitizer import sanitize_html
 from .code import LANGUAGE_CHOICES, highlight_code
 from .media import _resolve_asset_id
@@ -176,9 +177,11 @@ class CustomStepBlock(blocks.StructBlock):
         if img_obj:
             pub_id = _resolve_asset_id(img_obj)
             img_url = f"/media-gateway/image/{pub_id}/" if pub_id else (img_obj.file.url if hasattr(img_obj, "file") else "")
+            safe_aid = html.escape(pub_id, quote=True)
+            img_attrs = chooser_image_attributes(img_obj, context, css_class="step-img")
             image_html = f"""
-            <div class="step-image-container" data-asset-id="{pub_id}">
-                <img src="{img_url}" alt="{title}" class="step-img" loading="lazy" />
+            <div class="step-image-container" data-asset-id="{safe_aid}">
+                <img src="{html.escape(img_url)}" alt="{title}" {img_attrs} />
                 {f'<p class="step-caption">{caption}</p>' if caption else ''}
             </div>
             """
@@ -194,7 +197,7 @@ class CustomStepBlock(blocks.StructBlock):
             {image_html}
         </div>
         """
-        return BlockRenderResult(html=sanitize_html(html_output), is_safe=True)
+        return BlockRenderResult(html=sanitize_html(html_output, allow_image_dimension_classes=True), is_safe=True)
 
     def render_basic(self, value: Any, context: Any = None):
         return mark_safe(self.render_clean(value, context).html)

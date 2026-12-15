@@ -198,6 +198,10 @@ article table img {
 }
 
 .custom-table-block img:not([height]),
-article table img:not([height]) {
+.custom-table-block img.cb-img-intrinsic,
+.custom-table-block img.cb-img-derived,
+article table img:not([height]),
+article table img.cb-img-intrinsic,
+article table img.cb-img-derived {
     height: auto;
 }
