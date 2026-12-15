@@ -227,8 +227,10 @@ SANDBOX_BOOTSTRAP_SCRIPT = r"""
     jsRunId = runId;
 
     var lockdownSnippet = buildLockdownSnippet();
+    var userCode = String(code || "");
+    var userLineCount = userCode ? userCode.replace(/\r\n/g, "\n").split("\n").length : 1;
 
-    var workerSrc =
+    var workerPrefix =
       '"use strict";\n' +
       "const __RUN_ID = " + JSON.stringify(runId) + ";\n" +
       "const __RAW_STDIN = " + JSON.stringify(String(stdinText || "")) + ";\n" +
@@ -261,8 +263,10 @@ SANDBOX_BOOTSTRAP_SCRIPT = r"""
       lockdownSnippet + "\n" +
       "(async () => {\n" +
       "  const __t0 = performance.now();\n" +
-      "  try {\n" +
-      String(code || "") + "\n" +
+      "  try {\n";
+
+    var workerSuffix =
+      "\n" +
       "  } catch (err) {\n" +
       "    __send('error', err && err.stack ? err.stack : String(err));\n" +
       "  } finally {\n" +
@@ -270,6 +274,22 @@ SANDBOX_BOOTSTRAP_SCRIPT = r"""
       "  }\n" +
       "})();\n";
 
+    // 记录用户代码在包装脚本中的精确起始行偏移，仅在可确定映射回用户源码区间时改写报错行号
+    var jsLineOffset = workerPrefix.split("\n").length - 1;
+    function remapJsErrorText(rawText) {
+      return String(rawText == null ? "" : rawText).replace(
+        /blob:[^\s):]+:(\d+):(\d+)/g,
+        function (match, lineStr, colStr) {
+          var mapped = parseInt(lineStr, 10) - jsLineOffset;
+          if (mapped >= 1 && mapped <= userLineCount) {
+            return "<user>:" + mapped + ":" + colStr;
+          }
+          return match;
+        }
+      );
+    }
+
+    var workerSrc = workerPrefix + userCode + workerSuffix;
     var blob = new Blob([workerSrc], { type: "application/javascript" });
     jsBlobUrl = URL.createObjectURL(blob);
     jsWorker = new Worker(jsBlobUrl);
@@ -277,7 +297,8 @@ SANDBOX_BOOTSTRAP_SCRIPT = r"""
       var d = ev.data || {};
       if (d.runId !== jsRunId) return;
       if (d.kind === "stdout" || d.kind === "stderr" || d.kind === "error") {
-        forwardOutput(jsRunId, d.kind, d.text, killJsWorker, false);
+        var outText = d.kind === "error" ? remapJsErrorText(d.text) : d.text;
+        forwardOutput(jsRunId, d.kind, outText, killJsWorker, false);
       } else if (d.kind === "done") {
         if (port && !outTruncated) {
           port.postMessage({ runId: jsRunId, kind: "done", runMs: d.runMs || 0 });
@@ -287,6 +308,12 @@ SANDBOX_BOOTSTRAP_SCRIPT = r"""
     };
     jsWorker.onerror = function (ev) {
       var msg = (ev && ev.message) ? ev.message : "JavaScript 运行时错误";
+      if (ev && typeof ev.lineno === "number" && ev.lineno > 0) {
+        var mappedLine = ev.lineno - jsLineOffset;
+        if (mappedLine >= 1 && mappedLine <= userLineCount) {
+          msg = msg + " (第 " + mappedLine + " 行)";
+        }
+      }
       if (port && jsRunId && !outTruncated) {
         port.postMessage({ runId: jsRunId, kind: "error", text: msg });
         port.postMessage({ runId: jsRunId, kind: "done", runMs: 0 });

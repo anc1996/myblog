@@ -723,11 +723,16 @@
                         );
                     } else if (ev.kind === "html_ready") {
                         var readyMs = String(ev.runMs || 0);
-                        setStatus(target, "done", "已预览 · " + readyMs + " ms");
-                        setRunMeta(target, "沙箱已渲染 · " + readyMs + " ms");
+                        if (hasError) {
+                            setStatus(target, "error", "预览含脚本错误 · " + readyMs + " ms");
+                            setRunMeta(target, "沙箱已渲染（存在脚本错误）· " + readyMs + " ms");
+                        } else {
+                            setStatus(target, "done", "已预览 · " + readyMs + " ms");
+                            setRunMeta(target, "沙箱已渲染 · " + readyMs + " ms");
+                        }
                         // HTML 预览允许随时点击停止释放 iframe
                         setRunningButtons(target, true);
-                        announce("HTML 预览已就绪");
+                        announce(hasError ? "HTML 预览已就绪，但包含脚本错误" : "HTML 预览已就绪");
                     } else if (ev.kind === "stdout" || ev.kind === "stderr" || ev.kind === "error" || ev.kind === "truncated") {
                         hasOutput = true;
                         if (ev.kind === "error") hasError = true;
@@ -742,6 +747,10 @@
                             }
                             if (ev.kind === "error" && hDetails) {
                                 hDetails.open = true;
+                            }
+                            if (ev.kind === "error") {
+                                setStatus(target, "error", "预览含脚本错误");
+                                setRunMeta(target, "沙箱脚本报错，详见控制台");
                             }
                         }
                     } else if (ev.kind === "timeout") {
@@ -804,6 +813,8 @@
         }
 
         function handleReset(target) {
+            // 重置原文时必须先中止旧执行并清空旧输出/旧预览，避免旧任务结果与重置后的代码混淆
+            clearOutput(target, true);
             setCodeValue(initialCode, "reset");
             if (!isEditingInline) {
                 syncStaticViewText();

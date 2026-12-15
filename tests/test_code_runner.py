@@ -386,3 +386,24 @@ class CodeRunnerBlogRenderIntegrationTests(TestCase):
         self.assertIn("code-runner.css", html_text)
         self.assertIn("hello.py", html_text)
         self.assertIn("/code-runner/sandbox/py/", html_text)
+
+    def test_ux16_runner_error_mapping_reset_and_html_error_status_guards(self):
+        resp = self.client.get("/code-runner/sandbox/js/")
+        self.assertEqual(resp.status_code, 200)
+        sandbox_html = resp.content.decode("utf-8")
+        self.assertIn("remapJsErrorText", sandbox_html)
+        self.assertIn("jsLineOffset", sandbox_html)
+        self.assertIn("<user>:", sandbox_html)
+
+        ui_js = (
+            Path(__file__).resolve().parent.parent
+            / "myblog"
+            / "apps"
+            / "content_blocks"
+            / "static"
+            / "content_blocks"
+            / "js"
+            / "code-runner-ui.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("clearOutput(target, true);", ui_js)
+        self.assertIn("预览含脚本错误", ui_js)
