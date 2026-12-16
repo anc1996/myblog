@@ -68,7 +68,7 @@
 
 ## 四、 多页面 Markdown 批量导入（`markdown_import`）
 
-- 路由前缀 `/api/markdown-import/`，支持一次性短期配对码兑换 Bearer Token（与 `User.session_epoch` 联动吊销）、三步幂等流程（`preflight` → `jobs` + SHA-256 附件校验上传 → `commit` 建脱水草稿）；
+- 路由前缀 `/api/markdown-import/`，支持一次性短期配对码兑换 Bearer Token（与 `MemberProfile.session_epoch` 联动吊销）、三步幂等流程（`preflight` → `jobs` + SHA-256 附件校验上传 → `commit` 建脱水草稿）；
 - `markdown_import/ai/*` 已收敛为指向 `content_ai/engine/*` 的薄兼容转发层，`/api/markdown-import/ai/suggest/` 统一复用 `content_ai` 后台加密渠道配置、站点总开关、限流与 `content_ai.use_ai_assistant` + 目标 `parent_id` 双重权限校验；
 - 导入目标为博客时，AI 建议共用上节的选材与 300/500 字、最多 10 标签约定；目标为指南、项目等时保持原契约。预置模板初始化只补缺失记录，不自动覆盖后台已有模板。
 - **解析器与排版对齐**：`parser.py` 在非代码区支持提取并重写 Typora 常见的本地 HTML `<img src="...">`（自动将 `style="zoom:50%"` / `width="320"` 转为 `|50%` / `|320` 修饰符），重写 Markdown 链接时保留可选 `"图注"` 与管道排版修饰；支持界面/命令行 `edits["cover"]` 封面覆盖；遇到本地音视频/字幕后缀（`.mp4/.mp3/.srt/.vtt/.lrc` 等）不误当普通文档上传，而是输出 `local_av_media_not_imported` 友好提醒引导前往后台「音视频中心」分片断点续传；
