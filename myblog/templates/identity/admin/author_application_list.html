@@ -1,0 +1,171 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}作者申请审核{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'css/admin-workbench.css' %}?v=20261128a">
+<link rel="stylesheet" href="{% static 'css/identity-auth.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="作者申请审核" subtitle="读者自助作者申请与人工两步开通工作台" icon="user" %}
+
+<div class="nice-padding admin-wb-shell author-admin-shell">
+  <p class="admin-wb-note admin-wb-note--lead">
+    仅超级管理员可审核与标记开通。审核通过（approved）不会自动添加作者组、绑定署名人物或授予后台权限，请在详情页完成人工核验后再标记已开通（provisioned）。
+  </p>
+
+  {% with active_status=status_filter|default:"" active_site_id=site_filter|default:"" %}
+    <nav class="author-admin-tabs" aria-label="作者申请状态筛选">
+      <a href="{% url 'identity_author_application_list' %}{% if active_site_id %}?site_id={{ active_site_id }}{% endif %}"
+         class="author-admin-tab{% if not active_status %} is-active{% endif %}"
+         {% if not active_status %}aria-current="page"{% endif %}>
+        <span>全部</span>
+        {% if status_counts and status_counts.all is not None %}
+          <span class="author-admin-tab-count">{{ status_counts.all }}</span>
+        {% endif %}
+      </a>
+      <a href="{% url 'identity_author_application_list' %}?status=pending{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}"
+         class="author-admin-tab{% if active_status == 'pending' %} is-active{% endif %}"
+         {% if active_status == 'pending' %}aria-current="page"{% endif %}>
+        <span>待审核</span>
+        {% if status_counts and status_counts.pending is not None %}
+          <span class="author-admin-tab-count">{{ status_counts.pending }}</span>
+        {% endif %}
+      </a>
+      <a href="{% url 'identity_author_application_list' %}?status=approved{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}"
+         class="author-admin-tab{% if active_status == 'approved' %} is-active{% endif %}"
+         {% if active_status == 'approved' %}aria-current="page"{% endif %}>
+        <span>已通过·待开通</span>
+        {% if status_counts and status_counts.approved is not None %}
+          <span class="author-admin-tab-count">{{ status_counts.approved }}</span>
+        {% endif %}
+      </a>
+      <a href="{% url 'identity_author_application_list' %}?status=rejected{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}"
+         class="author-admin-tab{% if active_status == 'rejected' %} is-active{% endif %}"
+         {% if active_status == 'rejected' %}aria-current="page"{% endif %}>
+        <span>已驳回</span>
+        {% if status_counts and status_counts.rejected is not None %}
+          <span class="author-admin-tab-count">{{ status_counts.rejected }}</span>
+        {% endif %}
+      </a>
+      <a href="{% url 'identity_author_application_list' %}?status=provisioned{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}"
+         class="author-admin-tab{% if active_status == 'provisioned' %} is-active{% endif %}"
+         {% if active_status == 'provisioned' %}aria-current="page"{% endif %}>
+        <span>已开通</span>
+        {% if status_counts and status_counts.provisioned is not None %}
+          <span class="author-admin-tab-count">{{ status_counts.provisioned }}</span>
+        {% endif %}
+      </a>
+    </nav>
+
+    {% if sites %}
+      <div class="admin-wb-toolbar">
+        <form method="get" action="{% url 'identity_author_application_list' %}" class="admin-wb-filter-form">
+          {% if active_status %}
+            <input type="hidden" name="status" value="{{ active_status }}">
+          {% endif %}
+          <div class="admin-wb-field">
+            <label for="author-app-site-filter">所属站点</label>
+            <select id="author-app-site-filter" name="site_id">
+              <option value="">全部站点</option>
+              {% for s in sites %}
+                <option value="{{ s.id }}" {% if active_site_id|stringformat:"s" == s.id|stringformat:"s" %}selected{% endif %}>
+                  {{ s.site_name|default:s.hostname }}
+                </option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="author-admin-filter-actions">
+            <button type="submit" class="button button-small">筛选</button>
+            {% if active_status or active_site_id %}
+              <a href="{% url 'identity_author_application_list' %}" class="button button-small button-secondary">重置</a>
+            {% endif %}
+          </div>
+        </form>
+      </div>
+    {% endif %}
+
+    <div class="admin-wb-panel">
+      <div class="admin-wb-panel-head">
+        <h2>申请记录列表</h2>
+        <span class="admin-wb-note author-admin-num">
+          {% if page_obj %}
+            共 {{ page_obj.paginator.count }} 条记录
+          {% else %}
+            共 {{ applications|length }} 条记录
+          {% endif %}
+        </span>
+      </div>
+
+      {% if applications %}
+        <div class="admin-wb-table-wrap">
+          <table class="admin-wb-table author-admin-table">
+            <thead>
+              <tr>
+                <th scope="col">申请账号</th>
+                <th scope="col">拟用署名</th>
+                <th scope="col">所属站点</th>
+                <th scope="col">状态</th>
+                <th scope="col">提交时间</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for app in applications %}
+                <tr>
+                  <td data-label="申请账号">
+                    <strong class="author-admin-account">@{{ app.applicant.username }}</strong>
+                    {% if app.applicant.email %}
+                      <div class="admin-wb-note admin-wb-note--mt-xs">{{ app.applicant.email }}</div>
+                    {% endif %}
+                  </td>
+                  <td data-label="拟用署名">{{ app.proposed_name }}</td>
+                  <td data-label="所属站点">{{ app.site.site_name|default:app.site.hostname }}</td>
+                  <td data-label="状态">
+                    {% if app.status == "pending" %}
+                      <span class="admin-wb-badge admin-wb-badge--warn">待审核</span>
+                    {% elif app.status == "approved" %}
+                      <span class="admin-wb-badge admin-wb-badge--info">已通过·待开通</span>
+                    {% elif app.status == "rejected" %}
+                      <span class="admin-wb-badge admin-wb-badge--danger">已驳回</span>
+                    {% elif app.status == "provisioned" %}
+                      <span class="admin-wb-badge admin-wb-badge--ok">已开通</span>
+                    {% else %}
+                      <span class="admin-wb-badge admin-wb-badge--muted">{{ app.get_status_display }}</span>
+                    {% endif %}
+                  </td>
+                  <td data-label="提交时间" class="author-admin-date">{{ app.created_at|date:"Y-m-d H:i" }}</td>
+                  <td data-label="操作">
+                    <a href="{% url 'identity_author_application_detail' app.pk %}" class="button button-small button-secondary">查看详情</a>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+
+        {% if page_obj and page_obj.paginator.num_pages > 1 %}
+          <div class="admin-wb-pagination author-admin-num">
+            <span>第 {{ page_obj.number }} / {{ page_obj.paginator.num_pages }} 页</span>
+            <div class="admin-wb-pills">
+              {% if page_obj.has_previous %}
+                <a href="?page={{ page_obj.previous_page_number }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}" class="button button-small button-secondary">上一页</a>
+              {% endif %}
+              {% if page_obj.has_next %}
+                <a href="?page={{ page_obj.next_page_number }}{% if active_status %}&amp;status={{ active_status }}{% endif %}{% if active_site_id %}&amp;site_id={{ active_site_id }}{% endif %}" class="button button-small button-secondary">下一页</a>
+              {% endif %}
+            </div>
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="author-admin-empty">
+          当前筛选条件下暂无作者申请记录。
+        </div>
+      {% endif %}
+    </div>
+  {% endwith %}
+</div>
+{% endblock %}

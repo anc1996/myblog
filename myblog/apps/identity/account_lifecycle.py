@@ -430,6 +430,11 @@ class AccountLifecycleService:
             target_username_snap = target.username
             target_id_snap = target.id
             linked_person_id = Person.objects.filter(linked_user_id=target.id).values_list("id", flat=True).first()
+            if linked_person_id is not None:
+                # 删除收集器的 SET_NULL 不调用 Person.save()，因此需同时关闭历史评论聚合。
+                Person.objects.filter(pk=linked_person_id, linked_user_id=target.id).update(
+                    linked_user=None, show_public_comments=False,
+                )
             AccountAuditLog.objects.create(
                 action="hard_delete",
                 actor_id_snapshot=locked_actor.id,

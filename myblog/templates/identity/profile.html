@@ -4,7 +4,7 @@
 {% block title %}个人中心{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/identity-auth.css' %}?v=20261124a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/identity-auth.css' %}?v=20261216a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216a">
 {% endblock %}
 
@@ -219,6 +219,24 @@
     {% endif %}
   </div>
 
-  <p class="profile-bottom-notice">{% include "identity/_account_help.html" with help_text="如需申请专栏作者发文权限，请联系管理员审核开通" fallback_text="如需申请专栏作者发文权限，请联系管理员审核开通。" %}</p>
+  <div class="profile-card profile-author-card">
+    <div class="profile-author-card-main">
+      <div class="profile-author-card-info">
+        <h2 class="profile-section-title profile-author-card-title">
+          {% include "includes/_ui_icon.html" with name="file-text" %}
+          <span>专栏作者申请</span>
+        </h2>
+        <p class="profile-meta">注册读者可在线申请当前站点的专栏作者身份；经超级管理员审核通过并人工核验署名后开通创作权限。</p>
+      </div>
+      <div class="profile-author-card-actions">
+        <a href="{% url 'identity:author_application' %}" class="identity-btn identity-btn--inline identity-btn--link">
+          <span>作者申请与进度</span>
+          {% include "includes/_ui_icon.html" with name="chevron-right" %}
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <p class="profile-bottom-notice">{% include "identity/_account_help.html" with help_text="如需账号协助或咨询专栏作者权限开通，请联系管理员" fallback_text="如需账号协助或咨询专栏作者权限开通，请联系管理员。" %}</p>
 </section>
 {% endblock %}

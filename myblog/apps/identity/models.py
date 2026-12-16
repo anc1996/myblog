@@ -2,7 +2,7 @@ import uuid
 from django.conf import settings
 from django.contrib.auth.models import AbstractUser
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 
@@ -208,6 +208,62 @@ class AvatarPurgeTask(models.Model):
         return f"AvatarPurgeTask({self.source}, {self.storage_key}, {self.status})"
 
 
+class AuthorApplication(models.Model):
+    """读者向指定站点提出的私密作者申请；审核通过不等于已授权。"""
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "待审核"
+        APPROVED = "approved", "审核通过·待开通"
+        REJECTED = "rejected", "已驳回"
+        PROVISIONED = "provisioned", "已开通"
+
+    ACTIVE_STATUSES = (Status.PENDING, Status.APPROVED)
+
+    site = models.ForeignKey("wagtailcore.Site", on_delete=models.CASCADE, related_name="+")
+    applicant = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="author_applications")
+    proposed_name = models.CharField("拟用署名", max_length=120)
+    statement = models.TextField("申请说明", max_length=2000)
+    status = models.CharField("状态", max_length=16, choices=Status, default=Status.PENDING)
+    result_message = models.TextField("给申请人的说明", max_length=500, blank=True)
+    created_at = models.DateTimeField("申请时间", auto_now_add=True)
+    reviewed_at = models.DateTimeField("审核时间", null=True, blank=True)
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+    provisioned_at = models.DateTimeField("开通时间", null=True, blank=True)
+    provisioned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+
+    class Meta:
+        verbose_name = verbose_name_plural = "作者申请"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["site", "applicant", "-created_at", "-id"], name="author_app_site_user_time_idx"),
+            models.Index(fields=["status", "-created_at", "-id"], name="author_app_status_time_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["site", "applicant"],
+                condition=Q(status__in=["pending", "approved"]),
+                name="uniq_active_author_application",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(status="pending", reviewed_at__isnull=True, provisioned_at__isnull=True)
+                    | Q(status__in=["approved", "rejected"], reviewed_at__isnull=False, provisioned_at__isnull=True)
+                    | Q(
+                        status="provisioned",
+                        reviewed_at__isnull=False,
+                        provisioned_at__isnull=False,
+                        provisioned_at__gte=F("reviewed_at"),
+                    )
+                ),
+                name="author_app_status_timestamps",
+            ),
+        ]
+
+
 class AccountAuditLog(models.Model):
     """
     账号生命周期审计日志（绝不记录明文密码、令牌或会话密钥）。
@@ -220,6 +276,9 @@ class AccountAuditLog(models.Model):
         ("self_change_password", "用户自助改密"),
         ("hard_delete", "受控彻底删除"),
         ("role_change", "权限或角色变更"),
+        ("author_app_approve", "通过作者申请"),
+        ("author_app_reject", "驳回作者申请"),
+        ("author_app_provision", "标记作者已开通"),
     ]
 
     action = models.CharField(max_length=32, choices=ACTION_CHOICES, db_index=True, verbose_name="操作动作")

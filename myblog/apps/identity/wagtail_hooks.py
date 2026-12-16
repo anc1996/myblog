@@ -15,9 +15,12 @@ from django.templatetags.static import static
 from django.urls import path, reverse
 from wagtail import hooks
 from wagtail.admin import messages as wagtail_messages
+from wagtail.admin.menu import MenuItem
 from wagtail.admin.widgets import Button
 
+from identity import admin_author_applications
 from identity.account_lifecycle import AccountLifecycleService
+from identity.author_application_service import is_application_reviewer
 from identity.models import AccountAuditLog, AvatarPurgeTask, MemberProfile, User
 
 
@@ -234,10 +237,29 @@ def admin_user_manage_view(request, user_id: int):
 
 @hooks.register("register_admin_urls")
 def register_identity_admin_urls():
+    applications = "identity/author-applications/"
+    detail = applications + "<int:application_id>/"
     return [
         path(
             "identity/users/<int:user_id>/manage/",
             admin_user_manage_view,
             name="identity_admin_user_manage",
         ),
+        path(applications, admin_author_applications.application_list, name="identity_author_application_list"),
+        path(detail, admin_author_applications.application_detail, name="identity_author_application_detail"),
+        path(detail + "approve/", admin_author_applications.application_approve, name="identity_author_application_approve"),
+        path(detail + "reject/", admin_author_applications.application_reject, name="identity_author_application_reject"),
+        path(detail + "provision/", admin_author_applications.application_provision, name="identity_author_application_provision"),
     ]
+
+
+class AuthorApplicationMenuItem(MenuItem):
+    def is_shown(self, request):
+        return is_application_reviewer(request.user)
+
+
+@hooks.register("register_admin_menu_item")
+def register_author_application_menu():
+    return AuthorApplicationMenuItem(
+        "作者申请审核", reverse("identity_author_application_list"), icon_name="user", order=700,
+    )

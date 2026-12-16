@@ -559,7 +559,7 @@ class IdentityFrontendTests(TestCase):
         self.assertEqual(self.client.get(reverse("identity:profile"), REMOTE_ADDR=ip).status_code, 200)
 
     def test_07_profile_displays_my_comments_list_and_author_notice(self):
-        """个人中心展示我的评论列表（四种状态）及专栏作者申请文字提示。"""
+        """个人中心展示我的评论列表（四种状态）及专栏作者申请入口。"""
         ip = self._unique_ip(7, 70)
         username = f"comm_{uuid4().hex[:8]}"
         user = self._track_user(User.objects.create_user(username=username, password="StrongPass!2026"))
@@ -618,7 +618,8 @@ class IdentityFrontendTests(TestCase):
         self.assertIn("已驳回", html)
         self.assertIn("已删除", html)
         self.assertIn("已公开评论正文内容", html)
-        self.assertIn("如需申请专栏作者发文权限，请联系管理员审核开通", html)
+        self.assertIn(reverse("identity:author_application"), html)
+        self.assertIn("作者申请与进度", html)
 
     def test_08_login_fails_closed_on_redis_outage_and_hides_unpublished_title(self):
         """Redis 故障时登录保护返回 503 Fail-Closed；已下架/改标题页面不在我的评论泄露未公开新标题。"""

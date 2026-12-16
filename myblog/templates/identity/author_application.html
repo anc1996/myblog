@@ -1,0 +1,304 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}专栏作者申请{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/identity-auth.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+<section class="author-apply-shell" aria-labelledby="author-apply-title">
+  <header class="author-apply-header">
+    <nav class="author-apply-breadcrumb" aria-label="页面导航">
+      <a href="{% url 'identity:profile' %}" class="author-apply-back-link">返回个人中心</a>
+      {% if site %}
+        <span class="author-apply-site-sep" aria-hidden="true">/</span>
+        <span class="author-apply-site-name">当前站点：{{ site.site_name|default:site.hostname }}</span>
+      {% endif %}
+    </nav>
+    <h1 id="author-apply-title" class="author-apply-title">专栏作者申请</h1>
+    <p class="author-apply-subtitle">在线提交专栏作者申请，由超级管理员审核并通过人工核验署名与权限配置后开通创作后台。</p>
+  </header>
+
+  {% if messages %}
+    <div class="author-apply-messages" role="region" aria-label="操作提示">
+      {% for message in messages %}
+        <div class="identity-alert {% if 'error' in message.tags %}identity-alert-error{% elif 'warning' in message.tags %}identity-alert-warning{% else %}identity-alert-success{% endif %}" role="status">
+          {{ message }}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <div class="author-apply-layout">
+    <div class="author-apply-main">
+      {% if has_active_author_access %}
+        <div class="author-apply-status author-apply-status--success" role="region" aria-label="作者权限状态">
+          <div class="author-apply-status-head">
+            <span class="author-apply-status-icon" aria-hidden="true">
+              {% include "includes/_ui_icon.html" with name="check" %}
+            </span>
+            <div class="author-apply-status-titles">
+              <span class="author-status-badge author-status-badge--provisioned">已开通创作权限</span>
+              <h2 class="author-apply-status-heading">当前站点已开通作者创作权限</h2>
+            </div>
+          </div>
+          <p class="author-apply-status-desc">
+            您的账号（@{{ request.user.username }}）已在{% if site %}「{{ site.site_name|default:site.hostname }}」{% else %}当前站点{% endif %}拥有作者创作权限，可直接前往管理后台撰稿与投稿。
+          </p>
+          <div class="author-apply-actions">
+            <a href="/admin/" class="identity-btn identity-btn--inline identity-btn--link">进入创作后台</a>
+            <a href="{% url 'identity:profile' %}" class="identity-btn-secondary identity-btn--link">返回个人中心</a>
+          </div>
+        </div>
+
+      {% elif active_application and active_application.status == "pending" %}
+        <div class="author-apply-status author-apply-status--warning" role="region" aria-label="当前申请状态">
+          <div class="author-apply-status-head">
+            <span class="author-apply-status-icon" aria-hidden="true">
+              {% include "includes/_ui_icon.html" with name="clock" %}
+            </span>
+            <div class="author-apply-status-titles">
+              <span class="author-status-badge author-status-badge--pending">待超级管理员审核</span>
+              <h2 class="author-apply-status-heading">您的专栏作者申请已提交，正在等待审核</h2>
+            </div>
+          </div>
+          <dl class="author-apply-dl">
+            <div class="author-apply-dl-item">
+              <dt>拟用署名</dt>
+              <dd>{{ active_application.proposed_name }}</dd>
+            </div>
+            <div class="author-apply-dl-item">
+              <dt>提交时间</dt>
+              <dd class="author-apply-num">{{ active_application.created_at|date:"Y-m-d H:i" }}</dd>
+            </div>
+            <div class="author-apply-dl-item">
+              <dt>当前状态</dt>
+              <dd>待超级管理员审核</dd>
+            </div>
+          </dl>
+          {% if active_application.statement %}
+            <div class="author-apply-quote">
+              <div class="author-apply-quote-label">已提交的申请说明</div>
+              <p class="author-apply-quote-body">{{ active_application.statement|linebreaksbr }}</p>
+            </div>
+          {% endif %}
+          <p class="author-apply-status-footnote">当前申请审核完成前无需重复提交；审核通过后仍需管理员人工核验署名与开通创作权限。</p>
+        </div>
+
+      {% elif active_application and active_application.status == "approved" %}
+        <div class="author-apply-status author-apply-status--info" role="region" aria-label="当前申请状态">
+          <div class="author-apply-status-head">
+            <span class="author-apply-status-icon" aria-hidden="true">
+              {% include "includes/_ui_icon.html" with name="check" %}
+            </span>
+            <div class="author-apply-status-titles">
+              <span class="author-status-badge author-status-badge--approved">已通过 · 待开通</span>
+              <h2 class="author-apply-status-heading">申请已通过·待管理员核验署名与配置创作权限，实际开通前仍不能进入创作后台</h2>
+            </div>
+          </div>
+          <dl class="author-apply-dl">
+            <div class="author-apply-dl-item">
+              <dt>拟用署名</dt>
+              <dd>{{ active_application.proposed_name }}</dd>
+            </div>
+            <div class="author-apply-dl-item">
+              <dt>提交时间</dt>
+              <dd class="author-apply-num">{{ active_application.created_at|date:"Y-m-d H:i" }}</dd>
+            </div>
+            {% if active_application.reviewed_at %}
+              <div class="author-apply-dl-item">
+                <dt>审核通过时间</dt>
+                <dd class="author-apply-num">{{ active_application.reviewed_at|date:"Y-m-d H:i" }}</dd>
+              </div>
+            {% endif %}
+          </dl>
+          {% if active_application.result_message %}
+            <div class="author-apply-quote">
+              <div class="author-apply-quote-label">审核说明</div>
+              <p class="author-apply-quote-body">{{ active_application.result_message|linebreaksbr }}</p>
+            </div>
+          {% endif %}
+          <p class="author-apply-status-footnote">按站内权限隔离规则，审核通过不会自动授予发文权限；请等待管理员完成人物署名绑定与权限组配置后生效。</p>
+        </div>
+      {% endif %}
+
+      {% if not has_active_author_access and not active_application and latest_application and latest_application.status == "rejected" %}
+        <div class="author-apply-status author-apply-status--danger" role="region" aria-label="最近申请驳回通知">
+          <div class="author-apply-status-head">
+            <span class="author-apply-status-icon" aria-hidden="true">
+              {% include "includes/_ui_icon.html" with name="megaphone" %}
+            </span>
+            <div class="author-apply-status-titles">
+              <span class="author-status-badge author-status-badge--rejected">最近申请已驳回</span>
+              <h2 class="author-apply-status-heading">您最近一次作者申请未通过审核，可调整后立即重新提交</h2>
+            </div>
+          </div>
+          <p class="author-apply-status-meta author-apply-num">
+            拟用署名：{{ latest_application.proposed_name }}
+            · 提交于 {{ latest_application.created_at|date:"Y-m-d H:i" }}
+            {% if latest_application.reviewed_at %}· 处理于 {{ latest_application.reviewed_at|date:"Y-m-d H:i" }}{% endif %}
+          </p>
+          <div class="author-apply-reason">
+            <div class="author-apply-reason-label">驳回原因</div>
+            <p class="author-apply-reason-body">{{ latest_application.result_message|default:"管理员暂未填写具体驳回说明。"|linebreaksbr }}</p>
+          </div>
+        </div>
+      {% endif %}
+
+      {% if can_submit and form %}
+        <div class="profile-card author-apply-form-card">
+          <h2 class="profile-section-title">
+            {% if latest_application and latest_application.status == "rejected" %}
+              重新填写申请信息
+            {% else %}
+              填写作者申请表
+            {% endif %}
+          </h2>
+
+          <div class="author-apply-rule-banner" role="note">
+            {% include "includes/_ui_icon.html" with name="lock" %}
+            <span>审核通过不会自动授予发文权限，需管理员核验署名与开通。实际开通前仍不能进入创作后台。</span>
+          </div>
+
+          {% if form.non_field_errors %}
+            <div class="identity-alert identity-alert-error" role="alert">
+              <ul class="identity-error-list identity-error-list--flush">
+                {% for err in form.non_field_errors %}<li>{{ err }}</li>{% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+
+          <form method="post" action="{% url 'identity:author_application' %}" class="identity-form" novalidate>
+            {% csrf_token %}
+
+            <div class="identity-field">
+              <label class="identity-label" for="{{ form.proposed_name.id_for_label }}">
+                {{ form.proposed_name.label|default:"拟用署名" }}
+              </label>
+              {{ form.proposed_name }}
+              {% if form.proposed_name.help_text %}
+                <span id="{{ form.proposed_name.auto_id }}_helptext" class="identity-help">{{ form.proposed_name.help_text }}</span>
+              {% endif %}
+              {% if form.proposed_name.errors %}
+                <ul id="{{ form.proposed_name.auto_id }}_error" class="identity-error-list">
+                  {% for err in form.proposed_name.errors %}<li>{{ err }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+
+            <div class="identity-field">
+              <label class="identity-label" for="{{ form.statement.id_for_label }}">
+                {{ form.statement.label|default:"申请说明" }}
+              </label>
+              {{ form.statement }}
+              {% if form.statement.help_text %}
+                <span id="{{ form.statement.auto_id }}_helptext" class="identity-help">{{ form.statement.help_text }}</span>
+              {% endif %}
+              {% if form.statement.errors %}
+                <ul id="{{ form.statement.auto_id }}_error" class="identity-error-list">
+                  {% for err in form.statement.errors %}<li>{{ err }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+
+            <div class="author-apply-actions">
+              <button type="submit" class="identity-btn identity-btn--inline">
+                {% if latest_application and latest_application.status == "rejected" %}
+                  重新提交作者申请
+                {% else %}
+                  提交作者申请
+                {% endif %}
+              </button>
+              <a href="{% url 'identity:profile' %}" class="identity-btn-secondary identity-btn--link">返回个人中心</a>
+            </div>
+          </form>
+        </div>
+      {% endif %}
+
+      {% if history_applications %}
+        <div class="profile-card author-apply-history">
+          <h2 class="profile-section-title">历史申请记录</h2>
+          <div class="author-apply-table-wrap">
+            <table class="author-apply-table">
+              <thead>
+                <tr>
+                  <th scope="col">提交时间</th>
+                  <th scope="col">拟用署名</th>
+                  <th scope="col">状态</th>
+                  <th scope="col">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for item in history_applications %}
+                  <tr>
+                    <td data-label="提交时间" class="author-apply-num">{{ item.created_at|date:"Y-m-d H:i" }}</td>
+                    <td data-label="拟用署名">{{ item.proposed_name }}</td>
+                    <td data-label="状态">
+                      <span class="author-status-badge author-status-badge--{{ item.status }}">
+                        {% if item.status == "pending" %}
+                          待审核
+                        {% elif item.status == "approved" %}
+                          已通过 · 待开通
+                        {% elif item.status == "rejected" %}
+                          已驳回
+                        {% elif item.status == "provisioned" %}
+                          已开通
+                        {% else %}
+                          {{ item.get_status_display }}
+                        {% endif %}
+                      </span>
+                    </td>
+                    <td data-label="说明" class="author-apply-table-note">
+                      {% if item.result_message %}
+                        {{ item.result_message }}
+                      {% elif item.statement %}
+                        {{ item.statement|truncatechars:80 }}
+                      {% else %}
+                        —
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      {% endif %}
+    </div>
+
+    <aside class="author-apply-aside" aria-label="申请流程说明">
+      <div class="author-apply-guide">
+        <h2 class="author-apply-guide-title">开通流程与权限说明</h2>
+        <ol class="author-apply-steps">
+          <li class="author-apply-step">
+            <span class="author-apply-step-num" aria-hidden="true">1</span>
+            <div>
+              <strong>提交作者申请</strong>
+              <p>填写当前站点拟使用的公开署名与创作方向说明。</p>
+            </div>
+          </li>
+          <li class="author-apply-step">
+            <span class="author-apply-step-num" aria-hidden="true">2</span>
+            <div>
+              <strong>超级管理员审核</strong>
+              <p>仅超级管理员审核；若申请被驳回，可按反馈修改并立即重新提交。</p>
+            </div>
+          </li>
+          <li class="author-apply-step">
+            <span class="author-apply-step-num" aria-hidden="true">3</span>
+            <div>
+              <strong>人工核验与权限开通</strong>
+              <p>审核通过后由管理员手工核验人物署名并配置创作组权限，完成后方可进入管理后台。</p>
+            </div>
+          </li>
+        </ol>
+      </div>
+      <p class="profile-bottom-notice">
+        {% include "identity/_account_help.html" with help_text="如对署名核验或权限开通有疑问，请联系管理员" fallback_text="如对署名核验或权限开通有疑问，请联系管理员。" %}
+      </p>
+    </aside>
+  </div>
+</section>
+{% endblock %}

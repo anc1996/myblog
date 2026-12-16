@@ -1,0 +1,261 @@
+{% extends "wagtailadmin/base.html" %}
+{% load static %}
+
+{% block titletag %}作者申请详情 - {{ application.proposed_name }}{% endblock %}
+
+{% block extra_css %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'css/admin-workbench.css' %}?v=20261128a">
+<link rel="stylesheet" href="{% static 'css/identity-auth.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="作者申请审核详情" subtitle=application.proposed_name icon="user" %}
+
+<div class="nice-padding admin-wb-shell author-admin-shell">
+  <div class="author-admin-top-bar">
+    <a href="{% url 'identity_author_application_list' %}" class="button button-small button-secondary">返回申请列表</a>
+    <div class="author-admin-top-status">
+      <span class="admin-wb-note">当前状态：</span>
+      {% if application.status == "pending" %}
+        <span class="admin-wb-badge admin-wb-badge--warn">待审核</span>
+      {% elif application.status == "approved" %}
+        <span class="admin-wb-badge admin-wb-badge--info">已通过·待开通</span>
+      {% elif application.status == "rejected" %}
+        <span class="admin-wb-badge admin-wb-badge--danger">已驳回</span>
+      {% elif application.status == "provisioned" %}
+        <span class="admin-wb-badge admin-wb-badge--ok">已开通</span>
+      {% else %}
+        <span class="admin-wb-badge admin-wb-badge--muted">{{ application.get_status_display }}</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="admin-wb-panel">
+    <div class="admin-wb-panel-head">
+      <h2>申请信息概览</h2>
+      <span class="admin-wb-note author-admin-num">申请编号 #{{ application.pk }}</span>
+    </div>
+
+    <dl class="author-admin-meta-grid">
+      <div class="author-admin-meta-item">
+        <dt>申请账号</dt>
+        <dd>
+          <strong>@{{ application.applicant.username }}</strong>
+          <span class="admin-wb-note author-admin-num">（ID: {{ application.applicant_id }} · {% if application.applicant.is_active %}正常启用{% else %}已停用{% endif %}）</span>
+        </dd>
+      </div>
+      <div class="author-admin-meta-item">
+        <dt>所属站点</dt>
+        <dd>{{ application.site.site_name|default:application.site.hostname }}</dd>
+      </div>
+      <div class="author-admin-meta-item">
+        <dt>拟用署名</dt>
+        <dd><strong>{{ application.proposed_name }}</strong></dd>
+      </div>
+      <div class="author-admin-meta-item">
+        <dt>提交时间</dt>
+        <dd class="author-admin-num">{{ application.created_at|date:"Y-m-d H:i" }}</dd>
+      </div>
+      <div class="author-admin-meta-item">
+        <dt>审核时间</dt>
+        <dd class="author-admin-num">
+          {% if application.reviewed_at %}
+            {{ application.reviewed_at|date:"Y-m-d H:i" }}
+            {% if application.reviewed_by %}
+              <span class="admin-wb-note">（审核人：@{{ application.reviewed_by.username }}）</span>
+            {% endif %}
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+      <div class="author-admin-meta-item">
+        <dt>开通时间</dt>
+        <dd class="author-admin-num">
+          {% if application.provisioned_at %}
+            {{ application.provisioned_at|date:"Y-m-d H:i" }}
+            {% if application.provisioned_by %}
+              <span class="admin-wb-note">（经办人：@{{ application.provisioned_by.username }}）</span>
+            {% endif %}
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+    </dl>
+
+    <div class="author-admin-text-block">
+      <h3 class="author-admin-block-title">申请说明</h3>
+      <div class="author-admin-statement">{{ application.statement|default:"（未填写）"|linebreaksbr }}</div>
+    </div>
+
+    {% if application.result_message %}
+      <div class="author-admin-text-block">
+        <h3 class="author-admin-block-title">审核 / 处理说明</h3>
+        <div class="author-admin-statement author-admin-statement--result">{{ application.result_message|linebreaksbr }}</div>
+      </div>
+    {% endif %}
+  </div>
+
+  {% if application.status == "pending" %}
+    <div class="admin-wb-grid-2">
+      <div class="admin-wb-panel author-admin-action-panel">
+        <div class="admin-wb-panel-head">
+          <h2>审核通过（进入待开通）</h2>
+          <span class="admin-wb-badge admin-wb-badge--info">第一步：资格审核</span>
+        </div>
+
+        <div class="admin-wb-alert" role="note">
+          <h3>安全边界提示：仅变更申请状态，不自动赋权</h3>
+          <ul>
+            <li>此操作<strong>不会</strong>将申请人加入作者权限组；</li>
+            <li>此操作<strong>不会</strong>自动创建或绑定署名人物（Person）；</li>
+            <li>此操作<strong>不会</strong>授予后台登录或发文权限，实际开通仍需人工核验并配置。</li>
+          </ul>
+        </div>
+
+        <form method="post" action="{% url 'identity_author_application_approve' application.pk %}" class="author-admin-form">
+          {% csrf_token %}
+          <div class="author-admin-field">
+            <label for="approve-result-message">审核备注（选填）</label>
+            <textarea id="approve-result-message" name="result_message" rows="3" maxlength="500" placeholder="可填写给申请人的审核说明或后续开通指引（选填）"></textarea>
+          </div>
+          <div class="author-admin-form-actions">
+            <button type="submit" class="button admin-wb-btn-approve">审核通过（进入待开通）</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="admin-wb-panel author-admin-action-panel author-admin-panel--danger">
+        <div class="admin-wb-panel-head">
+          <h2 class="admin-wb-danger-heading">驳回申请</h2>
+          <span class="admin-wb-badge admin-wb-badge--danger">可重新申请</span>
+        </div>
+        <p class="admin-wb-note admin-wb-note--lead">
+          请填写清晰的驳回原因；驳回后申请人可在前台申请页直接看到原因并立即重新提交。
+        </p>
+
+        <form method="post" action="{% url 'identity_author_application_reject' application.pk %}" class="author-admin-form">
+          {% csrf_token %}
+          <div class="author-admin-field">
+            <label for="reject-result-message">驳回原因（必填）</label>
+            <textarea id="reject-result-message" name="result_message" rows="4" maxlength="500" required placeholder="请明确说明驳回原因，例如署名规范、创作方向说明不完整等"></textarea>
+          </div>
+          <div class="author-admin-form-actions">
+            <button type="submit" class="button admin-wb-btn-reject">确认驳回申请</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+  {% elif application.status == "approved" %}
+    <div class="admin-wb-panel">
+      <div class="admin-wb-panel-head">
+        <h2>人工开通检查清单</h2>
+        {% if provision_check and provision_check.ready %}
+          <span class="admin-wb-badge admin-wb-badge--ok">前置核验已就绪</span>
+        {% else %}
+          <span class="admin-wb-badge admin-wb-badge--warn">存在待补齐项</span>
+        {% endif %}
+      </div>
+
+      <div class="author-admin-check-summary">
+        <div class="author-admin-check-row">
+          <span class="author-admin-check-label">核验状态：</span>
+          {% if provision_check and provision_check.ready %}
+            <span class="author-admin-check-ok">已满足全部人工开通前提条件，可标记为「已开通」。</span>
+          {% else %}
+            <span class="author-admin-check-warn">尚未满足全部开通前提条件，请先完成以下缺失项后再标记已开通。</span>
+          {% endif %}
+        </div>
+
+        <div class="author-admin-check-row">
+          <span class="author-admin-check-label">已绑定署名人物：</span>
+          {% if provision_check and provision_check.linked_person %}
+            <strong>{{ provision_check.linked_person.name|default:provision_check.linked_person }}</strong>
+            {% if provision_check.linked_person.slug %}
+              <span class="admin-wb-note">（slug: <code>{{ provision_check.linked_person.slug }}</code>）</span>
+            {% endif %}
+          {% else %}
+            <span class="admin-wb-note">暂未检测到已绑定的有效署名人物（Person）</span>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if provision_check and provision_check.missing %}
+        <div class="admin-wb-alert" role="region" aria-label="缺失条件清单">
+          <h3>待完成的人工核验与配置项</h3>
+          <ul class="author-admin-missing-list">
+            {% for item in provision_check.missing %}
+              <li>{{ item }}</li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endif %}
+
+      <div class="author-admin-quick-links">
+        {% if people_admin_url %}
+          <a href="{{ people_admin_url }}" class="button button-secondary" target="_blank" rel="noopener">前往人物管理（核验 / 绑定署名）</a>
+        {% endif %}
+        {% if users_admin_url %}
+          <a href="{{ users_admin_url }}" class="button button-secondary" target="_blank" rel="noopener">前往用户管理（配置作者权限组）</a>
+        {% endif %}
+      </div>
+
+      <form method="post" action="{% url 'identity_author_application_provision' application.pk %}" class="author-admin-form author-admin-provision-form">
+        {% csrf_token %}
+        <div class="author-admin-form-actions">
+          <button type="submit" class="button admin-wb-btn-approve">标记已开通</button>
+          {% if provision_check and not provision_check.ready %}
+            <span class="admin-wb-note">提示：若已在其他窗口完成配置，可刷新本页核对清单或直接提交由系统实时复核。</span>
+          {% else %}
+            <span class="admin-wb-note">确认已完成人物署名绑定与站点创作组授权后，点击标记为「已开通」。</span>
+          {% endif %}
+        </div>
+      </form>
+
+      <details class="author-admin-collapse">
+        <summary class="author-admin-collapse__summary">核验未通过？展开「退回驳回」表单（将状态由已通过退回为已驳回）</summary>
+        <div class="author-admin-collapse__body">
+          <p class="admin-wb-note admin-wb-note--lead">
+            若人工核验署名或资质阶段发现不符合开通要求，可将申请退回驳回；申请人可见退回原因并可修改后重新申请。
+          </p>
+          <form method="post" action="{% url 'identity_author_application_reject' application.pk %}" class="author-admin-form">
+            {% csrf_token %}
+            <div class="author-admin-field">
+              <label for="approved-reject-result-message">退回驳回原因（必填）</label>
+              <textarea id="approved-reject-result-message" name="result_message" rows="3" maxlength="500" required placeholder="请明确说明核验未通过并退回驳回的原因"></textarea>
+            </div>
+            <div class="author-admin-form-actions">
+              <button type="submit" class="button admin-wb-btn-reject">确认退回驳回</button>
+            </div>
+          </form>
+        </div>
+      </details>
+    </div>
+
+  {% elif application.status == "rejected" %}
+    <div class="admin-wb-panel">
+      <div class="admin-wb-panel-head">
+        <h2>处理结果：已驳回</h2>
+        <span class="admin-wb-badge admin-wb-badge--danger">终态归档</span>
+      </div>
+      <p class="admin-wb-note">
+        本条申请已驳回归档；申请人可在前台查看驳回原因，并随时提交新的作者申请记录。
+      </p>
+    </div>
+
+  {% elif application.status == "provisioned" %}
+    <div class="admin-wb-panel">
+      <div class="admin-wb-panel-head">
+        <h2>处理结果：已开通</h2>
+        <span class="admin-wb-badge admin-wb-badge--ok">已完成开通</span>
+      </div>
+      <p class="admin-wb-note">
+        本条申请已完成人工核验并标记为已开通，申请人已具备当前站点的作者创作权限。
+      </p>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}
