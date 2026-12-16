@@ -25,7 +25,7 @@
 
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog
-PY=/root/anaconda3/envs/wagtailblog-test/bin/python
+PY=/root/.virtualenvs/myblog-wagtail811/bin/python
 SNAPSHOT_DIR=/path/to/approved/v2-snapshot
 
 # 1. 只读导出：先显式配置并核对 WB3_SSH_HOST、WB3_REMOTE_DIR 和 known_hosts 指纹。
@@ -45,4 +45,4 @@ MYBLOG_ENV_FILE=.env.test DJANGO_SETTINGS_MODULE=myblog.settings.dev \
 ## 三、 已知暂存数据记录与验证测试
 
 - 历史暂存演练曾验证 `2,434` 条 Mongo 指针无缺失、无哈希错误、无断链。这是历史快照结果，不代表当前生产状态；历史异常见[原推进计划](../archive/myblog_上线前待办梳理与分步推进计划_2026-11-27.md)。
-- 回归测试：沿用[总入口第二节](../README.md)的 PostgreSQL 和 MongoDB 双库隔离命令，仅把测试目标 `tests` 换成 `tests.test_phase2_etl_migration`。不要直接用指向 `myblog_dev` 的 MongoDB 配置运行此模块。
+- 回归测试：沿用[总入口第二节](../README.md)的完整隔离测试命令，保留独立的 PostgreSQL 测试库、MongoDB 测试库、Redis 实例和专用测试桶，仅将测试目标 `tests` 换成 `tests.test_phase2_etl_migration`。不要使用指向 `myblog_dev` 的 MongoDB 配置运行此模块。

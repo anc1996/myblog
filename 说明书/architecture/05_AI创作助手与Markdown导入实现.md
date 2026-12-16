@@ -89,7 +89,9 @@
 ## 五、 核心验证方式
 
 ```bash
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test \
+MYBLOG_ENV_FILE=.env.test /root/.virtualenvs/myblog-wagtail811/bin/python -B manage.py test \
   tests.test_content_ai tests.test_markdown_import_ai tests.test_markdown_import_parser \
   tests.test_markdown_import_integration tests.test_userscript_importer --keepdb --noinput
 ```
+
+以上命令仅用于 AI 与 Markdown 导入模块的定向回归。运行全量测试时，统一使用[总入口第二节](../README.md)的完整隔离命令，不复用定向测试的 `--keepdb` 库。

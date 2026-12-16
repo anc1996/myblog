@@ -1,14 +1,13 @@
 # Project roles only. Provider credentials and the model catalog stay with the host.
 # New roles require a new session and a real smoke test before being called verified.
-# Antigravity-mapped Gemini/Claude models encode reasoning effort in the numeric suffix
-# (-1=low, -2=medium, -3=high, -4=xhigh) and do not accept reasoning_effort parameters.
-# GPT models keep native model_reasoning_effort.
+# Gemini models no longer use numeric suffixes and now use native model_reasoning_effort
+# (Claude models keep their own host rules). GPT models keep native model_reasoning_effort.
 model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 
 [agents]
 max_threads = 5
-default_subagent_model = "gemini-4-hydrogen-2"
+default_subagent_model = "gemini-4-hydrogen"
 
 [agents.pm]
 description = "需求收集、需求分析与定级、框架对比和可验证验收标准（gpt-6.2-sol / medium）"
@@ -23,17 +22,17 @@ description = "全项目整体方案设计与前后端方案高阶逻辑审核�
 config_file = "agents/astra.toml"
 
 [agents.neon]
-description = "前端设计与代码实现（gemini-4-neon-3=high）"
+description = "前端设计与代码实现（gemini-4-neon / high）"
 config_file = "agents/neon.toml"
 
 [agents.gemini]
-description = "只读检索、测试辅助、日志整理与文档辅助（gemini-4-hydrogen-2=medium）"
+description = "只读检索、测试辅助、日志整理与文档辅助（gemini-4-hydrogen / medium）"
 config_file = "agents/gemini.toml"
 
 [agents.runner]
-description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-4-hydrogen-1=low）"
+description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-4-hydrogen / low）"
 config_file = "agents/runner.toml"
 
 [agents.reviewer]
-description = "高风险实现后的代码与补丁独立审查（gemini-4-neon-2=medium，默认只读）"
+description = "高风险实现后的代码与补丁独立审查（gemini-4-neon / medium，默认只读）"
 config_file = "agents/reviewer.toml"

@@ -46,7 +46,7 @@
 
 ## 二、 常用验证命令速查（WSL2）
 
-本机升级验证使用独立环境 `myblog-wagtail811`。共享的 `wagtailblog-test` 仍为 Wagtail 8.0，仅用于旧版对照，不能代替 8.1.1 验收。
+本项目在 WSL2 中使用独立虚拟环境 `myblog-wagtail811` 进行日常开发、检查、测试及 Wagtail 8.1.1 升级验收。共享的 `wagtailblog-test` 仍为 Wagtail 8.0，仅用于旧版对照，不能代替当前项目验收。
 
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog
@@ -55,7 +55,7 @@ py=/root/.virtualenvs/myblog-wagtail811/bin/python
 MYBLOG_ENV_FILE=.env.test "$py" -B manage.py check
 ```
 
-全量测试包含旧站迁入（ETL）的隔离检查。`.env.test` 的 MongoDB 默认仍是 `myblog_dev`。先准备独立 Redis 实例与专用测试桶，设置下列 `QA_` 变量，再用新库名运行。不要复用生产或日常开发资源。
+各手册运行全量测试时统一使用本节命令。全量测试包含旧站迁入（ETL）的隔离检查。`.env.test` 的 MongoDB 默认仍是 `myblog_dev`。先准备独立 Redis 实例与专用测试桶，设置下列 `QA_` 变量，再用新库名运行。不要复用生产或日常开发资源。
 
 ```bash
 cd /mnt/f/openclaw/workspace/wagtail/myblog

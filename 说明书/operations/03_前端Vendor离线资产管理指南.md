@@ -47,15 +47,15 @@
 
 ```bash
 # 1. 按 vendor.lock.json 下载并校验提取所需文件（已存在且版本一致会自动跳过）
-/root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py sync
+/root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py sync
 
 # 2. 核对本地文件与锁文件是否完整一致（通过返回退出码 0）
-/root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py check
+/root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py check
 ```
 
 - **如果处于无外网的离线/内网环境**：先在有网机器把 `.tgz` 包放进某个目录（例如 `/tmp/vendor-cache/`，文件名为 `mermaid-11.17.2.tgz`、`katex-0.19.1.tgz`），然后加上 `--cache-dir` 参数：
   ```bash
-  /root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py sync --cache-dir /tmp/vendor-cache --force
+  /root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py sync --cache-dir /tmp/vendor-cache --force
   ```
 - **部署收集静态资源前**：直接运行一次 `python scripts/sync_vendor_assets.py sync && python scripts/sync_vendor_assets.py check`，再执行 `python manage.py collectstatic --noinput`，无需手工拷贝静态包。
 
@@ -68,13 +68,13 @@
 ### 第 1 步：预览升级信息（不改文件）
 
 ```bash
-/root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py upgrade mermaid 11.18.0 --dry-run
+/root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py upgrade mermaid 11.18.0 --dry-run
 ```
 
 ### 第 2 步：更新锁文件并同步到本地
 
 ```bash
-/root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py upgrade mermaid 11.18.0 --sync
+/root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py upgrade mermaid 11.18.0 --sync
 ```
 
 脚本会自动从 `registry.npmjs.org` 拉取新版本的下载链接与 `SHA-512` 校验和，写回 `myblog/static/vendor.lock.json`，然后立即校验并重新提取 `myblog/static/vendor/mermaid/`。
@@ -90,20 +90,21 @@
 
 ```bash
 # 1. 核对 vendor 完整性
-/root/anaconda3/envs/wagtailblog-test/bin/python scripts/sync_vendor_assets.py check
+/root/.virtualenvs/myblog-wagtail811/bin/python scripts/sync_vendor_assets.py check
 
 # 2. 跑生产静态资源收集演练（确认 CSS 字体和资源路径没报错）
 MYBLOG_ENV_FILE=.env.test DJANGO_SETTINGS_MODULE=myblog.settings.production \
   DJANGO_SECRET_KEY="prod-dry-run-secret-key-at-least-50-unique-chars-123456" \
   ALLOWED_HOSTS="localhost,127.0.0.1" \
   DJANGO_STATIC_ROOT=/tmp/myblog_collectstatic_check \
-  /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py collectstatic --dry-run --noinput
+  /root/.virtualenvs/myblog-wagtail811/bin/python -B manage.py collectstatic --dry-run --noinput
 
-# 3. 跑定向与全站测试（重点看 test_vendor_sync、test_embed_playback、test_admin_split_editors、test_s3_blocks、test_s4_table、test_p1_content_enhancements）
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test \
+# 3. 运行 Vendor 相关定向测试
+MYBLOG_ENV_FILE=.env.test /root/.virtualenvs/myblog-wagtail811/bin/python -B manage.py test \
   tests.test_vendor_sync tests.test_embed_playback tests.test_admin_split_editors --keepdb
-MYBLOG_ENV_FILE=.env.test /root/anaconda3/envs/wagtailblog-test/bin/python -B manage.py test tests --keepdb
 ```
+
+4. 按[总入口第二节](../README.md)的完整隔离命令运行全量测试，使用本轮新建的测试库、独立 Redis 实例和专用测试桶。全量测试不得复用定向测试的 `--keepdb` 库。
 
 然后启动开发服务器，用真实浏览器打开一篇包含 Mermaid 与 LaTeX 公式的文章，确认无控制台报错且放大、导出 SVG、全屏弹窗正常。
 

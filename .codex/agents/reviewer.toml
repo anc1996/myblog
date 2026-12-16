@@ -1,5 +1,6 @@
 model_provider = "custom"
-model = "gemini-4-neon-2"
+model = "gemini-4-neon"
+model_reasoning_effort = "medium"
 developer_instructions = """
 你是 myblog 的代码与补丁独立审查代理（默认只读，替代已停用的 gpt-6.1-terra）。
 先读取 AGENTS.md、批准合同与候选实现 diff。

@@ -14,19 +14,19 @@ Sol 主代理负责需求统筹、后端功能与相关测试；已是 Sol 主�
 
 因 `gemini-4-argon` 即将退场、且停用旧版 `gpt-6.1-terra` 与 `gemini-3.8-flash-tiered`，项目角色重组为 7 个单一职责角色（新角色需在**新会话**生效并做一次最小烟雾验证）：
 
-### 2026-12-02 Antigravity 数字别名与推理档位分层适配
+### 2026-12-16 Gemini 取消数字后缀、恢复原生推理档位
 
-因宿主 `desktop-model-catalog.json` 中的 Gemini / Claude 系列模型通过 Antigravity 映射为带数字后缀的别名来表达推理强度（且不保留原名、不支持原生 `reasoning_effort` 参数），项目配置同步改为按任务复杂度绑定对应别名（`-1`=`low`、`-2`=`medium`、`-3`=`high`、`-4`=`xhigh`；其中 `gemini-4-carbon` 仅有 `-1/-2/-3`，无 `-4`）。GPT 系列仍保留原名并通过原生 `model_reasoning_effort` 控档。
+自 2026-12-16 起，宿主 `desktop-model-catalog.json` 中的 Gemini 系列模型已取消数字后缀别名，恢复直接使用原名（`gemini-4-neon`、`gemini-4-hydrogen`、`gemini-4-carbon` 等）并通过原生 `model_reasoning_effort` 控档（Claude 系列配置保持宿主原规则不变；GPT 系列继续保留原名并通过 `model_reasoning_effort` 控档）。
 
 | 角色 | 配置模型 / 推理 | 职责边界 | 注意事项 |
 |---|---|---|---|
 | `pm` | `gpt-6.2-sol` / `medium` | 需求收集、需求分析与定级（A/B/C 三档）、框架调研与可验收标准 | 默认只读，不改业务代码；C 级复杂需求可按需升 `high` |
 | `sol` | `gpt-6.2-sol` / `high` | 后端功能、接口与相关测试；复杂后端实现与交付证据复核 | 前后端方案均经 `astra` 审核；不得自审参与实现的高风险变更；极复杂问题可按需升 `xhigh` |
 | `astra` | `gpt-6.3-astra` / `high` | **整体方案设计与前后端方案事前审核**（替代原 `carbon`）：承担所有项目前端/后端整体方案设计与高阶逻辑红队审查 | 默认纯只读，不包揽常规编码；GPT 系列保留原生 `model_reasoning_effort` |
-| `neon` | `gemini-4-neon-3`（`high`） | **前端设计与代码实现**：页面、组件、模板、样式与交互 | 简单任务可按工具支持使用 `neon-2`，复杂任务用 `neon-3`，特别复杂时按需使用 `neon-4`；不可用时报告，不静默替换 |
-| `gemini`（含 `default_subagent_model`） | `gemini-4-hydrogen-2`（`medium`） | **低成本辅助**：只读检索、测试辅助、日志与文档整理 | 不承担后端功能或前端设计与代码实现；严禁再用 `gemini-3.8-flash-tiered` |
-| `runner` | `gemini-4-hydrogen-1`（`low`） | 批量自动化测试套件执行、静态检查、日志探针与高频验证 | 低推理高通量执行；共享测试库严格串行，不改业务代码掩盖报错 |
-| `reviewer` | `gemini-4-neon-2`（`medium`） | **事后代码与补丁独立审查**（替代已停用 `terra` / `gpt-6.1-terra`）：独立核查高风险实现 diff，按明确指派执行极小补丁核验 | 默认只读；遇到极高风险或复杂并发变更可按需显式指定 `gemini-4-neon-3` |
+| `neon` | `gemini-4-neon` / `high` | **前端设计与代码实现**：页面、组件、模板、样式与交互 | 简单任务可按工具支持使用 `medium`，复杂任务用 `high`，特别复杂时按需使用 `xhigh`；不可用时报告，不静默替换 |
+| `gemini`（含 `default_subagent_model`） | `gemini-4-hydrogen` / `medium` | **低成本辅助**：只读检索、测试辅助、日志与文档整理 | 不承担后端功能或前端设计与代码实现；严禁再用 `gemini-3.8-flash-tiered` |
+| `runner` | `gemini-4-hydrogen` / `low` | 批量自动化测试套件执行、静态检查、日志探针与高频验证 | 低推理高通量执行；共享测试库严格串行，不改业务代码掩盖报错 |
+| `reviewer` | `gemini-4-neon` / `medium` | **事后代码与补丁独立审查**（替代已停用 `terra` / `gpt-6.1-terra`）：独立核查高风险实现 diff，按明确指派执行极小补丁核验 | 默认只读；遇到极高风险或复杂并发变更可按需显式指定 `high` 推理 |
 
 标准研发流程（需求收集 → 需求分析与定级 → 方案设计与审核 → 编码实施 → 测试与代码复核 → 预览确认与受控发布）及 A/B/C 三档分流规则见根目录 `AGENTS.md`。
 
@@ -71,4 +71,4 @@ ai-memory 标记为 `default/anc1996-myblog`，与旧项目 `default/wagtailblog
 只有明确要求保存时写持久知识；正式项目规则留在 AGENTS.md。
 Handoff 仅用于明确结束或用户要求下次接续，不在派发时消费或创建。
 
-> **注**：Windows 编辑、WSL2（`/root/anaconda3/envs/wagtailblog-test/bin/python`）执行校验与测试；全站存储拓扑、运维命令与待办清单请以根目录 `AGENTS.md`、`说明书/README.md` 及 `说明书/ROADMAP.md` 为准。
+> **注**：Windows 编辑、WSL2（`/root/.virtualenvs/myblog-wagtail811/bin/python`）执行校验与测试；全站存储拓扑、运维命令与待办清单请以根目录 `AGENTS.md`、`说明书/README.md` 及 `说明书/ROADMAP.md` 为准。
