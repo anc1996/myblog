@@ -223,6 +223,24 @@
     <div class="profile-author-card-main">
       <div class="profile-author-card-info">
         <h2 class="profile-section-title profile-author-card-title">
+          {% include "includes/_ui_icon.html" with name="user" %}
+          <span>公开会员主页</span>
+        </h2>
+        <p class="profile-meta">默认全部关闭；你可按需选择公开资料与最近署名文章，经预览并确认风险后再开启对外主页。</p>
+      </div>
+      <div class="profile-author-card-actions">
+        <a href="{% url 'identity:public_profile_settings' %}" class="identity-btn identity-btn--inline identity-btn--link">
+          <span>公开主页设置</span>
+          {% include "includes/_ui_icon.html" with name="chevron-right" %}
+        </a>
+      </div>
+    </div>
+  </div>
+
+  <div class="profile-card profile-author-card">
+    <div class="profile-author-card-main">
+      <div class="profile-author-card-info">
+        <h2 class="profile-section-title profile-author-card-title">
           {% include "includes/_ui_icon.html" with name="file-text" %}
           <span>专栏作者申请</span>
         </h2>

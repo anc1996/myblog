@@ -1,0 +1,63 @@
+{# 白名单公开会员展示片段：仅消费 PublicMemberDTO (member)，由公开页与预览页通过 `with member=public_member only` 共用。 #}
+<article class="public-member-card" aria-labelledby="public-member-heading">
+  <header class="public-member-hero">
+    <div class="public-member-avatar-wrap">
+      {% if member.avatar_url %}
+        <img src="{{ member.avatar_url }}"
+             alt="{{ member.display_name }} 的头像"
+             width="88"
+             height="88"
+             class="public-member-avatar"
+             decoding="async">
+      {% else %}
+        <span class="public-member-avatar-fallback" aria-hidden="true">
+          {% if member.display_name %}
+            {{ member.display_name|slice:":1"|upper }}
+          {% else %}
+            {% include "includes/_ui_icon.html" with name="user" %}
+          {% endif %}
+        </span>
+      {% endif %}
+    </div>
+
+    <div class="public-member-identity">
+      <h1 id="public-member-heading" class="public-member-name">{{ member.display_name }}</h1>
+      {% if member.bio %}
+        <p class="public-member-bio">{{ member.bio }}</p>
+      {% endif %}
+    </div>
+  </header>
+
+  {% if member.articles %}
+    <section class="public-member-articles" aria-labelledby="public-member-articles-heading">
+      <div class="public-member-articles-head">
+        <h2 id="public-member-articles-heading" class="public-member-section-title">
+          {% include "includes/_ui_icon.html" with name="file-text" %}
+          <span>最近署名文章</span>
+        </h2>
+        {% if member.author_url %}
+          <a href="{{ member.author_url }}" class="public-member-author-link">
+            <span>查看完整作者专栏</span>
+            {% include "includes/_ui_icon.html" with name="chevron-right" %}
+          </a>
+        {% endif %}
+      </div>
+
+      <ul class="public-member-article-list">
+        {% for article in member.articles %}
+          <li class="public-member-article-item">
+            <a href="{{ article.url }}" class="public-member-article-link">
+              <span class="public-member-article-title">{{ article.title }}</span>
+              {% if article.authored_on %}
+                <time class="public-member-article-date" datetime="{{ article.authored_on|date:'Y-m-d'|default:article.authored_on }}">
+                  {% include "includes/_ui_icon.html" with name="calendar" %}
+                  <span>{{ article.authored_on|date:"Y-m-d"|default:article.authored_on }}</span>
+                </time>
+              {% endif %}
+            </a>
+          </li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
+</article>

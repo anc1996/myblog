@@ -31,6 +31,7 @@ from discovery.eligibility import apply_public_eligibility_filter
 from discovery.facets import get_type_display_label
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchAuthor, PublishedSearchDocument
 from discovery.pagination import PageWindowExceededError, build_count_meta, build_pagination_payload
+from discovery.public_articles import PublicArticleDTO, public_article_candidates, resolve_public_articles
 from discovery.query import ContentQuery
 from discovery.registry import (
     get_author_enabled_type_keys,
@@ -49,6 +50,8 @@ DEFAULT_DETAIL_PAGE_SIZE = 20
 MAX_DETAIL_PAGE_SIZE = 50
 TRUE_VALUES = {"1", "true", "on", "yes"}
 ALLOWED_SORTS = {"relevance", "authored_desc", "authored_asc"}
+RECENT_PUBLIC_ARTICLE_LIMIT = 5
+RECENT_PUBLIC_ARTICLE_BATCH_SIZE = 10
 
 ROLE_FILTER_CHIPS = (
     ("all", "全部参与"),
@@ -118,6 +121,35 @@ def _get_site_eligible_author_docs(site: Site | None, site_today: date):
         authored_on__lte=site_today,
     )
     return apply_public_eligibility_filter(qs)
+
+
+def get_recent_public_articles_for_person(
+    *, request, site: Site, person_id: int,
+) -> tuple[PublicArticleDTO, ...]:
+    """逐批查找有当前正式署名、且可匿名访问的最近五篇文章。"""
+    recent = []
+    authored = PublishedSearchAuthor.objects.filter(document_id=OuterRef("pk"), person_id=person_id)
+    candidates = public_article_candidates(site=site, today=timezone.localdate()).filter(
+        Exists(authored), type_key__in=get_author_enabled_type_keys(),
+    ).order_by("-authored_on", "-page_id")
+
+    with _readonly_snapshot():
+        window = candidates
+        while True:
+            batch = list(window.values_list("authored_on", "page_id")[:RECENT_PUBLIC_ARTICLE_BATCH_SIZE])
+            if not batch:
+                break
+            articles = resolve_public_articles(request=request, page_ids=(page_id for _, page_id in batch))
+            for _, page_id in batch:
+                if page_id in articles:
+                    recent.append(articles[page_id])
+                    if len(recent) == RECENT_PUBLIC_ARTICLE_LIMIT:
+                        return tuple(recent)
+            if len(batch) < RECENT_PUBLIC_ARTICLE_BATCH_SIZE:
+                break
+            last_date, last_page_id = batch[-1]
+            window = candidates.filter(Q(authored_on__lt=last_date) | Q(authored_on=last_date, page_id__lt=last_page_id))
+    return tuple(recent)
 
 
 def _get_author_type_order() -> list[tuple[str, str, str]]:

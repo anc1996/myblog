@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block body_class %}template-member-public-profile-preview{% endblock %}
+{% block title %}公开会员主页预览{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/identity-auth.css' %}?v=20261216a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/member-public-profile.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+<section class="public-member-shell public-preview-shell" aria-label="公开会员主页预览">
+  <div class="public-preview-banner" role="status">
+    <span class="public-preview-banner-icon" aria-hidden="true">
+      {% include "includes/_ui_icon.html" with name="eye" %}
+    </span>
+    <div class="public-preview-banner-body">
+      <p class="public-preview-banner-title">
+        公开效果预览（当前尚未对外公开 / 仅本人可见）
+      </p>
+      <p class="public-preview-banner-desc">
+        下方区域即访客打开
+        {% if public_url %}
+          <code class="public-settings-url-code">{{ public_url }}</code>
+        {% elif public_member.profile_url %}
+          <code class="public-settings-url-code">{{ public_member.profile_url }}</code>
+        {% else %}
+          公开主页
+        {% endif %}
+        时将看到的实际白名单展示效果；点击底部确认按钮前，任何设置均不会保存生效。
+      </p>
+    </div>
+  </div>
+
+  <div class="public-preview-stage" aria-label="公开主页效果预览区">
+    {% include "identity/_public_member_content.html" with member=public_member only %}
+  </div>
+
+  <div class="public-preview-footer" role="region" aria-label="预览确认操作">
+    <a href="{{ settings_url }}" class="identity-btn-secondary identity-btn--link">返回修改设置</a>
+
+    {% if can_enable and confirm_payload %}
+      <form method="post" action="{{ settings_url }}" class="public-preview-confirm-form">
+        {% csrf_token %}
+        {% for field_name, field_value in confirm_payload.items %}
+          <input type="hidden" name="{{ field_name }}" value="{{ field_value }}">
+        {% endfor %}
+        <button type="submit" class="identity-btn identity-btn--inline">
+          确认按此预览开启 / 更新
+        </button>
+      </form>
+    {% else %}
+      <p class="public-preview-disabled-note">当前预览尚未满足开启条件，请返回设置页勾选用户名公开风险确认后再提交。</p>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,362 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block body_class %}template-member-public-profile-settings{% endblock %}
+{% block title %}公开会员主页设置{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/identity-auth.css' %}?v=20261216a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/member-public-profile.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+<section class="public-settings-shell" aria-labelledby="public-settings-title">
+  <header class="public-settings-header">
+    <nav class="author-apply-breadcrumb" aria-label="页面导航">
+      <a href="{% url 'identity:profile' %}" class="author-apply-back-link">返回个人中心</a>
+      {% if site %}
+        <span class="author-apply-site-sep" aria-hidden="true">/</span>
+        <span class="author-apply-site-name">当前站点：{{ site.site_name|default:site.hostname }}</span>
+      {% endif %}
+    </nav>
+    <h1 id="public-settings-title" class="public-settings-title">公开会员主页设置</h1>
+    <p class="public-settings-subtitle">默认全部关闭；你可以按白名单自主勾选公开展示的个人资料与最近署名文章，并在预览确认后开启。</p>
+  </header>
+
+  {% if messages %}
+    <div class="public-settings-alerts" role="region" aria-label="操作提示">
+      {% for message in messages %}
+        <div class="identity-alert {% if 'error' in message.tags %}identity-alert-error{% elif 'warning' in message.tags %}identity-alert-warning{% else %}identity-alert-success{% endif %}" role="status">
+          {{ message }}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {% if conflict_error %}
+    <div class="identity-alert identity-alert-error public-settings-conflict" role="alert">
+      {% if conflict_error == True %}
+        公开主页设置已在其他标签页或请求中更新，当前页面已同步为最新状态，请核对后重新提交。
+      {% else %}
+        {{ conflict_error }}
+      {% endif %}
+    </div>
+  {% endif %}
+
+  {% if state.consent_stale_username %}
+    <div class="identity-alert identity-alert-warning" role="alert">
+      检测到你的登录用户名已变更，原公开授权已自动失效，当前公开主页已暂停访问。如需继续公开，请核对新网址并重新确认保存。
+    </div>
+  {% endif %}
+
+  {% if state.consent_stale_person %}
+    <div class="identity-alert identity-alert-warning" role="alert">
+      检测到你的署名人物关联已发生变更，最近署名文章展示已自动暂停。如需公开当前人物的署名文章，请核对后重新保存确认。
+    </div>
+  {% endif %}
+
+  {% if not state.username_eligible %}
+    <div class="identity-alert identity-alert-error" role="alert">
+      当前登录用户名暂不支持开启公开会员主页{% if state.username_ineligible_reason %}：{{ state.username_ineligible_reason }}{% else %}，请联系管理员协助处理。{% endif %}
+    </div>
+  {% endif %}
+
+  <div class="public-settings-layout">
+    <div class="public-settings-main">
+      <div class="public-settings-status {% if state.is_enabled and not state.consent_stale_username %}public-settings-status--enabled{% elif state.is_enabled and state.consent_stale_username %}public-settings-status--paused{% else %}public-settings-status--closed{% endif %}"
+           role="region"
+           aria-label="当前公开状态">
+        <div class="public-settings-status-head">
+          <span class="public-settings-status-icon" aria-hidden="true">
+            {% if state.is_enabled and not state.consent_stale_username %}
+              {% include "includes/_ui_icon.html" with name="check" %}
+            {% elif state.is_enabled and state.consent_stale_username %}
+              {% include "includes/_ui_icon.html" with name="megaphone" %}
+            {% else %}
+              {% include "includes/_ui_icon.html" with name="lock" %}
+            {% endif %}
+          </span>
+          <div class="public-settings-status-titles">
+            <span class="public-settings-badge {% if state.is_enabled and not state.consent_stale_username %}public-settings-badge--enabled{% elif state.is_enabled and state.consent_stale_username %}public-settings-badge--paused{% else %}public-settings-badge--closed{% endif %}">
+              {% if state.is_enabled and not state.consent_stale_username %}
+                已开启公开
+              {% elif state.is_enabled and state.consent_stale_username %}
+                授权已暂停（用户名已变更）
+              {% else %}
+                未开启（默认关闭）
+              {% endif %}
+            </span>
+            <h2 class="public-settings-status-heading">
+              {% if state.is_enabled and not state.consent_stale_username %}
+                当前站点的公开会员主页正在对外展示
+              {% elif state.is_enabled and state.consent_stale_username %}
+                公开访问已因用户名变更而暂停，重新确认前不会对外展示
+              {% else %}
+                当前站点的公开会员主页尚未开启
+              {% endif %}
+            </h2>
+          </div>
+        </div>
+
+        {% if state.is_enabled and not state.consent_stale_username and state.public_url %}
+          <div class="public-settings-url-row">
+            <div class="public-settings-url-info">
+              <span class="public-settings-url-label">公开主页地址</span>
+              <a href="{{ state.public_url }}" class="public-settings-url-link">{{ state.public_url }}</a>
+            </div>
+            <a href="{{ state.public_url }}" class="identity-btn-secondary identity-btn--link">
+              {% include "includes/_ui_icon.html" with name="eye" %}
+              <span>访问公开主页</span>
+            </a>
+          </div>
+        {% elif state.is_enabled and state.consent_stale_username %}
+          <p class="public-settings-status-desc">
+            请核对当前公开网址
+            {% if state.public_url %}
+              <code class="public-settings-url-code">{{ state.public_url }}</code>
+            {% else %}
+              <code class="public-settings-url-code">/u/{{ state.username }}/</code>
+            {% endif %}
+            并勾选下方风险确认后重新保存，或直接关闭公开主页。
+          </p>
+        {% else %}
+          <p class="public-settings-status-desc">
+            未开启时，公开网址
+            {% if state.public_url %}
+              <code class="public-settings-url-code">{{ state.public_url }}</code>
+            {% else %}
+              <code class="public-settings-url-code">/u/{{ state.username }}/</code>
+            {% endif %}
+            将统一返回 404，不会暴露账号是否存在。
+          </p>
+        {% endif %}
+      </div>
+
+      <div class="public-settings-risk-box" role="note" aria-label="公开网址风险提示">
+        <span class="public-settings-risk-icon" aria-hidden="true">
+          {% include "includes/_ui_icon.html" with name="megaphone" %}
+        </span>
+        <div class="public-settings-risk-body">
+          <h2 class="public-settings-risk-title">公开风险提示</h2>
+          <p class="public-settings-risk-text">
+            开启后，你的登录用户名将出现在公开网址
+            <code class="public-settings-url-code">{{ state.public_url|default:"/u/<用户名>/" }}</code>
+            中，关闭后仅影响本站后续访问，无法撤回此前已被保存的页面内容。
+          </p>
+        </div>
+      </div>
+
+      <div class="profile-card public-settings-form-card">
+        <h2 class="profile-section-title">白名单公开选项</h2>
+
+        {% if form.non_field_errors %}
+          <div class="identity-alert identity-alert-error" role="alert">
+            <ul class="identity-error-list identity-error-list--flush">
+              {% for err in form.non_field_errors %}<li>{{ err }}</li>{% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+
+        <form method="post" action="{{ settings_url }}" class="identity-form public-settings-form" novalidate>
+          {% csrf_token %}
+          <input type="hidden" name="expected_updated_at" value="{{ state.expected_updated_at }}">
+
+          <fieldset class="public-settings-fieldset" {% if not state.username_eligible %}disabled{% endif %}>
+            <legend class="sr-only">选择要在公开主页中展示的资料项</legend>
+
+            <div class="public-settings-option-list">
+              <div class="public-settings-option">
+                <label class="public-settings-check-row" for="{{ form.show_nickname.id_for_label }}">
+                  <span class="public-settings-check-input">{{ form.show_nickname }}</span>
+                  <span class="public-settings-check-content">
+                    <span class="public-settings-option-title">{{ form.show_nickname.label|default:"公开展示昵称" }}</span>
+                    <span class="public-settings-option-desc">
+                      {% if form.show_nickname.help_text %}
+                        {{ form.show_nickname.help_text }}
+                      {% else %}
+                        勾选后对外展示你在个人中心设置的展示昵称；未勾选时仅按系统默认规则显示公开称呼。
+                      {% endif %}
+                    </span>
+                  </span>
+                </label>
+                {% if form.show_nickname.errors %}
+                  <ul class="identity-error-list public-settings-field-errors">
+                    {% for err in form.show_nickname.errors %}<li>{{ err }}</li>{% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+
+              <div class="public-settings-option">
+                <label class="public-settings-check-row" for="{{ form.show_avatar.id_for_label }}">
+                  <span class="public-settings-check-input">{{ form.show_avatar }}</span>
+                  <span class="public-settings-check-content">
+                    <span class="public-settings-option-title">{{ form.show_avatar.label|default:"公开展示头像" }}</span>
+                    <span class="public-settings-option-desc">
+                      {% if form.show_avatar.help_text %}
+                        {{ form.show_avatar.help_text }}
+                      {% else %}
+                        勾选后对外展示你的受控会员头像；未勾选或未上传头像时仅显示单色占位。
+                      {% endif %}
+                    </span>
+                    {% if not state.has_avatar %}
+                      <span class="public-settings-option-note">当前尚未上传头像，可在个人中心上传后自动生效。</span>
+                    {% endif %}
+                  </span>
+                </label>
+                {% if form.show_avatar.errors %}
+                  <ul class="identity-error-list public-settings-field-errors">
+                    {% for err in form.show_avatar.errors %}<li>{{ err }}</li>{% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+
+              <div class="public-settings-option">
+                <label class="public-settings-check-row" for="{{ form.show_bio.id_for_label }}">
+                  <span class="public-settings-check-input">{{ form.show_bio }}</span>
+                  <span class="public-settings-check-content">
+                    <span class="public-settings-option-title">{{ form.show_bio.label|default:"公开展示个人简介" }}</span>
+                    <span class="public-settings-option-desc">
+                      {% if form.show_bio.help_text %}
+                        {{ form.show_bio.help_text }}
+                      {% else %}
+                        以纯文本安全转义展示你在个人中心填写的简介内容。
+                      {% endif %}
+                    </span>
+                    {% if not state.has_bio %}
+                      <span class="public-settings-option-note">当前尚未填写个人简介，可在个人中心补充后自动生效。</span>
+                    {% endif %}
+                  </span>
+                </label>
+                {% if form.show_bio.errors %}
+                  <ul class="identity-error-list public-settings-field-errors">
+                    {% for err in form.show_bio.errors %}<li>{{ err }}</li>{% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+
+              <div class="public-settings-option {% if not state.has_linked_person %}is-disabled{% endif %}">
+                <label class="public-settings-check-row" for="{{ form.show_articles.id_for_label|default:'id_show_articles' }}">
+                  <span class="public-settings-check-input">
+                    {% if state.has_linked_person %}
+                      {{ form.show_articles }}
+                    {% else %}
+                      <input type="checkbox"
+                             id="{{ form.show_articles.id_for_label|default:'id_show_articles' }}"
+                             name="show_articles"
+                             disabled
+                             aria-disabled="true">
+                    {% endif %}
+                  </span>
+                  <span class="public-settings-check-content">
+                    <span class="public-settings-option-title">{{ form.show_articles.label|default:"展示最近 5 篇署名文章" }}</span>
+                    {% if state.has_linked_person %}
+                      <span class="public-settings-option-desc">
+                        {% if form.show_articles.help_text %}
+                          {{ form.show_articles.help_text }}
+                        {% else %}
+                          仅展示当前站点中已公开且允许访问的最近 5 篇署名文章，并提供完整作者专栏链接。
+                        {% endif %}
+                      </span>
+                      {% if state.person_name %}
+                        <span class="public-settings-option-note">当前关联署名人物：{{ state.person_name }}</span>
+                      {% endif %}
+                    {% else %}
+                      <span class="public-settings-option-note">由管理员关联署名人物后可开启</span>
+                    {% endif %}
+                  </span>
+                </label>
+                {% if form.show_articles.errors %}
+                  <ul class="identity-error-list public-settings-field-errors">
+                    {% for err in form.show_articles.errors %}<li>{{ err }}</li>{% endfor %}
+                  </ul>
+                {% endif %}
+              </div>
+            </div>
+
+            <div class="public-settings-confirm-box">
+              <label class="public-settings-check-row" for="{{ form.confirm_username_public.id_for_label }}">
+                <span class="public-settings-check-input">{{ form.confirm_username_public }}</span>
+                <span class="public-settings-check-content">
+                  <span class="public-settings-option-title">
+                    {{ form.confirm_username_public.label|default:"我已知晓并确认：开启后登录用户名将出现在公开网址中" }}
+                  </span>
+                  <span class="public-settings-option-desc">
+                    {% if form.confirm_username_public.help_text %}
+                      {{ form.confirm_username_public.help_text }}
+                    {% else %}
+                      开启或更新公开主页前必须勾选本项确认。
+                    {% endif %}
+                  </span>
+                </span>
+              </label>
+              {% if form.confirm_username_public.errors %}
+                <ul class="identity-error-list public-settings-field-errors">
+                  {% for err in form.confirm_username_public.errors %}<li>{{ err }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+          </fieldset>
+
+          <div class="public-settings-actions">
+            <button type="submit"
+                    class="identity-btn identity-btn--inline"
+                    {% if not state.username_eligible %}disabled{% endif %}>
+              {% if state.is_enabled %}保存并更新公开主页{% else %}保存并开启公开主页{% endif %}
+            </button>
+            <button type="submit"
+                    formaction="{{ preview_url }}"
+                    class="identity-btn-secondary public-settings-preview-btn"
+                    {% if not state.username_eligible %}disabled{% endif %}>
+              {% include "includes/_ui_icon.html" with name="eye" %}
+              <span>预览公开主页</span>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      {% if state.is_enabled %}
+        <div class="profile-card public-settings-danger-card" role="region" aria-labelledby="public-settings-disable-title">
+          <div class="public-settings-danger-main">
+            <div class="public-settings-danger-info">
+              <h2 id="public-settings-disable-title" class="profile-section-title">关闭公开主页</h2>
+              <p class="public-settings-danger-desc">
+                关闭后将立即清除当前站点的公开授权与展示选项，公开网址将立即返回 404；关闭后仅影响本站后续访问，无法撤回此前已被保存的页面内容。
+              </p>
+            </div>
+            <form method="post" action="{{ settings_url }}" class="public-settings-disable-form">
+              {% csrf_token %}
+              <input type="hidden" name="action" value="disable">
+              <input type="hidden" name="expected_updated_at" value="{{ state.expected_updated_at }}">
+              <button type="submit" class="public-settings-btn-danger">关闭公开主页</button>
+            </form>
+          </div>
+        </div>
+      {% endif %}
+    </div>
+
+    <aside class="public-settings-aside" aria-label="隐私与边界说明">
+      <div class="author-apply-guide">
+        <h2 class="author-apply-guide-title">隐私隔离与边界说明</h2>
+        <ul class="public-settings-guide-list">
+          <li>
+            <strong>严格白名单输出</strong>
+            <p>公开页绝不展示邮箱、账号权限、会员身份、作者申请状态或个人评论记录。</p>
+          </li>
+          <li>
+            <strong>单站点独立生效</strong>
+            <p>公开授权仅对当前站点生效，不会自动同步到其他站点。</p>
+          </li>
+          <li>
+            <strong>变更自动保护</strong>
+            <p>若登录用户名变更、账号停用或关联署名人物改绑，原公开授权会自动失效，防止误曝光。</p>
+          </li>
+        </ul>
+      </div>
+      <p class="profile-bottom-notice">
+        如需修改展示昵称、个人简介或上传头像，请前往
+        <a href="{% url 'identity:profile' %}" class="author-apply-back-link">个人中心</a>。
+      </p>
+    </aside>
+  </div>
+</section>
+{% endblock %}

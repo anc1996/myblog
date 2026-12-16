@@ -146,6 +146,35 @@ class MemberProfile(models.Model):
         return f"MemberProfile({self.user.username}, epoch={self.session_epoch})"
 
 
+class MemberPublicProfile(models.Model):
+    """会员本人对单个站点的公开授权。"""
+
+    site = models.ForeignKey("wagtailcore.Site", on_delete=models.CASCADE, related_name="+")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="public_profiles")
+    is_enabled = models.BooleanField(default=False)
+    show_nickname = models.BooleanField(default=False)
+    show_avatar = models.BooleanField(default=False)
+    show_bio = models.BooleanField(default=False)
+    show_articles = models.BooleanField(default=False)
+    consented_username = models.CharField(max_length=150, default="", blank=True)
+    consented_person_id = models.BigIntegerField(null=True, blank=True)
+    enabled_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["site", "user"], name="uniq_member_public_profile"),
+            models.CheckConstraint(
+                condition=Q(is_enabled=False) | (~Q(consented_username="") & Q(enabled_at__isnull=False)),
+                name="member_public_consent_valid",
+            ),
+            models.CheckConstraint(
+                condition=Q(show_articles=False) | Q(consented_person_id__isnull=False),
+                name="member_public_author_valid",
+            ),
+        ]
+
+
 class AvatarPurgeTask(models.Model):
     """
     独立头像物理清理任务表（不依赖 User 级联外键）。

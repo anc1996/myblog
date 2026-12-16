@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block body_class %}template-member-public-profile{% endblock %}
+{% block title %}{{ public_member.display_name }} - 会员主页{% endblock %}
+{% block og_title %}{{ public_member.display_name }}{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/member-public-profile.css' %}?v=20261216a">
+{% endblock %}
+
+{% block content %}
+<section class="public-member-shell" aria-label="公开会员主页">
+  {% include "identity/_public_member_content.html" with member=public_member only %}
+</section>
+{% endblock %}
