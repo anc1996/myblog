@@ -897,10 +897,12 @@ test("reading-center 严禁 innerHTML，安全转义接口标题、拦截危险 
     const items = contContainer.querySelectorAll("li");
     assert.equal(items.length, 3);
 
-    // 第 1 条：安全链接 ?resume=1，恶意标题只做 textContent
+    // 第 1 条：同版本安全链接 ?resume=1，日期使用「成文于」，恶意标题只做 textContent
     const link10 = items[0].querySelector("a");
     assert.equal(link10.getAttribute("href"), "/blog/safe-10/?resume=1");
     assert.equal(link10.textContent, "<img src=x onerror=alert(1)>");
+    assert.match(items[0].textContent, /成文于 2026-12-01/);
+    assert.doesNotMatch(items[0].textContent, /发布于/);
 
     // 第 2 条：危险协议 URL 被拦截，按不可用安全清理渲染，无 <a> 链接
     assert.equal(items[1].querySelector("a"), null);
@@ -911,10 +913,11 @@ test("reading-center 严禁 innerHTML，安全转义接口标题、拦截危险 
     assert.match(items[2].textContent, /编号 #30/);
     assert.ok(items[2].querySelector('[data-reading-remove-progress="30"]'));
 
-    // 2. 待复习列表：按文章分组 + 版本更新警示 + #review=<encoded_key>
+    // 2. 待复习列表：按文章分组 + 旧版本降级为新版原文（无旧 #review=）+ 同版本生成带 &rev= 跳题链接
     const revContainer = new MockNode("div", tracker);
     const reviewItems = [
-        { page_id: 10, revision_id: 4, question_key: "q1:blk-a:2:0", marked_at: "2026-12-16T08:00:00.000Z" },
+        { page_id: 10, revision_id: 4, question_key: "q1:blk-a:2:0", label: "习题 12", marked_at: "2026-12-16T08:00:00.000Z" },
+        { page_id: 10, revision_id: 5, question_key: "q1:blk-a:3:0", label: "习题 14", marked_at: "2026-12-16T09:00:00.000Z" },
         { page_id: 30, revision_id: 2, question_key: "q1:blk-b:1:1", marked_at: "2026-12-16T07:00:00.000Z" },
     ];
     ReadingCenter.renderReviewList(doc, revContainer, reviewItems, resolvedMap, {}, win);
@@ -924,10 +927,20 @@ test("reading-center 严禁 innerHTML，安全转义接口标题、拦截危险 
     assert.ok(staleWarn, "revision_id 变更应显示原文更新提示");
     assert.match(staleWarn.textContent, /原文已更新/);
 
-    const goLinks = revContainer.querySelectorAll("a");
-    const reviewLink = goLinks.find((a) => (a.getAttribute("href") || "").includes("#review="));
+    const revRows = revContainer.querySelectorAll("li");
+    // 旧版 rev=4：不得带 #review= 或 ?resume=1，降级为打开新版原文
+    const oldRow = revRows.find((li) => li.getAttribute("data-revision-id") === "4");
+    assert.ok(oldRow);
+    const oldActionLink = oldRow.querySelector("a");
+    assert.equal(oldActionLink.getAttribute("href"), "/blog/safe-10/");
+    assert.equal(oldActionLink.textContent, "查看新版原文");
+
+    // 同版本 rev=5：带 &rev=5 的跳题链接
+    const curRow = revRows.find((li) => li.getAttribute("data-revision-id") === "5");
+    assert.ok(curRow);
+    const reviewLink = curRow.querySelector("a");
     assert.ok(reviewLink);
-    assert.equal(reviewLink.getAttribute("href"), "/blog/safe-10/#review=q1%3Ablk-a%3A2%3A0");
+    assert.equal(reviewLink.getAttribute("href"), "/blog/safe-10/#review=q1%3Ablk-a%3A3%3A0&rev=5");
 });
 
 test("reading-center 独立清除：只清目标键，绝不调用 localStorage.clear() 也不影响其他键", async () => {
@@ -1003,6 +1016,7 @@ test("reading-center 独立清除：只清目标键，绝不调用 localStorage.
     assert.equal(storage.getItem("myblog:detail-read:v1:1"), JSON.stringify([999]));
 
     // 清除本机复习标记：只删 reviews，仍不调用 localStorage.clear()
+    await ctrl.refreshReviewPanel();
     clearRevBtn.dispatchEvent({ type: "click" });
     assert.equal(storage.clearCalled, 0);
     assert.equal(store.listReviews(1).items.length, 0);

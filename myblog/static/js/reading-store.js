@@ -16,6 +16,7 @@
     var MAX_REVIEW_ITEMS = 1000;
     var MAX_ANCHOR_LENGTH = 128;
     var MAX_QUESTION_KEY_LENGTH = 128;
+    var MAX_REVIEW_LABEL_LENGTH = 24;
 
     var KEY_PREFIXES = {
         prefs: "myblog:reading-prefs:v1:",
@@ -25,6 +26,8 @@
 
     var SAFE_KEY_RE = /^[^\s\x00-\x1f\x7f]+$/;
     var CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+    // 严格白名单：仅允许解析出的固定题号样式（数字 1~6 位，不含题干/答案/任意文本）
+    var REVIEW_LABEL_WHITELIST_RE = /^(?:(?:习题|例题) (?=\d{1,6}$)0*[1-9]\d*|(?:阅读材料 · )?小题（(?=\d{1,6}）$)0*[1-9]\d*）)$/;
 
     function parsePositiveInt(raw) {
         if (raw === null || raw === undefined || raw === "") return null;
@@ -69,6 +72,18 @@
         var trimmed = raw.trim();
         if (!trimmed || trimmed.length > MAX_QUESTION_KEY_LENGTH || !SAFE_KEY_RE.test(trimmed)) {
             return null;
+        }
+        return trimmed;
+    }
+
+    function normalizeReviewLabel(raw) {
+        if (typeof raw !== "string") return "";
+        var trimmed = raw.trim();
+        if (!trimmed || trimmed.length > MAX_REVIEW_LABEL_LENGTH || CONTROL_CHAR_RE.test(trimmed)) {
+            return "";
+        }
+        if (!REVIEW_LABEL_WHITELIST_RE.test(trimmed)) {
+            return "";
         }
         return trimmed;
     }
@@ -133,12 +148,16 @@
     }
 
     function cloneReviewItem(item) {
-        return {
+        var cloned = {
             page_id: item.page_id,
             revision_id: item.revision_id,
             question_key: item.question_key,
             marked_at: item.marked_at
         };
+        if (item.label) {
+            cloned.label = item.label;
+        }
+        return cloned;
     }
 
     function validateEnvelope(raw) {
@@ -259,12 +278,18 @@
             if (typeof entry.marked_at !== "string" || Number.isNaN(Date.parse(entry.marked_at))) {
                 return { ok: false, reason: "corrupt_data" };
             }
-            cleanItems.push({
+            var cleanItem = {
                 page_id: pid,
                 revision_id: revId,
                 question_key: qKey,
                 marked_at: entry.marked_at
-            });
+            };
+            // 非法可选 label（含非字符串）一律安全忽略，不破坏旧版或既有记录读取
+            var safeLabel = normalizeReviewLabel(entry.label);
+            if (safeLabel) {
+                cleanItem.label = safeLabel;
+            }
+            cleanItems.push(cleanItem);
         }
         return { ok: true, data: { version: SCHEMA_VERSION, items: cleanItems } };
     }
@@ -713,7 +738,7 @@
                 };
             }
 
-            // 严格白名单：绝不保存题干、答案、标题、URL 或用户信息
+            // 严格白名单：仅保存编号与可选白名单题号，绝不保存题干、答案、标题、URL 或用户信息
             var savedEntry = {
                 page_id: pid,
                 revision_id: revId,
@@ -721,6 +746,14 @@
                 marked_at: normalizeTimestamp(entry.marked_at, clockFn)
             };
             var existed = existingIdx !== -1;
+            var safeLabel = normalizeReviewLabel(entry.label);
+            if (!safeLabel && existed && items[existingIdx].label) {
+                // 重复标记未提供有效 label 时保留既有合法白名单题号
+                safeLabel = normalizeReviewLabel(items[existingIdx].label);
+            }
+            if (safeLabel) {
+                savedEntry.label = safeLabel;
+            }
             if (existed) {
                 items[existingIdx] = savedEntry;
             } else {
@@ -871,9 +904,11 @@
             SCHEMA_VERSION: SCHEMA_VERSION,
             LIMITS: {
                 MAX_PROGRESS_ITEMS: MAX_PROGRESS_ITEMS,
-                MAX_REVIEW_ITEMS: MAX_REVIEW_ITEMS
+                MAX_REVIEW_ITEMS: MAX_REVIEW_ITEMS,
+                MAX_REVIEW_LABEL_LENGTH: MAX_REVIEW_LABEL_LENGTH
             },
             getKey: buildKey,
+            normalizeReviewLabel: normalizeReviewLabel,
             getPreferences: getPreferences,
             setAutoRecord: setAutoRecord,
             getProgress: getProgress,

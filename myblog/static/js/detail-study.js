@@ -38,12 +38,56 @@
     var QUESTION_LABEL_ONLY_RE = /^(习题|例题)$/;
     var MATERIAL_LABEL_RE = /^阅读材料(?:\s*(?:\d+|[一二三四五六七八九十]+|[（(][一二三四五六七八九十\d]+[）)]))?[：:、.．]?$/;
     var SUBQUESTION_LABEL_RE = /^[（(]\s*(\d+)\s*[）)]/;
+    var STRICT_POS_INT_RE = /^[1-9]\d*$/;
+    var SVG_NS = "http://www.w3.org/2000/svg";
 
-    var STAR_ICON_SVG =
-        '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
-        'stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="ui-icon">' +
-        '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>' +
-        "</svg>";
+    var fallbackReadingStore = null;
+    if (typeof module !== "undefined" && module.exports && typeof require === "function") {
+        try {
+            fallbackReadingStore = require("./reading-store.js");
+        } catch (_err) {
+            fallbackReadingStore = null;
+        }
+    }
+
+    /**
+     * 统一复用 reading-store.js 的白名单题号校验，避免多处复制正则；
+     * 若存储模块未加载则 fail-closed 返回空串，确保绝不放行任意文本。
+     */
+    function normalizeReviewLabel(raw, store) {
+        var candidateStore = store || (root && root.MyBlogReadingStore) || fallbackReadingStore;
+        if (candidateStore && typeof candidateStore.normalizeReviewLabel === "function") {
+            return candidateStore.normalizeReviewLabel(raw);
+        }
+        return "";
+    }
+
+    function createStarIconNode(doc, shellEl) {
+        if (shellEl && typeof shellEl.querySelector === "function") {
+            var tpl = shellEl.querySelector("template[data-study-review-icon-template]");
+            if (tpl && tpl.content && typeof tpl.content.cloneNode === "function") {
+                return tpl.content.cloneNode(true);
+            }
+        }
+        if (doc && typeof doc.createElementNS === "function") {
+            var svg = doc.createElementNS(SVG_NS, "svg");
+            svg.setAttribute("width", "15");
+            svg.setAttribute("height", "15");
+            svg.setAttribute("viewBox", "0 0 24 24");
+            svg.setAttribute("fill", "none");
+            svg.setAttribute("stroke", "currentColor");
+            svg.setAttribute("stroke-width", "1.75");
+            svg.setAttribute("stroke-linecap", "round");
+            svg.setAttribute("stroke-linejoin", "round");
+            svg.setAttribute("aria-hidden", "true");
+            svg.setAttribute("class", "ui-icon");
+            var poly = doc.createElementNS(SVG_NS, "polygon");
+            poly.setAttribute("points", "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2");
+            svg.appendChild(poly);
+            return svg;
+        }
+        return null;
+    }
 
     function parsePositiveInt(raw) {
         if (raw === null || raw === undefined || raw === "") return null;
@@ -189,7 +233,7 @@
         return null;
     }
 
-    function parseStemParagraph(el) {
+    function parseStemParagraph(el, store) {
         if (!el || el.nodeType !== 1) return null;
         var tag = el.tagName ? el.tagName.toUpperCase() : "";
         if (tag !== "P") return null;
@@ -206,11 +250,12 @@
         if (QUESTION_LABEL_ONLY_RE.test(strongText)) {
             var fullMatch = fullText.match(QUESTION_FULL_RE);
             if (fullMatch) {
+                var candidateFull = normalizeReviewLabel(fullMatch[1] + " " + fullMatch[2], store);
                 return {
                     kind: "question",
                     labelType: fullMatch[1],
                     number: fullMatch[2],
-                    displayLabel: fullMatch[1] + " " + fullMatch[2]
+                    displayLabel: candidateFull
                 };
             }
             return null;
@@ -218,11 +263,12 @@
 
         var strongQuestionMatch = strongText.match(QUESTION_FULL_RE);
         if (strongQuestionMatch) {
+            var candidateStrong = normalizeReviewLabel(strongQuestionMatch[1] + " " + strongQuestionMatch[2], store);
             return {
                 kind: "question",
                 labelType: strongQuestionMatch[1],
                 number: strongQuestionMatch[2],
-                displayLabel: strongQuestionMatch[1] + " " + strongQuestionMatch[2]
+                displayLabel: candidateStrong
             };
         }
 
@@ -235,7 +281,7 @@
             return {
                 kind: "subquestion",
                 number: subMatch[1],
-                displayLabel: "小题 (" + subMatch[1] + ")"
+                displayLabel: normalizeReviewLabel("小题（" + subMatch[1] + "）", store)
             };
         }
 
@@ -290,7 +336,7 @@
         return list;
     }
 
-    function scanQuestions(shellEl, blockquotesApi) {
+    function scanQuestions(shellEl, blockquotesApi, store) {
         if (!shellEl || typeof shellEl.querySelector !== "function") return [];
         var articleStart = shellEl.querySelector("#article-start");
         if (!articleStart) return [];
@@ -336,7 +382,7 @@
                     if (pendingStem && isCanonicalAnswerWrapper(child, answerSet)) {
                         if (!activeGroup) {
                             groupOrdinal += 1;
-                            activeGroup = { kind: "question", ordinal: groupOrdinal, subCount: 0 };
+                            activeGroup = { kind: "question", ordinal: groupOrdinal, subCount: 0, hasMaterial: false };
                         } else if (activeGroup.ordinal === null) {
                             groupOrdinal += 1;
                             activeGroup.ordinal = groupOrdinal;
@@ -349,12 +395,19 @@
                         }
 
                         var questionKey = "q1:" + blockKey + ":" + activeGroup.ordinal + ":" + subOrdinal;
+                        var storeLabel = normalizeReviewLabel(pendingStem.displayLabel, store);
+                        var uiLabel = storeLabel || (
+                            subOrdinal > 0
+                                ? "小题（" + subOrdinal + "）"
+                                : "第 " + activeGroup.ordinal + " 题"
+                        );
                         results.push({
                             questionKey: questionKey,
                             blockKey: blockKey,
                             questionOrdinal: activeGroup.ordinal,
                             subquestionOrdinal: subOrdinal,
-                            label: pendingStem.displayLabel,
+                            label: uiLabel,
+                            storeLabel: storeLabel,
                             stemEl: pendingStem.el,
                             stemNodes: pendingStem.nodes.slice(),
                             answerWrapper: child
@@ -372,10 +425,10 @@
                     continue;
                 }
 
-                var stemInfo = parseStemParagraph(child);
+                var stemInfo = parseStemParagraph(child, store);
                 if (stemInfo) {
                     if (stemInfo.kind === "question") {
-                        activeGroup = { kind: "question", ordinal: null, subCount: 0 };
+                        activeGroup = { kind: "question", ordinal: null, subCount: 0, hasMaterial: false };
                         pendingStem = {
                             el: child,
                             nodes: [child],
@@ -386,18 +439,23 @@
                     }
                     if (stemInfo.kind === "material") {
                         if (!activeGroup || activeGroup.kind !== "question" || activeGroup.subCount > 0) {
-                            activeGroup = { kind: "material", ordinal: null, subCount: 0 };
+                            activeGroup = { kind: "material", ordinal: null, subCount: 0, hasMaterial: true };
+                        } else {
+                            activeGroup.hasMaterial = true;
                         }
                         pendingStem = null;
                         continue;
                     }
                     if (stemInfo.kind === "subquestion") {
                         if (activeGroup) {
+                            var subLabelCandidate = (activeGroup.kind === "material" || activeGroup.hasMaterial)
+                                ? normalizeReviewLabel("阅读材料 · 小题（" + stemInfo.number + "）", store)
+                                : normalizeReviewLabel("小题（" + stemInfo.number + "）", store);
                             pendingStem = {
                                 el: child,
                                 nodes: [child],
                                 isSub: true,
-                                displayLabel: stemInfo.displayLabel
+                                displayLabel: subLabelCandidate
                             };
                         }
                         continue;
@@ -436,13 +494,108 @@
         if (typeof hashStr !== "string" || hashStr.indexOf("#review=") !== 0) {
             return null;
         }
-        var encoded = hashStr.slice("#review=".length);
-        if (!encoded) return null;
-        try {
-            return decodeURIComponent(encoded);
-        } catch (_err) {
-            return encoded;
+        var raw = hashStr.slice("#review=".length);
+        if (!raw) {
+            return {
+                valid: false,
+                reason: "empty_key",
+                questionKey: "",
+                revisionId: null,
+                hasRevision: false
+            };
         }
+        var ampIdx = raw.indexOf("&");
+        var encodedKey = ampIdx === -1 ? raw : raw.slice(0, ampIdx);
+        var paramPart = ampIdx === -1 ? "" : raw.slice(ampIdx + 1);
+        if (!encodedKey) {
+            return {
+                valid: false,
+                reason: "empty_key",
+                questionKey: "",
+                revisionId: null,
+                hasRevision: false
+            };
+        }
+        var decodedKey;
+        try {
+            decodedKey = decodeURIComponent(encodedKey);
+        } catch (_err) {
+            return {
+                valid: false,
+                reason: "malformed_key",
+                questionKey: "",
+                revisionId: null,
+                hasRevision: false
+            };
+        }
+        decodedKey = String(decodedKey || "").trim();
+        if (!decodedKey) {
+            return {
+                valid: false,
+                reason: "empty_key",
+                questionKey: "",
+                revisionId: null,
+                hasRevision: false
+            };
+        }
+
+        var hasRevision = false;
+        var revisionId = null;
+        if (paramPart) {
+            var pairs = paramPart.split("&");
+            for (var i = 0; i < pairs.length; i++) {
+                var pair = pairs[i];
+                if (!pair) continue;
+                var eqIdx = pair.indexOf("=");
+                var k = eqIdx === -1 ? pair : pair.slice(0, eqIdx);
+                var v = eqIdx === -1 ? "" : pair.slice(eqIdx + 1);
+                if (k === "rev") {
+                    if (hasRevision) {
+                        return {
+                            valid: false,
+                            reason: "duplicate_revision",
+                            questionKey: decodedKey,
+                            revisionId: null,
+                            hasRevision: true
+                        };
+                    }
+                    hasRevision = true;
+                    var decodedRev = v;
+                    try {
+                        decodedRev = decodeURIComponent(v);
+                    } catch (_err2) {
+                        decodedRev = "";
+                    }
+                    if (!STRICT_POS_INT_RE.test(decodedRev)) {
+                        return {
+                            valid: false,
+                            reason: "invalid_revision",
+                            questionKey: decodedKey,
+                            revisionId: null,
+                            hasRevision: true
+                        };
+                    }
+                    revisionId = parsePositiveInt(decodedRev);
+                    if (!revisionId) {
+                        return {
+                            valid: false,
+                            reason: "invalid_revision",
+                            questionKey: decodedKey,
+                            revisionId: null,
+                            hasRevision: true
+                        };
+                    }
+                }
+            }
+        }
+
+        return {
+            valid: true,
+            reason: "",
+            questionKey: decodedKey,
+            revisionId: revisionId,
+            hasRevision: hasRevision
+        };
     }
 
     function initDetailStudy(options) {
@@ -462,6 +615,9 @@
         var toggleBtn = toolbar.querySelector("[data-study-toggle]");
         var toggleLabelEl = toolbar.querySelector("[data-study-toggle-label]");
         var statusEl = toolbar.querySelector("[data-study-status]");
+        var jumpNoticeEl = shell.querySelector("[data-study-jump-notice]");
+        var jumpNoticeTextEl = jumpNoticeEl ? jumpNoticeEl.querySelector("[data-study-jump-notice-text]") : null;
+        var jumpNoticeDismissBtn = jumpNoticeEl ? jumpNoticeEl.querySelector("[data-study-jump-notice-dismiss]") : null;
 
         var readingEnabled = shell.getAttribute("data-reading-enabled") === "1";
         var siteId = parsePositiveInt(shell.getAttribute("data-reading-site-id"));
@@ -492,6 +648,7 @@
             active: false,
             questions: [],
             questionByKey: new Map(),
+            questionMatchesByKey: new Map(),
             preStudyExpanded: new Map(),
             actionBars: new Map(),
             markedKeys: new Set(),
@@ -500,8 +657,80 @@
             storageError: "",
             statusMessage: "",
             unsubscribeStore: null,
-            pulseTimer: null
+            pulseTimer: null,
+            lastFocusedHash: "",
+            lastFocusedStem: null
         };
+
+        function ensureJumpNoticeEl() {
+            if (jumpNoticeEl) return jumpNoticeEl;
+            var notice = doc.createElement("div");
+            notice.className = "detail-study-jump-notice";
+            notice.setAttribute("data-study-jump-notice", "1");
+            notice.setAttribute("role", "status");
+            notice.setAttribute("aria-live", "polite");
+            notice.setAttribute("aria-atomic", "true");
+            notice.hidden = true;
+
+            var main = doc.createElement("div");
+            main.className = "detail-study-jump-notice-main";
+            var text = doc.createElement("span");
+            text.className = "detail-study-jump-notice-text";
+            text.setAttribute("data-study-jump-notice-text", "1");
+            main.appendChild(text);
+            notice.appendChild(main);
+
+            var dismissBtn = doc.createElement("button");
+            dismissBtn.type = "button";
+            dismissBtn.className = "detail-reading-dismiss-btn detail-study-jump-notice-dismiss";
+            dismissBtn.setAttribute("data-study-jump-notice-dismiss", "1");
+            dismissBtn.setAttribute("aria-label", "关闭复习定位提示");
+            dismissBtn.textContent = "知道了";
+            dismissBtn.addEventListener("click", onJumpNoticeDismiss);
+            notice.appendChild(dismissBtn);
+
+            var articleStart = shell.querySelector("#article-start");
+            if (articleStart && articleStart.parentNode) {
+                articleStart.parentNode.insertBefore(notice, articleStart);
+            } else {
+                shell.appendChild(notice);
+            }
+
+            jumpNoticeEl = notice;
+            jumpNoticeTextEl = text;
+            jumpNoticeDismissBtn = dismissBtn;
+            return notice;
+        }
+
+        function showJumpNotice(message) {
+            var notice = ensureJumpNoticeEl();
+            if (jumpNoticeTextEl) {
+                jumpNoticeTextEl.textContent = message;
+            } else {
+                notice.textContent = message;
+            }
+            notice.hidden = false;
+        }
+
+        function hideJumpNotice() {
+            if (!jumpNoticeEl) return;
+            jumpNoticeEl.hidden = true;
+            if (jumpNoticeTextEl) {
+                jumpNoticeTextEl.textContent = "";
+            }
+        }
+
+        function onJumpNoticeDismiss() {
+            hideJumpNotice();
+            var articleStart = shell.querySelector("#article-start");
+            if (articleStart && typeof articleStart.focus === "function") {
+                try {
+                    articleStart.focus({ preventScroll: true });
+                } catch (_err) {
+                    articleStart.focus();
+                }
+            }
+        }
 
         function setStatus(message, isWarning) {
             state.statusMessage = message || "";
@@ -620,17 +849,24 @@
             }
             var store = getReadingStore();
             var currentlyMarked = state.markedKeys.has(q.questionKey);
-            var res = currentlyMarked
-                ? store.removeReview(siteId, {
-                    page_id: pageId,
-                    revision_id: revisionId,
-                    question_key: q.questionKey
-                })
-                : store.addReview(siteId, {
+            var res;
+            if (currentlyMarked) {
+                res = store.removeReview(siteId, {
                     page_id: pageId,
                     revision_id: revisionId,
                     question_key: q.questionKey
                 });
+            } else {
+                var addEntry = {
+                    page_id: pageId,
+                    revision_id: revisionId,
+                    question_key: q.questionKey
+                };
+                if (q.storeLabel) {
+                    addEntry.label = q.storeLabel;
+                }
+                res = store.addReview(siteId, addEntry);
+            }
 
             if (!res.ok) {
                 state.storageError = res.reason || "storage_unavailable";
@@ -687,7 +923,14 @@
             btn.setAttribute("data-study-review-btn", "1");
             btn.setAttribute("data-question-key", q.questionKey);
             btn.setAttribute("aria-pressed", "false");
-            btn.innerHTML = STAR_ICON_SVG + '<span data-study-review-label>标记复习</span>';
+            var starIcon = createStarIconNode(doc, shell);
+            if (starIcon) {
+                btn.appendChild(starIcon);
+            }
+            var btnLabelSpan = doc.createElement("span");
+            btnLabelSpan.setAttribute("data-study-review-label", "");
+            btnLabelSpan.textContent = "标记复习";
+            btn.appendChild(btnLabelSpan);
 
             btn.addEventListener("click", function () {
                 handleReviewToggle(q, btn);
@@ -823,10 +1066,86 @@
 
         function focusReviewHash() {
             var hash = win.location && typeof win.location.hash === "string" ? win.location.hash : "";
-            var key = parseReviewHash(hash);
-            if (!key) return false;
-            var q = state.questionByKey.get(key);
-            if (!q || !q.stemEl) return false;
+            var parsed = parseReviewHash(hash);
+            if (!parsed) {
+                // 普通锚点或空哈希：保留浏览器原生锚点行为，隐藏旧的定位失败提示
+                hideJumpNotice();
+                state.lastFocusedHash = "";
+                state.lastFocusedStem = null;
+                return false;
+            }
+
+            if (!parsed.valid) {
+                showJumpNotice("未能定位原复习题，复习链接格式无效或已过期。请在当前文章中重新确认并标记。");
+                return false;
+            }
+
+            // 带显式 &rev= 的新格式：版本不匹配或当前页面版本未知时直接阻止跳题，防止竞态跳错题
+            if (parsed.hasRevision) {
+                if (!revisionId || revisionId <= 0 || parsed.revisionId !== revisionId) {
+                    showJumpNotice("未能定位原复习题，文章内容可能已经更新。请在当前文章中重新确认并标记。");
+                    return false;
+                }
+            } else {
+                // 兼容旧版无 &rev= 链接的保守守卫（fail-safe）：
+                // 仅当本机存储能够明确证明当前页面版本存在对应标记、且无任何其他版本同题键冲突时才允许跳题；
+                // 无可证当前版本记录、存储不可用、当前版本未知或存在旧版冲突时一律安全降级提示而不跳题。
+                if (!readingEnabled || !revisionId || revisionId <= 0 || !canPersistReviews()) {
+                    showJumpNotice("未能确认原复习题所属版本，为避免跳错题已取消自动定位。请在当前文章中重新确认并标记。");
+                    return false;
+                }
+                var store = getReadingStore();
+                var pageReviews = store.listReviews(siteId, { page_id: pageId });
+                if (!pageReviews || !pageReviews.ok || !Array.isArray(pageReviews.items)) {
+                    showJumpNotice("未能确认原复习题所属版本，为避免跳错题已取消自动定位。请在当前文章中重新确认并标记。");
+                    return false;
+                }
+                var hasCurrentMatch = false;
+                var hasOtherRevMatch = false;
+                for (var r = 0; r < pageReviews.items.length; r++) {
+                    var item = pageReviews.items[r];
+                    if (item.question_key !== parsed.questionKey) continue;
+                    if (item.revision_id === revisionId) {
+                        hasCurrentMatch = true;
+                    } else {
+                        hasOtherRevMatch = true;
+                    }
+                }
+                if (!hasCurrentMatch || hasOtherRevMatch) {
+                    showJumpNotice("未能定位原复习题，文章内容可能已经更新。请在当前文章中重新确认并标记。");
+                    return false;
+                }
+            }
+
+            var matches = state.questionMatchesByKey.get(parsed.questionKey) || [];
+            if (matches.length === 0) {
+                showJumpNotice("未能定位原复习题，文章内容可能已经调整。请在当前文章中重新确认并标记。");
+                return false;
+            }
+            if (matches.length > 1) {
+                showJumpNotice("未能唯一定位原复习题，文章中存在重复题组标识。请在当前文章中手动核对对应题目。");
+                return false;
+            }
+
+            var q = matches[0];
+            if (!q || !q.stemEl) {
+                showJumpNotice("未能定位原复习题，文章内容可能已经调整。请在当前文章中重新确认并标记。");
+                return false;
+            }
+
+            hideJumpNotice();
+
+            // 明确仅定位题干，确保对应答案折叠块保持收起以防剧透
+            var bqApi = getBlockquotesApi();
+            if (bqApi && typeof bqApi.setExpanded === "function" && q.answerWrapper) {
+                bqApi.setExpanded(q.answerWrapper, false);
+            }
+
+            if (state.lastFocusedHash === hash && state.lastFocusedStem === q.stemEl) {
+                return true;
+            }
+            state.lastFocusedHash = hash;
+            state.lastFocusedStem = q.stemEl;
 
             var stem = q.stemEl;
             if (typeof stem.scrollIntoView === "function") {
@@ -862,20 +1181,32 @@
                     state.pulseTimer = null;
                 }, 1600);
             }
-            // 明确仅定位题干，绝不自动展开对应答案折叠块
             return true;
         }
 
         function rescan() {
             var bqApi = getBlockquotesApi();
-            if (!bqApi) return [];
+            if (!bqApi) {
+                state.questions = [];
+                state.questionByKey.clear();
+                state.questionMatchesByKey.clear();
+                focusReviewHash();
+                return [];
+            }
 
-            var found = scanQuestions(shell, bqApi);
+            var found = scanQuestions(shell, bqApi, getReadingStore());
             state.questions = found;
             state.questionByKey.clear();
+            state.questionMatchesByKey.clear();
             for (var i = 0; i < found.length; i++) {
                 var q = found[i];
                 state.questionByKey.set(q.questionKey, q);
+                var matchList = state.questionMatchesByKey.get(q.questionKey);
+                if (!matchList) {
+                    matchList = [];
+                    state.questionMatchesByKey.set(q.questionKey, matchList);
+                }
+                matchList.push(q);
                 if (q.stemEl && q.stemEl.setAttribute) {
                     q.stemEl.setAttribute("data-study-question-key", q.questionKey);
                 }
@@ -888,6 +1219,7 @@
                     exitStudyMode({ silent: true });
                 }
                 toolbar.hidden = true;
+                focusReviewHash();
                 return found;
             }
 
@@ -930,11 +1262,16 @@
         }
 
         function onHashChange() {
+            state.lastFocusedHash = "";
+            state.lastFocusedStem = null;
             focusReviewHash();
         }
 
         if (toggleBtn) {
             toggleBtn.addEventListener("click", onToggleClick);
+        }
+        if (jumpNoticeDismissBtn) {
+            jumpNoticeDismissBtn.addEventListener("click", onJumpNoticeDismiss);
         }
         doc.addEventListener("myblog:blockquotes-ready", onBlockquotesReady);
         win.addEventListener("hashchange", onHashChange);
@@ -950,14 +1287,20 @@
             }
         }
 
-        // 若 blockquote-collapse 已先完成首轮扫描，立即幂等同步一次
+        // 若 blockquote-collapse 已先完成首轮扫描，立即幂等同步一次；
+        // 若页面不含可折叠答案块（无 MyBlogBlockquotes），仍需检查 #review= 定位失效兜底
         if (getBlockquotesApi()) {
             rescan();
+        } else {
+            focusReviewHash();
         }
 
         function destroy() {
             if (toggleBtn) {
                 toggleBtn.removeEventListener("click", onToggleClick);
+            }
+            if (jumpNoticeDismissBtn) {
+                jumpNoticeDismissBtn.removeEventListener("click", onJumpNoticeDismiss);
             }
             doc.removeEventListener("myblog:blockquotes-ready", onBlockquotesReady);
             win.removeEventListener("hashchange", onHashChange);
@@ -988,6 +1331,7 @@
 
     var api = {
         STRICT_ANSWER_HEADING_RE: STRICT_ANSWER_HEADING_RE,
+        normalizeReviewLabel: normalizeReviewLabel,
         parseStemParagraph: parseStemParagraph,
         isCanonicalAnswerWrapper: isCanonicalAnswerWrapper,
         scanQuestions: scanQuestions,

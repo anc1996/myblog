@@ -4,7 +4,7 @@
 {% block title %}我的阅读{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216b">
 {% endblock %}
 
 {% block content %}
@@ -23,7 +23,7 @@
             <p class="reading-center-subtitle">收藏跨设备同步，继续阅读与待复习保存在当前浏览器。</p>
             <p class="reading-center-privacy">
                 {% include "includes/_ui_icon.html" with name="lock" %}
-                <span>隐私提示：本机记录仅在当前浏览器保存页面编号与进度位置，不会保存原文内容；如使用公共或共享设备，可随时在对应分页独立清除。</span>
+                <span>隐私提示：本机记录仅在当前浏览器保存页面编号、进度位置与简短题号，不会保存原文或答案；网络波动时核验失败的记录会自动保留，不会误判为不可用。</span>
             </p>
         </div>
     </header>
@@ -73,6 +73,7 @@
                                checked>
                         <span class="reading-switch-text">自动记录阅读位置</span>
                     </label>
+                    <p class="reading-toolbar-summary" data-reading-continue-summary></p>
                     <p class="reading-toolbar-hint">关闭后不再写入新进度，已有记录仍可继续查看或手动清除。</p>
                 </div>
                 <div class="reading-toolbar-right">
@@ -86,6 +87,13 @@
                             </div>
                         </div>
                     </details>
+                    <button type="button"
+                            class="reading-btn reading-btn--danger-ghost"
+                            disabled
+                            aria-disabled="true"
+                            data-reading-clear-disabled="progress"
+                            hidden>清除本机阅读记录</button>
+                    <p class="reading-clear-guard-reason" data-reading-clear-guard-reason="progress" hidden></p>
                 </div>
             </div>
 
@@ -95,6 +103,7 @@
                 </div>
             </noscript>
 
+            <div class="reading-verify-banner" data-reading-continue-verify-banner hidden role="region" aria-label="继续阅读核验状态"></div>
             <div class="reading-status-banner" data-reading-continue-status role="status" aria-live="polite" aria-atomic="true"></div>
             <div class="reading-panel-body" data-reading-continue-list></div>
         </div>
@@ -104,6 +113,7 @@
             <div class="reading-toolbar">
                 <div class="reading-toolbar-left">
                     <p class="reading-toolbar-summary" data-reading-review-summary>在文章学习模式中标记的待复习题目将按文章归类展示于此。</p>
+                    <p class="reading-toolbar-hint">按文章归类展示原题号与题组；原文修订后自动降级为打开新版原文，避免跳错题。</p>
                 </div>
                 <div class="reading-toolbar-right">
                     <details class="reading-confirm-disclosure" data-reading-confirm-clear="reviews">
@@ -116,6 +126,13 @@
                             </div>
                         </div>
                     </details>
+                    <button type="button"
+                            class="reading-btn reading-btn--danger-ghost"
+                            disabled
+                            aria-disabled="true"
+                            data-reading-clear-disabled="reviews"
+                            hidden>清除本机复习标记</button>
+                    <p class="reading-clear-guard-reason" data-reading-clear-guard-reason="reviews" hidden></p>
                 </div>
             </div>
 
@@ -125,6 +142,7 @@
                 </div>
             </noscript>
 
+            <div class="reading-verify-banner" data-reading-review-verify-banner hidden role="region" aria-label="待复习核验状态"></div>
             <div class="reading-status-banner" data-reading-review-status role="status" aria-live="polite" aria-atomic="true"></div>
             <div class="reading-panel-body" data-reading-review-list></div>
         </div>
@@ -137,6 +155,6 @@
 {% endblock %}
 
 {% block extra_js %}
-<script type="text/javascript" src="{% static 'js/reading-store.js' %}?v=20261215a" defer></script>
-<script type="text/javascript" src="{% static 'js/reading-center.js' %}?v=20261216a" defer></script>
+<script type="text/javascript" src="{% static 'js/reading-store.js' %}?v=20261216b" defer></script>
+<script type="text/javascript" src="{% static 'js/reading-center.js' %}?v=20261216b" defer></script>
 {% endblock %}

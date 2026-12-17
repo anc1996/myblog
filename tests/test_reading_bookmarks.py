@@ -113,6 +113,8 @@ class ReadingBookmarkTests(ReadingFixtures, TestCase):
         self.assertEqual(response.context["active_tab"], "bookmarks")
         self.assertEqual([item["page_id"] for item in response.context["bookmarks_page"]["items"]], [self.article.pk])
         self.assertContains(response, self.article.title)
+        self.assertContains(response, f"成文于 {self.article.authored_on:%Y-%m-%d}")
+        self.assertNotContains(response, "发布于")
         self.assert_private(response)
         response = self.client.get(url, {"tab": "review"}, HTTP_HOST=self.host)
         self.assertEqual(response.context["active_tab"], "review")

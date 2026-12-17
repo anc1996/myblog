@@ -36,7 +36,7 @@
                             {% if item.authored_on %}
                             <span class="reading-meta-piece">
                                 {% include "includes/_ui_icon.html" with name="calendar" %}
-                                <span>发布于 {{ item.authored_on|date:"Y-m-d"|default:item.authored_on }}</span>
+                                <span>成文于 {{ item.authored_on|date:"Y-m-d"|default:item.authored_on }}</span>
                             </span>
                             {% endif %}
                             {% if item.created_at %}

@@ -84,3 +84,23 @@
     </div>
     <div class="detail-study-status" data-study-status role="status" aria-live="polite" aria-atomic="true"></div>
 </div>
+<div class="detail-study-jump-notice"
+     data-study-jump-notice
+     hidden
+     role="status"
+     aria-live="polite"
+     aria-atomic="true">
+    <div class="detail-study-jump-notice-main">
+        <span class="detail-study-jump-notice-icon" aria-hidden="true">
+            {% include "includes/_ui_icon.html" with name="compass" %}
+        </span>
+        <span class="detail-study-jump-notice-text" data-study-jump-notice-text></span>
+    </div>
+    <button type="button"
+            class="detail-reading-dismiss-btn detail-study-jump-notice-dismiss"
+            data-study-jump-notice-dismiss
+            aria-label="关闭复习定位提示">
+        {% include "includes/_ui_icon.html" with name="close" %}
+    </button>
+</div>
+<template data-study-review-icon-template>{% include "includes/_ui_icon.html" with name="star" %}</template>

@@ -304,3 +304,116 @@ test("subscribe notifies on local mutations and cross-tab storage events while i
     unsub();
     assert.equal(target.listenerCount("storage"), 0);
 });
+
+test("UX-18 review whitelist label: persists fixed patterns <=24 chars, ignores invalid/non-string, preserves on re-add without schema bump", () => {
+    const storage = createMockStorage();
+    const store = ReadingStore.createReadingStore({ storage, eventTarget: createMockEventTarget() });
+
+    const validLabels = [
+        "习题 17",
+        "例题 23",
+        "阅读材料 · 小题（2）",
+        "小题（2）",
+        "习题 999999",
+        "阅读材料 · 小题（999999）",
+    ];
+    validLabels.forEach((label, idx) => {
+        const res = store.addReview(1, {
+            page_id: 50,
+            revision_id: 3,
+            question_key: `q1:b1:${idx + 1}:0`,
+            label,
+            stem: "绝不持久化的题干正文",
+            answer: "绝不持久化的参考答案",
+        });
+        assert.equal(res.ok, true);
+        assert.equal(res.item.label, label);
+        assert.ok(res.item.label.length <= 24);
+    });
+
+    // 仍复用原键与 schema version=1，不保存题干或答案
+    const rawJson = storage.getItem("myblog:reading-reviews:v1:1");
+    assert.ok(rawJson);
+    const parsedRaw = JSON.parse(rawJson);
+    assert.equal(parsedRaw.version, 1);
+    assert.doesNotMatch(rawJson, /绝不持久化/);
+
+    // 非白名单/超6位/0/非字符串/含题干文本全部安全忽略，不失败也不写入 label
+    const invalidLabels = [
+        "习题 0",
+        "习题 1234567",
+        "阅读材料 · 小题（0）",
+        "阅读材料 · 小题（1234567）",
+        "小题 (2)",
+        "习题 17 下列哪项正确",
+        "正确答案：B",
+        "<img src=x>",
+        "习题 17\n答案A",
+        12345,
+        { text: "习题 1" },
+        ["习题 1"],
+        true,
+    ];
+    invalidLabels.forEach((badLabel, idx) => {
+        const res = store.addReview(1, {
+            page_id: 51,
+            revision_id: 3,
+            question_key: `q1:b2:${idx + 1}:0`,
+            label: badLabel,
+        });
+        assert.equal(res.ok, true);
+        assert.equal(Object.prototype.hasOwnProperty.call(res.item, "label"), false);
+    });
+
+    // 重复添加同一题目但未传有效 label 时，必须保留既有有效 label
+    const reAddMissing = store.addReview(1, {
+        page_id: 50,
+        revision_id: 3,
+        question_key: "q1:b1:1:0",
+    });
+    assert.equal(reAddMissing.ok, true);
+    assert.equal(reAddMissing.already_existed, true);
+    assert.equal(reAddMissing.item.label, "习题 17");
+
+    const reAddInvalid = store.addReview(1, {
+        page_id: 50,
+        revision_id: 3,
+        question_key: "q1:b1:1:0",
+        label: "非法题干文本",
+    });
+    assert.equal(reAddInvalid.ok, true);
+    assert.equal(reAddInvalid.item.label, "习题 17");
+
+    // 传入新的合法白名单 label 时正常更新
+    const reAddValid = store.addReview(1, {
+        page_id: 50,
+        revision_id: 3,
+        question_key: "q1:b1:1:0",
+        label: "例题 88",
+    });
+    assert.equal(reAddValid.ok, true);
+    assert.equal(reAddValid.item.label, "例题 88");
+
+    // 本地存储中既有旧记录（无 label）或含非法/非字符串 label 时，读出时安全忽略非法 label，绝不判为 corrupt_data
+    storage.setItem(
+        "myblog:reading-reviews:v1:2",
+        JSON.stringify({
+            version: 1,
+            items: [
+                { page_id: 70, revision_id: 2, question_key: "q1:legacy:1:0", marked_at: "2026-12-01T00:00:00.000Z" },
+                { page_id: 70, revision_id: 2, question_key: "q1:legacy:2:0", marked_at: "2026-12-01T00:01:00.000Z", label: 999 },
+                { page_id: 70, revision_id: 2, question_key: "q1:legacy:3:0", marked_at: "2026-12-01T00:02:00.000Z", label: { bad: true } },
+                { page_id: 70, revision_id: 2, question_key: "q1:legacy:4:0", marked_at: "2026-12-01T00:03:00.000Z", label: "篡改题干内容" },
+                { page_id: 70, revision_id: 2, question_key: "q1:legacy:5:0", marked_at: "2026-12-01T00:04:00.000Z", label: "习题 12" },
+            ],
+        })
+    );
+    const listed = store.listReviews(2);
+    assert.equal(listed.ok, true);
+    assert.equal(listed.items.length, 5);
+    assert.equal(Object.prototype.hasOwnProperty.call(listed.items[0], "label"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(listed.items[1], "label"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(listed.items[2], "label"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(listed.items[3], "label"), false);
+    assert.equal(listed.items[4].label, "习题 12");
+});

@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
 const ReadingStore = require("../../myblog/static/js/reading-store.js");
 const DetailStudy = require("../../myblog/static/js/detail-study.js");
@@ -65,15 +67,7 @@ function createTestHarness(options = {}) {
         }
         get innerHTML() { return this._innerHTML; }
         set innerHTML(v) {
-            this._innerHTML = String(v == null ? "" : v);
-            if (this._innerHTML.includes("data-study-review-label")) {
-                const span = createElement("span");
-                span.setAttribute("data-study-review-label", "");
-                const m = this._innerHTML.match(/data-study-review-label[^>]*>([^<]*)</);
-                span.textContent = m ? m[1] : "";
-                this.childNodes = [span];
-                span.parentNode = this;
-            }
+            throw new Error("innerHTML must not be used in detail-study.js: " + String(v));
         }
         setAttribute(k, v) {
             const val = String(v);
@@ -132,6 +126,12 @@ function createTestHarness(options = {}) {
             if (sel === "#article-start") return this.id === "article-start";
             if (sel === "blockquote") return this.tagName === "BLOCKQUOTE";
             if (sel === '[data-cb-block="markdown"]') return this.getAttribute("data-cb-block") === "markdown";
+            const tagAttrMatch = /^([a-zA-Z0-9]+)\[([^\]=]+)(?:="([^"]*)")?\]$/.exec(sel);
+            if (tagAttrMatch) {
+                if (this.tagName !== tagAttrMatch[1].toUpperCase()) return false;
+                const attrVal = this.getAttribute(tagAttrMatch[2]);
+                return tagAttrMatch[3] !== undefined ? attrVal === tagAttrMatch[3] : attrVal !== null;
+            }
             if (sel.startsWith("[") && sel.endsWith("]")) {
                 const inner = sel.slice(1, -1);
                 const eqIdx = inner.indexOf("=");
@@ -225,6 +225,18 @@ function createTestHarness(options = {}) {
     toolbar.appendChild(toggleBtn);
     toolbar.appendChild(statusEl);
     shell.appendChild(toolbar);
+
+    const iconTemplate = createElement("template");
+    iconTemplate.setAttribute("data-study-review-icon-template", "");
+    iconTemplate.content = {
+        cloneNode() {
+            const svg = createElement("svg");
+            svg.className = "ui-icon";
+            svg.setAttribute("aria-hidden", "true");
+            return svg;
+        },
+    };
+    shell.appendChild(iconTemplate);
 
     const articleStart = createElement("section");
     articleStart.id = "article-start";
@@ -583,17 +595,80 @@ test("auto mode enters once on initial scan and never re-enters after user exits
     ctrl.destroy();
 });
 
-test("#review=<encoded_question_key> scrolls to stem without expanding the paired answer", () => {
-    const targetKey = "q1:blk-jump:2:0";
-    const h = createTestHarness({ hash: "#review=" + encodeURIComponent(targetKey) });
-    const md = h.createMarkdownBlock("blk-jump");
+test("detail-study.js has zero innerHTML and persists whitelist question labels without stem or answer", () => {
+    const srcPath = path.join(__dirname, "../../myblog/static/js/detail-study.js");
+    const src = fs.readFileSync(srcPath, "utf8");
+    assert.equal(/\.innerHTML\s*=/.test(src), false, "detail-study.js 源码严禁使用 innerHTML 赋值");
 
+    const h = createTestHarness({ revisionId: 7 });
+    const md = h.createMarkdownBlock("blk-labels");
+
+    md.appendChild(h.createStemP("习题", " 17 下列哪项正确？"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    md.appendChild(h.createStemP("例题 23", " 求极限"));
+    md.appendChild(h.createAnswerWrapper("例题解析", { kind: "example" }));
+
+    md.appendChild(h.createStemP("阅读材料"));
+    md.appendChild(h.createStemP("（2）", " 材料第二小题"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    // 习题后直接带小题（无阅读材料）
+    md.appendChild(h.createStemP("习题", " 30 综合题"));
+    md.appendChild(h.createStemP("（4）", " 第四问"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    // 超 6 位数字题号不持久化白名单 label
+    md.appendChild(h.createStemP("习题", " 1234567 超长题号题干"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    const ctrl = DetailStudy.initDetailStudy({
+        document: h.doc,
+        window: h.win,
+        shell: h.shell,
+        blockquotes: h.blockquotesApi,
+        store: h.store,
+    });
+
+    const qs = ctrl.getQuestions();
+    assert.equal(qs.length, 5);
+    assert.deepEqual(
+        qs.map((q) => q.storeLabel),
+        ["习题 17", "例题 23", "阅读材料 · 小题（2）", "小题（4）", ""]
+    );
+
+    ctrl.enterStudyMode();
+    const reviewBtns = h.shell.querySelectorAll("[data-study-review-btn]");
+    assert.equal(reviewBtns.length, 5);
+    // 确认使用 <template> 克隆 SVG 图标且未触发 innerHTML
+    assert.ok(reviewBtns[0].querySelector("svg"));
+    reviewBtns.forEach((btn) => btn.click());
+
+    const saved = h.store.listReviews(1, { page_id: 100, revision_id: 7 }).items;
+    assert.equal(saved.length, 5);
+    assert.equal(saved[0].label, "习题 17");
+    assert.equal(saved[1].label, "例题 23");
+    assert.equal(saved[2].label, "阅读材料 · 小题（2）");
+    assert.equal(saved[3].label, "小题（4）");
+    assert.equal(Object.prototype.hasOwnProperty.call(saved[4], "label"), false);
+
+    const raw = h.storageMap.get("myblog:reading-reviews:v1:1");
+    assert.doesNotMatch(raw, /下列哪项正确|求极限|材料第二小题|超长题号题干|答案与解析/);
+    ctrl.destroy();
+});
+
+test("UX-18 #review= versioned hash jumps with answer folded and blocks revision race / duplicate rev / malformed hash", () => {
+    const targetKey = "q1:blk-jump:2:0";
+    const versionedHash = "#review=" + encodeURIComponent(targetKey) + "&rev=5";
+
+    // 1. 同版本新格式：聚焦题干并确保答案保持折叠（即便此前展开）
+    const h = createTestHarness({ revisionId: 5, hash: versionedHash });
+    const md = h.createMarkdownBlock("blk-jump");
     md.appendChild(h.createStemP("习题", " 1 第一题"));
     md.appendChild(h.createAnswerWrapper("答案与解析", { expanded: false }));
-
     const stem2 = h.createStemP("习题", " 2 第二题目标");
     md.appendChild(stem2);
-    const ans2 = h.createAnswerWrapper("答案与解析", { expanded: false });
+    const ans2 = h.createAnswerWrapper("答案与解析", { expanded: true });
     md.appendChild(ans2);
 
     const ctrl = DetailStudy.initDetailStudy({
@@ -607,7 +682,178 @@ test("#review=<encoded_question_key> scrolls to stem without expanding the paire
     assert.equal(stem2.scrolledCount, 1);
     assert.equal(stem2.focusedCount, 1);
     assert.equal(h.blockquotesApi.isExpanded(ans2), false, "answer must stay collapsed on #review= jump");
+    const okNotice = h.shell.querySelector("[data-study-jump-notice]");
+    assert.equal(okNotice ? okNotice.hidden : true, true);
     ctrl.destroy();
+
+    // 2. 竞态场景：链接带 &rev=5，但文章在点击前已发布新版本 revisionId=6（且同 key 仍存在）-> 阻止跳题并展示可见可访问提示
+    const hRace = createTestHarness({ revisionId: 6, hash: versionedHash });
+    const mdRace = hRace.createMarkdownBlock("blk-jump");
+    mdRace.appendChild(hRace.createStemP("习题", " 1 新插入第一题"));
+    mdRace.appendChild(hRace.createAnswerWrapper("答案与解析", { expanded: false }));
+    const stemRace2 = hRace.createStemP("习题", " 2 实际已位移的题");
+    mdRace.appendChild(stemRace2);
+    const ansRace2 = hRace.createAnswerWrapper("答案与解析", { expanded: false });
+    mdRace.appendChild(ansRace2);
+
+    const ctrlRace = DetailStudy.initDetailStudy({
+        document: hRace.doc,
+        window: hRace.win,
+        shell: hRace.shell,
+        blockquotes: hRace.blockquotesApi,
+        store: hRace.store,
+    });
+    assert.equal(stemRace2.scrolledCount, 0, "revision race must NOT scroll to shifted question");
+    assert.equal(stemRace2.focusedCount, 0);
+    assert.equal(hRace.blockquotesApi.isExpanded(ansRace2), false);
+    const raceNotice = hRace.shell.querySelector("[data-study-jump-notice]");
+    assert.ok(raceNotice);
+    assert.equal(raceNotice.hidden, false);
+    assert.equal(raceNotice.getAttribute("role"), "status");
+    assert.equal(raceNotice.getAttribute("aria-live"), "polite");
+    assert.match(raceNotice.textContent, /未能定位原复习题/);
+
+    // 点击关闭提示后隐藏
+    raceNotice.querySelector("[data-study-jump-notice-dismiss]").click();
+    assert.equal(raceNotice.hidden, true);
+    ctrlRace.destroy();
+
+    // 3. 严格新格式校验：重复 rev 字段与非法 rev / 非法编码一律拒绝
+    const dupRev = DetailStudy.parseReviewHash("#review=" + encodeURIComponent(targetKey) + "&rev=5&rev=6");
+    assert.equal(dupRev.valid, false);
+    assert.equal(dupRev.reason, "duplicate_revision");
+    const dupSameRev = DetailStudy.parseReviewHash("#review=" + encodeURIComponent(targetKey) + "&rev=5&rev=5");
+    assert.equal(dupSameRev.valid, false);
+    assert.equal(dupSameRev.reason, "duplicate_revision");
+    assert.equal(DetailStudy.parseReviewHash("#review=" + encodeURIComponent(targetKey) + "&rev=0").valid, false);
+    assert.equal(DetailStudy.parseReviewHash("#review=" + encodeURIComponent(targetKey) + "&rev=abc").valid, false);
+    assert.equal(DetailStudy.parseReviewHash("#review=%E0%A4%A").valid, false);
+    // 普通锚点返回 null，不干扰浏览器原生锚点
+    assert.equal(DetailStudy.parseReviewHash("#sec-2"), null);
+    assert.equal(DetailStudy.parseReviewHash(""), null);
+
+    // 重复 rev 字段在详情页触发可见提示且不跳题
+    const hDup = createTestHarness({ revisionId: 5, hash: "#review=" + encodeURIComponent(targetKey) + "&rev=5&rev=5" });
+    const mdDup = hDup.createMarkdownBlock("blk-jump");
+    mdDup.appendChild(hDup.createStemP("习题", " 1"));
+    mdDup.appendChild(hDup.createAnswerWrapper("答案与解析"));
+    const stemDup2 = hDup.createStemP("习题", " 2");
+    mdDup.appendChild(stemDup2);
+    mdDup.appendChild(hDup.createAnswerWrapper("答案与解析"));
+    const ctrlDup = DetailStudy.initDetailStudy({
+        document: hDup.doc,
+        window: hDup.win,
+        shell: hDup.shell,
+        blockquotes: hDup.blockquotesApi,
+        store: hDup.store,
+    });
+    assert.equal(stemDup2.scrolledCount, 0);
+    assert.equal(hDup.shell.querySelector("[data-study-jump-notice]").hidden, false);
+    ctrlDup.destroy();
+});
+
+test("UX-18 legacy unversioned #review= fails safe without provable current match or with conflicting older tuple, and guards ambiguous/missing targets while retaining normal anchors", () => {
+    const targetKey = "q1:blk-leg:1:0";
+    const legacyHash = "#review=" + encodeURIComponent(targetKey);
+
+    // 1. 旧版无 &rev= 且本地存储无任何可证当前版本记录 -> fail-safe 不跳题并提示
+    const hNoProof = createTestHarness({ revisionId: 5, hash: legacyHash });
+    const mdNoProof = hNoProof.createMarkdownBlock("blk-leg");
+    const stemNoProof = hNoProof.createStemP("习题", " 1 题目");
+    mdNoProof.appendChild(stemNoProof);
+    mdNoProof.appendChild(hNoProof.createAnswerWrapper("答案与解析"));
+    const ctrlNoProof = DetailStudy.initDetailStudy({
+        document: hNoProof.doc,
+        window: hNoProof.win,
+        shell: hNoProof.shell,
+        blockquotes: hNoProof.blockquotesApi,
+        store: hNoProof.store,
+    });
+    assert.equal(stemNoProof.scrolledCount, 0);
+    assert.equal(hNoProof.shell.querySelector("[data-study-jump-notice]").hidden, false);
+    ctrlNoProof.destroy();
+
+    // 2. 旧版无 &rev=，本地存储明确存在当前版本记录且无旧版冲突 -> 允许安全跳题
+    const hProven = createTestHarness({ revisionId: 5, hash: legacyHash });
+    hProven.store.addReview(1, { page_id: 100, revision_id: 5, question_key: targetKey, label: "习题 1" });
+    const mdProven = hProven.createMarkdownBlock("blk-leg");
+    const stemProven = hProven.createStemP("习题", " 1 题目");
+    mdProven.appendChild(stemProven);
+    const ansProven = hProven.createAnswerWrapper("答案与解析", { expanded: false });
+    mdProven.appendChild(ansProven);
+    const ctrlProven = DetailStudy.initDetailStudy({
+        document: hProven.doc,
+        window: hProven.win,
+        shell: hProven.shell,
+        blockquotes: hProven.blockquotesApi,
+        store: hProven.store,
+    });
+    assert.equal(stemProven.scrolledCount, 1);
+    assert.equal(stemProven.focusedCount, 1);
+    assert.equal(hProven.blockquotesApi.isExpanded(ansProven), false);
+    ctrlProven.destroy();
+
+    // 3. 旧版无 &rev=，即使存在当前版本记录，只要同时存在同题键的旧版冲突记录 -> fail-safe 不跳题
+    const hConflict = createTestHarness({ revisionId: 5, hash: legacyHash });
+    hConflict.store.addReview(1, { page_id: 100, revision_id: 4, question_key: targetKey, label: "习题 1" });
+    hConflict.store.addReview(1, { page_id: 100, revision_id: 5, question_key: targetKey, label: "习题 1" });
+    const mdConflict = hConflict.createMarkdownBlock("blk-leg");
+    const stemConflict = hConflict.createStemP("习题", " 1 题目");
+    mdConflict.appendChild(stemConflict);
+    mdConflict.appendChild(hConflict.createAnswerWrapper("答案与解析"));
+    const ctrlConflict = DetailStudy.initDetailStudy({
+        document: hConflict.doc,
+        window: hConflict.win,
+        shell: hConflict.shell,
+        blockquotes: hConflict.blockquotesApi,
+        store: hConflict.store,
+    });
+    assert.equal(stemConflict.scrolledCount, 0);
+    assert.equal(hConflict.shell.querySelector("[data-study-jump-notice]").hidden, false);
+    ctrlConflict.destroy();
+
+    // 4. 同页重复 blockId 导致歧义命中（2 个相同 questionKey）-> 阻止跳题并提示
+    const hAmb = createTestHarness({ revisionId: 5, hash: legacyHash + "&rev=5" });
+    const mdAmbA = hAmb.createMarkdownBlock("blk-leg");
+    const stemAmbA = hAmb.createStemP("习题", " 1 A组");
+    mdAmbA.appendChild(stemAmbA);
+    mdAmbA.appendChild(hAmb.createAnswerWrapper("答案与解析"));
+    const mdAmbB = hAmb.createMarkdownBlock("blk-leg");
+    const stemAmbB = hAmb.createStemP("习题", " 1 B组");
+    mdAmbB.appendChild(stemAmbB);
+    mdAmbB.appendChild(hAmb.createAnswerWrapper("答案与解析"));
+    const ctrlAmb = DetailStudy.initDetailStudy({
+        document: hAmb.doc,
+        window: hAmb.win,
+        shell: hAmb.shell,
+        blockquotes: hAmb.blockquotesApi,
+        store: hAmb.store,
+    });
+    assert.equal(stemAmbA.scrolledCount, 0);
+    assert.equal(stemAmbB.scrolledCount, 0);
+    const ambNotice = hAmb.shell.querySelector("[data-study-jump-notice]");
+    assert.equal(ambNotice.hidden, false);
+    assert.match(ambNotice.textContent, /重复题组/);
+    ctrlAmb.destroy();
+
+    // 5. 修订后文章已无任何习题（甚至无 MyBlogBlockquotes）仍展示可见兜底提示
+    const hZero = createTestHarness({ revisionId: 5, hash: "#review=q1%3Adeleted%3A1%3A0&rev=5" });
+    const ctrlZero = DetailStudy.initDetailStudy({
+        document: hZero.doc,
+        window: hZero.win,
+        shell: hZero.shell,
+        blockquotes: null,
+        store: hZero.store,
+    });
+    assert.equal(hZero.toolbar.hidden, true);
+    const zeroNotice = hZero.shell.querySelector("[data-study-jump-notice]");
+    assert.ok(zeroNotice);
+    assert.equal(zeroNotice.hidden, false);
+    // 切换到普通锚点时自动隐藏提示并保留普通锚点行为
+    hZero.win.location.hash = "#normal-section";
+    hZero.win.dispatchEvent("hashchange", {});
+    assert.equal(zeroNotice.hidden, true);
+    ctrlZero.destroy();
 });
 
 test("review marks persist across reload, isolate by revision_id, sync across tabs, and degrade gently when storage is disabled", () => {
