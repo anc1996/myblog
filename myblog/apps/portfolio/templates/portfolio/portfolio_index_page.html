@@ -26,5 +26,8 @@
         {% include "discovery/listing/_listing_results.html" %}
     </section>
 </div>
-<script src="{% static 'discovery/js/listing_controller.js' %}?v=20261215b"></script>
+{% endblock %}
+
+{% block extra_js %}
+{% include "discovery/listing/_listing_scripts.html" %}
 {% endblock %}

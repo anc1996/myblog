@@ -1,6 +1,6 @@
 /**
  * 全站详情页系列章节连读与本地已读进度控制器 (detail-series.js)
- * 1. 按站点读写本地已读集合（localStorage: myblog:detail-read:v1:<site_id>，逗号分隔 base36，上限 4096 条不静默淘汰）；
+ * 1. 复用 window.MyBlogDetailReadStore 按站点读写本地已读集合（localStorage: myblog:detail-read:v1:<site_id>，上限 4096 条不静默淘汰）；
  * 2. 写前重读、监听跨标签页 storage 事件，同步桌面左栏 / 手机抽屉 / 文末完成条三处 DOM；
  * 3. 存储禁用、坏数据或超配额时保留连读，给出清晰状态提示，不谎报已保存、不覆盖坏数据；
  * 4. 会话内排序切换（sessionStorage 按 site_id + parent_id 记忆），翻转实际 DOM 顺序但不改固定篇号与上下篇跳转；
@@ -9,49 +9,19 @@
 (function () {
     "use strict";
 
-    var MAX_STORED_IDS = 4096;
-    var BASE36_RE = /^[0-9a-z]+$/;
+    function getDetailReadStore() {
+        return (typeof window !== "undefined" && window.MyBlogDetailReadStore) || null;
+    }
 
     function parsePositiveInt(raw) {
+        var store = getDetailReadStore();
+        if (store && typeof store.parsePositiveInt === "function") {
+            return store.parsePositiveInt(raw);
+        }
         if (raw === null || raw === undefined || raw === "") return null;
         var n = Number(raw);
         if (!Number.isSafeInteger(n) || n <= 0) return null;
         return n;
-    }
-
-    function parseReadPayload(raw) {
-        if (raw === null || raw === undefined || raw === "") {
-            return { ok: true, ids: new Set() };
-        }
-        if (typeof raw !== "string") {
-            return { ok: false, reason: "corrupt", ids: new Set() };
-        }
-        var parts = raw.split(",");
-        var ids = new Set();
-        for (var i = 0; i < parts.length; i++) {
-            var token = parts[i];
-            if (!token || !BASE36_RE.test(token)) {
-                return { ok: false, reason: "corrupt", ids: new Set() };
-            }
-            var num = parseInt(token, 36);
-            if (!Number.isSafeInteger(num) || num <= 0 || num.toString(36) !== token) {
-                return { ok: false, reason: "corrupt", ids: new Set() };
-            }
-            ids.add(num);
-            if (ids.size > MAX_STORED_IDS) {
-                return { ok: false, reason: "corrupt", ids: new Set() };
-            }
-        }
-        return { ok: true, ids: ids };
-    }
-
-    function serializeReadIds(idsSet) {
-        var sorted = Array.from(idsSet).sort(function (a, b) {
-            return a - b;
-        });
-        return sorted.map(function (n) {
-            return n.toString(36);
-        }).join(",");
     }
 
     function getErrorMessage(reason) {
@@ -100,7 +70,11 @@
                 descAnnounce: "已切换为最新优先排序",
             };
 
-        var READ_STORAGE_KEY = "myblog:detail-read:v1:" + siteId;
+        var detailReadStore = getDetailReadStore();
+        var MAX_STORED_IDS = (detailReadStore && detailReadStore.MAX_STORED_IDS) || 4096;
+        var READ_STORAGE_KEY = (detailReadStore && typeof detailReadStore.getStorageKey === "function"
+            ? detailReadStore.getStorageKey(siteId)
+            : null) || ("myblog:detail-read:v1:" + siteId);
         var ORDER_SESSION_KEY = "myblog:detail-series-order:v1:" + siteId + ":" + parentId;
 
         var liveRegion = shell.querySelector("[data-detail-live-region]");
@@ -163,39 +137,19 @@
         }
 
         function readStore() {
-            var raw;
-            try {
-                if (!window.localStorage) {
-                    return { ok: false, reason: "unavailable", ids: new Set() };
-                }
-                raw = window.localStorage.getItem(READ_STORAGE_KEY);
-            } catch (_e) {
+            var store = getDetailReadStore();
+            if (!store || typeof store.readIds !== "function") {
                 return { ok: false, reason: "unavailable", ids: new Set() };
             }
-            return parseReadPayload(raw);
+            return store.readIds(siteId);
         }
 
         function writeStore(nextIds) {
-            try {
-                if (!window.localStorage) {
-                    return { ok: false, reason: "unavailable" };
-                }
-                if (nextIds.size === 0) {
-                    window.localStorage.removeItem(READ_STORAGE_KEY);
-                } else {
-                    window.localStorage.setItem(READ_STORAGE_KEY, serializeReadIds(nextIds));
-                }
-                return { ok: true, reason: "" };
-            } catch (err) {
-                var isQuota = Boolean(
-                    err &&
-                    (err.name === "QuotaExceededError" ||
-                     err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
-                     err.code === 22 ||
-                     err.code === 1014)
-                );
-                return { ok: false, reason: isQuota ? "quota" : "unavailable" };
+            var store = getDetailReadStore();
+            if (!store || typeof store.writeIds !== "function") {
+                return { ok: false, reason: "unavailable" };
             }
+            return store.writeIds(siteId, nextIds);
         }
 
         function setStorageNote(reason) {

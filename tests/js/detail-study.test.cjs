@@ -936,3 +936,426 @@ test("review marks persist across reload, isolate by revision_id, sync across ta
     assert.match(hNoStorage.statusEl.textContent, /禁止本地存储/);
     cNo.destroy();
 });
+
+function attachUx20ToolbarControls(h) {
+    const reviewBar = h.createElement("div");
+    reviewBar.setAttribute("data-study-review-bar", "");
+    reviewBar.hidden = true;
+
+    const prevBtn = h.createElement("button");
+    prevBtn.setAttribute("data-study-review-prev", "");
+    prevBtn.disabled = false;
+    const currentBtn = h.createElement("button");
+    currentBtn.setAttribute("data-study-review-current", "");
+    const currentLabel = h.createElement("span");
+    currentLabel.setAttribute("data-study-review-current-label", "");
+    currentBtn.appendChild(currentLabel);
+    const nextBtn = h.createElement("button");
+    nextBtn.setAttribute("data-study-review-next", "");
+    nextBtn.disabled = false;
+    const completeBtn = h.createElement("button");
+    completeBtn.setAttribute("data-study-review-complete", "");
+    completeBtn.disabled = false;
+
+    reviewBar.appendChild(prevBtn);
+    reviewBar.appendChild(currentBtn);
+    reviewBar.appendChild(nextBtn);
+    reviewBar.appendChild(completeBtn);
+
+    const undoBar = h.createElement("div");
+    undoBar.setAttribute("data-study-review-undo-bar", "");
+    undoBar.hidden = true;
+    const undoText = h.createElement("span");
+    undoText.setAttribute("data-study-review-undo-text", "");
+    const undoBtn = h.createElement("button");
+    undoBtn.setAttribute("data-study-review-undo", "");
+    undoBtn.disabled = false;
+    undoBar.appendChild(undoText);
+    undoBar.appendChild(undoBtn);
+
+    const doneBar = h.createElement("div");
+    doneBar.setAttribute("data-study-review-done-bar", "");
+    doneBar.hidden = true;
+    const doneText = h.createElement("span");
+    doneText.setAttribute("data-study-review-done-text", "");
+    doneText.textContent = "本篇待复习题已全部完成";
+    const doneUndoBtn = h.createElement("button");
+    doneUndoBtn.setAttribute("data-study-review-done-undo", "");
+    doneUndoBtn.hidden = true;
+    doneUndoBtn.disabled = false;
+    const centerLink = h.createElement("a");
+    centerLink.setAttribute("data-study-review-center-link", "");
+    centerLink.setAttribute("href", "/reading/?tab=review");
+    doneBar.appendChild(doneText);
+    doneBar.appendChild(doneUndoBtn);
+    doneBar.appendChild(centerLink);
+
+    h.toolbar.appendChild(reviewBar);
+    h.toolbar.appendChild(undoBar);
+    h.toolbar.appendChild(doneBar);
+
+    return {
+        reviewBar,
+        prevBtn,
+        currentBtn,
+        currentLabel,
+        nextBtn,
+        completeBtn,
+        undoBar,
+        undoText,
+        undoBtn,
+        doneBar,
+        doneText,
+        doneUndoBtn,
+        centerLink,
+    };
+}
+
+test("UX-20 continuous review queue derives in article body order, enforces revision/uniqueness/connected guards, and stays hidden when ineligible", () => {
+    // 1. 预览态或 revisionId=0 不派生队列
+    const hPreview = createTestHarness({ readingEnabled: false, revisionId: 5 });
+    const uiPreview = attachUx20ToolbarControls(hPreview);
+    const mdP = hPreview.createMarkdownBlock("blk-p");
+    mdP.appendChild(hPreview.createStemP("习题", " 1 预览题"));
+    mdP.appendChild(hPreview.createAnswerWrapper("答案与解析"));
+    hPreview.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-p:1:0", label: "习题 1" });
+    const cPreview = DetailStudy.initDetailStudy({
+        document: hPreview.doc,
+        window: hPreview.win,
+        shell: hPreview.shell,
+        blockquotes: hPreview.blockquotesApi,
+        store: hPreview.store,
+    });
+    cPreview.enterStudyMode();
+    assert.equal(cPreview.getReviewQueue().length, 0);
+    assert.equal(uiPreview.reviewBar.hidden, true);
+    cPreview.destroy();
+
+    const hRev0 = createTestHarness({ readingEnabled: true, revisionId: 0 });
+    const uiRev0 = attachUx20ToolbarControls(hRev0);
+    const mdR0 = hRev0.createMarkdownBlock("blk-r0");
+    mdR0.appendChild(hRev0.createStemP("习题", " 1 无效版本题"));
+    mdR0.appendChild(hRev0.createAnswerWrapper("答案与解析"));
+    hRev0.store.addReview(1, { page_id: 100, revision_id: 0, question_key: "q1:blk-r0:1:0", label: "习题 1" });
+    const cRev0 = DetailStudy.initDetailStudy({
+        document: hRev0.doc,
+        window: hRev0.win,
+        shell: hRev0.shell,
+        blockquotes: hRev0.blockquotesApi,
+        store: hRev0.store,
+    });
+    cRev0.enterStudyMode();
+    assert.equal(cRev0.getReviewQueue().length, 0);
+    assert.equal(uiRev0.reviewBar.hidden, true);
+    cRev0.destroy();
+
+    // 2. 多块正文顺序派生：故意逆序写入 store，同时掺入旧版本记录与重复 blockId 歧义题
+    const h = createTestHarness({ revisionId: 8 });
+    const ui = attachUx20ToolbarControls(h);
+    const md1 = h.createMarkdownBlock("blk-a");
+    md1.appendChild(h.createStemP("习题", " 1 第一题"));
+    md1.appendChild(h.createAnswerWrapper("答案与解析"));
+    md1.appendChild(h.createStemP("习题", " 2 第二题"));
+    md1.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    const md2 = h.createMarkdownBlock("blk-b");
+    const stemB1 = h.createStemP("例题", " 3 第三题");
+    md2.appendChild(stemB1);
+    md2.appendChild(h.createAnswerWrapper("例题解析", { kind: "example" }));
+
+    // 重复 blockId 造成歧义键 q1:blk-dup:1:0 -> 必须排除出连续复习队列
+    const mdDup1 = h.createMarkdownBlock("blk-dup");
+    mdDup1.appendChild(h.createStemP("习题", " 9 歧义A"));
+    mdDup1.appendChild(h.createAnswerWrapper("答案与解析"));
+    const mdDup2 = h.createMarkdownBlock("blk-dup");
+    mdDup2.appendChild(h.createStemP("习题", " 10 歧义B"));
+    mdDup2.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    // 逆序写入 + 旧版本 rev=7 + 歧义键
+    h.store.addReview(1, { page_id: 100, revision_id: 8, question_key: "q1:blk-b:1:0", label: "例题 3" });
+    h.store.addReview(1, { page_id: 100, revision_id: 8, question_key: "q1:blk-a:1:0", label: "习题 1" });
+    h.store.addReview(1, { page_id: 100, revision_id: 7, question_key: "q1:blk-a:2:0", label: "习题 2" });
+    h.store.addReview(1, { page_id: 100, revision_id: 8, question_key: "q1:blk-dup:1:0", label: "习题 9" });
+
+    const ctrl = DetailStudy.initDetailStudy({
+        document: h.doc,
+        window: h.win,
+        shell: h.shell,
+        blockquotes: h.blockquotesApi,
+        store: h.store,
+    });
+
+    // 未开启学习模式时隐藏连续复习条
+    assert.equal(ui.reviewBar.hidden, true);
+    assert.equal(ctrl.getReviewQueue().length, 0);
+
+    ctrl.enterStudyMode();
+    const queue = ctrl.getReviewQueue();
+    assert.deepEqual(
+        queue.map((q) => q.questionKey),
+        ["q1:blk-a:1:0", "q1:blk-b:1:0"]
+    );
+    assert.equal(ui.reviewBar.hidden, false);
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 1");
+    assert.equal(ui.prevBtn.disabled, true);
+    assert.equal(ui.nextBtn.disabled, false);
+
+    // 若节点被移出正文，自动从队列过滤
+    md2.removeChild(stemB1);
+    assert.deepEqual(
+        ctrl.getReviewQueue().map((q) => q.questionKey),
+        ["q1:blk-a:1:0"]
+    );
+    ctrl.destroy();
+});
+
+test("UX-20 navigation collapses answers before focusing stem and never mutates URL hash", () => {
+    const h = createTestHarness({ revisionId: 5, hash: "#keep-original-hash" });
+    const ui = attachUx20ToolbarControls(h);
+    const md = h.createMarkdownBlock("blk-nav");
+
+    const stem1 = h.createStemP("习题", " 1 第一题");
+    const ans1 = h.createAnswerWrapper("答案与解析", { expanded: true });
+    md.appendChild(stem1);
+    md.appendChild(ans1);
+
+    const stem2 = h.createStemP("习题", " 2 第二题");
+    const ans2 = h.createAnswerWrapper("答案与解析", { expanded: false });
+    md.appendChild(stem2);
+    md.appendChild(ans2);
+
+    const stem3 = h.createStemP("习题", " 3 第三题");
+    const ans3 = h.createAnswerWrapper("答案与解析", { expanded: false });
+    md.appendChild(stem3);
+    md.appendChild(ans3);
+
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-nav:1:0", label: "习题 1" });
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-nav:3:0", label: "习题 3" });
+
+    const ctrl = DetailStudy.initDetailStudy({
+        document: h.doc,
+        window: h.win,
+        shell: h.shell,
+        blockquotes: h.blockquotesApi,
+        store: h.store,
+    });
+
+    ctrl.enterStudyMode();
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 1");
+    assert.equal(stem1.classList.contains("is-current-review"), true);
+
+    // 人工先展开第 3 题答案，再点「下一题」-> 必须先收起第 3 题答案再聚焦题干，且不改 hash
+    h.blockquotesApi.setExpanded(ans3, true);
+    ui.nextBtn.click();
+    assert.equal(h.blockquotesApi.isExpanded(ans3), false, "next must collapse target answer before focusing");
+    assert.equal(stem3.scrolledCount, 1);
+    assert.equal(stem3.focusedCount, 1);
+    assert.equal(stem3.classList.contains("is-current-review"), true);
+    assert.equal(stem1.classList.contains("is-current-review"), false);
+    assert.equal(ui.currentLabel.textContent, "2/2 · 习题 3");
+    assert.equal(ui.prevBtn.disabled, false);
+    assert.equal(ui.nextBtn.disabled, true);
+    assert.equal(h.win.location.hash, "#keep-original-hash");
+
+    // 再次展开第 3 题答案，点中间题号按钮重新定位 -> 也必须先收起答案再聚焦
+    h.blockquotesApi.setExpanded(ans3, true);
+    ui.currentBtn.click();
+    assert.equal(h.blockquotesApi.isExpanded(ans3), false);
+    assert.equal(stem3.scrolledCount, 2);
+    assert.equal(h.win.location.hash, "#keep-original-hash");
+
+    // 展开第 1 题答案，点「上一题」-> 强制收起第 1 题答案并切回
+    h.blockquotesApi.setExpanded(ans1, true);
+    ui.prevBtn.click();
+    assert.equal(h.blockquotesApi.isExpanded(ans1), false);
+    assert.equal(stem1.scrolledCount, 1);
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 1");
+    assert.equal(h.win.location.hash, "#keep-original-hash");
+
+    ctrl.destroy();
+});
+
+test("UX-20 complete advances to successor without skipping, falls back to predecessor, enters wrap-up on last item, and single-step undo preserves marked_at and label", () => {
+    const h = createTestHarness({ revisionId: 5 });
+    const ui = attachUx20ToolbarControls(h);
+    const md = h.createMarkdownBlock("blk-flow");
+
+    const stem1 = h.createStemP("习题", " 1 第一题");
+    const ans1 = h.createAnswerWrapper("答案与解析", { expanded: true });
+    md.appendChild(stem1);
+    md.appendChild(ans1);
+
+    const stem2 = h.createStemP("习题", " 2 第二题");
+    const ans2 = h.createAnswerWrapper("答案与解析", { expanded: false });
+    md.appendChild(stem2);
+    md.appendChild(ans2);
+
+    const stem3 = h.createStemP("习题", " 3 第三题");
+    const ans3 = h.createAnswerWrapper("答案与解析", { expanded: true });
+    md.appendChild(stem3);
+    md.appendChild(ans3);
+
+    const ts1 = "2026-12-10T08:00:00.000Z";
+    const ts2 = "2026-12-11T09:00:00.000Z";
+    const ts3 = "2026-12-12T10:30:00.000Z";
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-flow:1:0", label: "习题 1", marked_at: ts1 });
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-flow:2:0", label: "习题 2", marked_at: ts2 });
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-flow:3:0", label: "习题 3", marked_at: ts3 });
+    // 旧版本同题键记录：完成当前版本绝不可误删旧版本记录
+    h.store.addReview(1, { page_id: 100, revision_id: 4, question_key: "q1:blk-flow:1:0", label: "习题 1", marked_at: ts1 });
+
+    const ctrl = DetailStudy.initDetailStudy({
+        document: h.doc,
+        window: h.win,
+        shell: h.shell,
+        blockquotes: h.blockquotesApi,
+        store: h.store,
+    });
+
+    ctrl.enterStudyMode();
+    assert.equal(ui.currentLabel.textContent, "1/3 · 习题 1");
+
+    // 完成第 1 题（先故意展开第 2 题答案检验防剧透）-> 应精确落到原后继第 2 题（不跳题）并收起其答案
+    h.blockquotesApi.setExpanded(ans2, true);
+    ui.completeBtn.click();
+    assert.equal(h.store.hasReview(1, 100, 5, "q1:blk-flow:1:0"), false);
+    assert.equal(h.store.hasReview(1, 100, 4, "q1:blk-flow:1:0"), true, "must not remove older revision mark");
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 2");
+    assert.equal(h.blockquotesApi.isExpanded(ans2), false);
+    assert.equal(stem2.scrolledCount, 1);
+    assert.equal(ui.undoBar.hidden, false);
+    assert.match(ui.undoText.textContent, /习题 1/);
+
+    // 切到最后一项「习题 3」并完成 -> 无后继应回退聚焦前一项「习题 2」，同时单步撤销快照替换为「习题 3」
+    ui.nextBtn.click();
+    assert.equal(ui.currentLabel.textContent, "2/2 · 习题 3");
+    ui.completeBtn.click();
+    assert.equal(ui.currentLabel.textContent, "1/1 · 习题 2");
+    assert.equal(stem2.scrolledCount, 2);
+    assert.match(ui.undoText.textContent, /习题 3/);
+
+    // 完成最后一题「习题 2」-> 进入全部完成收尾态，不退出学习模式，显示撤销与复习中心链接
+    ui.completeBtn.click();
+    assert.equal(ctrl.isActive(), true, "must stay in study mode after completing last question");
+    assert.equal(ui.reviewBar.hidden, true);
+    assert.equal(ui.undoBar.hidden, true);
+    assert.equal(ui.doneBar.hidden, false);
+    assert.equal(ui.doneUndoBtn.hidden, false);
+    assert.equal(ui.centerLink.getAttribute("href"), "/reading/?tab=review");
+
+    // 从收尾态点击撤销 -> 恢复「习题 2」及其原始 marked_at 与 label，收起答案并重新聚焦
+    h.blockquotesApi.setExpanded(ans2, true);
+    ui.doneUndoBtn.click();
+    assert.equal(ui.doneBar.hidden, true);
+    assert.equal(ui.reviewBar.hidden, false);
+    assert.equal(ui.currentLabel.textContent, "1/1 · 习题 2");
+    assert.equal(h.blockquotesApi.isExpanded(ans2), false);
+    assert.equal(stem2.scrolledCount, 3);
+    assert.equal(ctrl.hasUndoSnapshot(), false);
+
+    const restoredList = h.store.listReviews(1, { page_id: 100, revision_id: 5 }).items;
+    assert.equal(restoredList.length, 1);
+    assert.equal(restoredList[0].question_key, "q1:blk-flow:2:0");
+    assert.equal(restoredList[0].marked_at, ts2, "undo must preserve original marked_at");
+    assert.equal(restoredList[0].label, "习题 2", "undo must preserve valid whitelisted label");
+
+    // 退出学习模式：清理游标与撤销状态，100% 恢复 preStudyExpanded（ans1=true, ans2=false, ans3=true）
+    ui.completeBtn.click();
+    assert.equal(ctrl.hasUndoSnapshot(), true);
+    h.toggleBtn.click();
+    assert.equal(ctrl.isActive(), false);
+    assert.equal(ctrl.hasUndoSnapshot(), false);
+    assert.equal(ui.reviewBar.hidden, true);
+    assert.equal(ui.undoBar.hidden, true);
+    assert.equal(ui.doneBar.hidden, true);
+    assert.equal(h.toolbar.classList.contains("is-review-sticky"), false);
+    assert.equal(h.blockquotesApi.isExpanded(ans1), true);
+    assert.equal(h.blockquotesApi.isExpanded(ans2), false);
+    assert.equal(h.blockquotesApi.isExpanded(ans3), true);
+    ctrl.destroy();
+});
+
+test("UX-20 handles write failure, already-removed race, and subscription re-entrancy without corrupting cursor or undo snapshot", () => {
+    const sharedMap = new Map();
+    const h = createTestHarness({ revisionId: 5, storageMap: sharedMap });
+    const ui = attachUx20ToolbarControls(h);
+    const md = h.createMarkdownBlock("blk-err");
+    md.appendChild(h.createStemP("习题", " 1 第一题"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+    md.appendChild(h.createStemP("习题", " 2 第二题"));
+    md.appendChild(h.createAnswerWrapper("答案与解析"));
+
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-err:1:0", label: "习题 1" });
+    h.store.addReview(1, { page_id: 100, revision_id: 5, question_key: "q1:blk-err:2:0", label: "习题 2" });
+
+    let failRemove = true;
+    let fakeNotRemoved = false;
+    const wrappedStore = Object.assign({}, h.store, {
+        removeReview(sid, q) {
+            if (failRemove) {
+                return { ok: false, reason: "quota_exceeded" };
+            }
+            if (fakeNotRemoved) {
+                return { ok: true, removed: false, count: 2 };
+            }
+            return h.store.removeReview(sid, q);
+        },
+    });
+
+    const ctrl = DetailStudy.initDetailStudy({
+        document: h.doc,
+        window: h.win,
+        shell: h.shell,
+        blockquotes: h.blockquotesApi,
+        store: wrappedStore,
+    });
+
+    ctrl.enterStudyMode();
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 1");
+
+    // 1. 写入失败（ok: false）：不误前进游标、不生成撤销快照、提示错误
+    assert.equal(ctrl.completeCurrentReview(), false);
+    assert.equal(ui.currentLabel.textContent, "1/2 · 习题 1");
+    assert.equal(ctrl.hasUndoSnapshot(), false);
+    assert.match(h.statusEl.textContent, /存储空间不足/);
+
+    // 2. removeReview 返回 ok:true 但 removed:false：绝不误认为删除成功，不生成伪撤销快照
+    failRemove = false;
+    fakeNotRemoved = true;
+    assert.equal(ctrl.completeCurrentReview(), false);
+    assert.equal(ctrl.hasUndoSnapshot(), false);
+
+    // 3. 恢复正常写入：成功完成并生成撤销快照，同页 subscribe 同步回流不得冲掉撤销快照
+    fakeNotRemoved = false;
+    assert.equal(ctrl.completeCurrentReview(), true);
+    assert.equal(ctrl.hasUndoSnapshot(), true);
+    assert.equal(ui.currentLabel.textContent, "1/1 · 习题 2");
+    assert.equal(ui.undoBar.hidden, false);
+
+    // 4. 跨标签页竞态：另一标签页已用更新的 marked_at 重新标记同一题时，撤销不得用旧快照覆盖
+    // 通过独立 store 实例直接写共享 storageMap，模拟 storage 事件尚未送达本标签页前的竞态窗口
+    const tabBStore = ReadingStore.createReadingStore({
+        storage: {
+            getItem(k) { return sharedMap.has(k) ? sharedMap.get(k) : null; },
+            setItem(k, v) { sharedMap.set(String(k), String(v)); },
+            removeItem(k) { sharedMap.delete(String(k)); },
+        },
+    });
+    const newerMarkedAt = "2026-12-17T12:34:56.000Z";
+    const reAdded = tabBStore.addReview(1, {
+        page_id: 100,
+        revision_id: 5,
+        question_key: "q1:blk-err:1:0",
+        label: "习题 1",
+        marked_at: newerMarkedAt,
+    });
+    assert.equal(reAdded.ok, true);
+    assert.equal(ctrl.hasUndoSnapshot(), true);
+    assert.equal(ctrl.undoLastCompletedReview(), true);
+    assert.equal(ctrl.hasUndoSnapshot(), false);
+    const latestAfterUndo = h.store.listReviews(1, { page_id: 100, revision_id: 5 });
+    const q1Record = latestAfterUndo.items.find((it) => it.question_key === "q1:blk-err:1:0");
+    assert.equal(q1Record.marked_at, newerMarkedAt);
+
+    ctrl.destroy();
+});

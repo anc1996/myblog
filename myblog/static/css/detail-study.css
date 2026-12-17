@@ -24,6 +24,19 @@
     border-radius: var(--radius-sm);
 }
 
+.detail-reading-tools.is-study-active.is-review-sticky {
+    position: sticky;
+    top: calc(var(--detail-header-height, 64px) + var(--detail-mobile-bar-height, 0px) + var(--space-2));
+    z-index: 40;
+    border: 1px solid var(--color-border-strong);
+    border-top: 2px solid var(--color-primary);
+    border-radius: var(--radius-md);
+    background: var(--color-header-glass);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-sm);
+}
+
 .detail-study-bar-main {
     display: flex;
     align-items: center;
@@ -130,6 +143,204 @@
     flex-shrink: 0;
 }
 
+/* UX-20 篇内连续复习紧凑导航条（单套工具栏原地扩展，零第二套悬浮栏） */
+.detail-study-review-bar {
+    margin-top: var(--space-2);
+    padding-top: var(--space-2);
+    border-top: 1px solid var(--color-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    min-width: 0;
+}
+
+.detail-study-review-bar[hidden],
+.detail-study-feedback-bar[hidden],
+.detail-study-feedback-btn[hidden] {
+    display: none;
+}
+
+.detail-study-review-nav-grid {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: stretch;
+    gap: 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.detail-study-review-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    flex-shrink: 0;
+}
+
+.detail-study-icon-flip {
+    display: inline-flex;
+    align-items: center;
+    transform: scaleX(-1);
+}
+
+.detail-study-nav-btn,
+.detail-study-current-btn,
+.detail-study-complete-btn,
+.detail-study-feedback-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-height: var(--touch-target);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-sm);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.35;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-out-smooth),
+                border-color var(--dur-fast) var(--ease-out-smooth),
+                color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.detail-study-nav-btn {
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-weight: 500;
+    white-space: nowrap;
+    padding: 0 10px;
+}
+
+.detail-study-nav-btn:hover:not(:disabled) {
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
+    color: var(--color-on-primary-soft);
+}
+
+.detail-study-nav-btn:disabled,
+.detail-study-complete-btn:disabled,
+.detail-study-feedback-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.detail-study-current-btn {
+    border: 1px solid var(--color-border);
+    background: var(--color-surface-subtle);
+    color: var(--color-text);
+    font-weight: 600;
+    min-width: 0;
+    padding: 6px 10px;
+    text-align: center;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.detail-study-current-btn:hover {
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
+    color: var(--color-on-primary-soft);
+}
+
+.detail-study-complete-btn {
+    border: 1px solid var(--color-primary);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.detail-study-complete-btn:hover:not(:disabled) {
+    border-color: var(--color-primary-hover);
+    background: var(--color-primary-hover);
+    color: var(--color-on-primary);
+}
+
+.detail-study-nav-btn:focus-visible,
+.detail-study-current-btn:focus-visible,
+.detail-study-complete-btn:focus-visible,
+.detail-study-feedback-btn:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--color-focus-ring);
+}
+
+/* 单步撤销条与全部完成收尾条（无倒计时自动消失） */
+.detail-study-feedback-bar {
+    margin-top: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface);
+    color: var(--color-text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-3);
+    min-width: 0;
+    line-height: 1.5;
+}
+
+.detail-study-done-bar {
+    border-color: var(--color-success-border);
+    background: var(--color-success-soft);
+    color: var(--color-on-success-soft);
+}
+
+.detail-study-done-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--color-success);
+    flex-shrink: 0;
+}
+
+.detail-study-feedback-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-weight: 500;
+}
+
+.detail-study-feedback-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-left: auto;
+}
+
+.detail-study-feedback-btn {
+    border: 1px solid var(--color-border-strong);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.detail-study-feedback-btn:hover:not(:disabled) {
+    border-color: var(--color-primary);
+    background: var(--color-primary-soft);
+    color: var(--color-on-primary-soft);
+}
+
+.detail-study-feedback-btn--primary {
+    border-color: var(--color-primary);
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+}
+
+.detail-study-feedback-btn--primary:hover {
+    border-color: var(--color-primary-hover);
+    background: var(--color-primary-hover);
+    color: var(--color-on-primary);
+}
+
 .detail-study-status {
     margin-top: var(--space-2);
     padding-top: var(--space-2);
@@ -154,6 +365,11 @@
 }
 
 /* 学习模式下的题干轻强调（仅靠左侧色条与克制留白，不套硬边框卡片） */
+[data-study-question-key],
+.detail-study-stem {
+    scroll-margin-top: calc(var(--detail-anchor-offset, 92px) + 132px);
+}
+
 .detail-shell.is-study-mode .detail-study-stem {
     padding-left: var(--space-3);
     border-left: 3px solid var(--color-primary);
@@ -163,6 +379,15 @@
 
 .detail-shell.is-study-mode .detail-study-stem[data-study-marked="1"] {
     border-left-color: var(--color-warning);
+}
+
+.detail-shell.is-study-mode .detail-study-stem.is-current-review {
+    background: var(--color-primary-soft);
+    border-radius: var(--radius-sm);
+    padding-top: var(--space-2);
+    padding-right: var(--space-3);
+    padding-bottom: var(--space-2);
+    border-left-color: var(--color-primary);
 }
 
 /* 每题复习标记操作行（独立兄弟节点，绝不嵌套于 .cb-bq-header 内） */
@@ -257,6 +482,11 @@
         padding: var(--space-2);
     }
 
+    .detail-reading-tools.is-study-active.is-review-sticky {
+        top: calc(var(--detail-header-height, 64px) + var(--detail-mobile-bar-height, 0px));
+        padding: var(--space-2);
+    }
+
     .detail-study-bar-main {
         flex-direction: column;
         align-items: stretch;
@@ -272,6 +502,51 @@
         width: 100%;
     }
 
+    .detail-study-review-bar {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 6px;
+    }
+
+    .detail-study-review-nav-grid {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        gap: 6px;
+    }
+
+    .detail-study-nav-btn {
+        padding: 0 8px;
+    }
+
+    .detail-study-current-btn {
+        padding: 6px 8px;
+    }
+
+    .detail-study-review-actions {
+        width: 100%;
+    }
+
+    .detail-study-complete-btn {
+        width: 100%;
+    }
+
+    .detail-study-feedback-bar {
+        padding: var(--space-2);
+    }
+
+    .detail-study-feedback-actions {
+        width: 100%;
+        margin-left: 0;
+    }
+
+    .detail-study-feedback-btn {
+        flex: 1 1 auto;
+    }
+
+    [data-study-question-key],
+    .detail-study-stem {
+        scroll-margin-top: calc(var(--detail-anchor-offset, 128px) + 188px);
+    }
+
     .detail-study-q-actions {
         gap: var(--space-2);
     }
@@ -281,6 +556,10 @@
     .detail-reading-tools,
     .detail-study-toggle-btn,
     .detail-study-review-btn,
+    .detail-study-nav-btn,
+    .detail-study-current-btn,
+    .detail-study-complete-btn,
+    .detail-study-feedback-btn,
     .detail-shell.is-study-mode .detail-study-stem {
         transition: none;
     }
@@ -295,6 +574,9 @@
 
 @media print {
     .detail-reading-tools,
+    .detail-study-review-bar,
+    .detail-study-feedback-bar,
+    .detail-study-jump-notice,
     .detail-study-q-actions {
         display: none;
     }

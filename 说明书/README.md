@@ -1,7 +1,7 @@
 # myblog 项目工程与技术说明书总入口
 
 > **更新日期**：2026-12-17
-> **当前规模**：**20 个业务子应用**（仓库内 `myblog/apps/`）、**102 份 Python 自动化测试文件**（`tests/test_*.py`）与 **5 份零依赖 Node 前端单测**（`tests/js/*.test.cjs`）。项目依赖：Django 6.1 + Wagtail 8.1.1 至 8.2 之前的版本 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。实际部署版本见[运维指南](operations/01_原生部署与三库联合备份恢复指南.md)。
+> **当前规模**：**20 个业务子应用**（仓库内 `myblog/apps/`）、**102 份 Python 自动化测试文件**（`tests/test_*.py`）与 **7 份零依赖 Node 前端单测**（`tests/js/*.test.cjs`）。项目依赖：Django 6.1 + Wagtail 8.1.1 至 8.2 之前的版本 + PostgreSQL 18 + MongoDB 9 + RustFS + Redis 8。实际部署版本见[运维指南](operations/01_原生部署与三库联合备份恢复指南.md)。
 > **文档管理原则**：主目录仅保留反映当前最新代码的**活文档（As-Built）**、**实操手册（Runbook）**与**唯一待办清单（`ROADMAP.md`）**；已完成的历史过程 RFC 统一收进 `archive/` 只读留底，每次改动代码后直接同步更新对应活文档。
 
 ---

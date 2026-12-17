@@ -3403,6 +3403,70 @@ dialog.site-dir-dialog::backdrop {
   overflow: hidden;
 }
 
+/* UX-19 学习目录个人阅读进度行（克制纯文本 + 单色线条图标，无装饰胶囊，不干扰整行点击） */
+#listing-results-container {
+  transition: opacity var(--dur-fast) var(--ease-out-smooth);
+}
+
+#listing-results-container.is-listing-loading {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.study-toc-reading-state {
+  margin-top: var(--space-2);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  min-width: 0;
+}
+
+.study-toc-reading-state[hidden] {
+  display: none;
+}
+
+.study-toc-reading-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.study-toc-reading-seg .ui-icon,
+.study-toc-reading-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.study-toc-reading-seg--read {
+  color: var(--color-success);
+}
+
+.study-toc-reading-seg--progress {
+  color: var(--color-primary);
+}
+
+.study-toc-reading-seg--finished-auto {
+  color: var(--color-text-secondary);
+}
+
+.study-toc-reading-seg--review {
+  color: var(--color-warning);
+  font-weight: 600;
+}
+
+.study-toc-reading-sep {
+  color: var(--color-border-strong);
+  user-select: none;
+}
+
 .study-toc-aside {
   display: flex;
   align-items: center;
@@ -4411,6 +4475,7 @@ dialog.quick-search-dialog::backdrop {
   .study-toc-title-link,
   .study-toc-subnote,
   .study-toc-arrow,
+  #listing-results-container,
   .reference-index-row,
   .ref-item-title,
   .ref-sub-link,

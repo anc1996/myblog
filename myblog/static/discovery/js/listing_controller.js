@@ -54,19 +54,24 @@
     }
 
     function extractResultsPayload(rawHtml) {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = typeof rawHtml === 'string' ? rawHtml : '';
+      const parser = new DOMParser();
+      const parsedDoc = parser.parseFromString(typeof rawHtml === 'string' ? rawHtml : '', 'text/html');
       // 后端片段包含根级 #listing-results-container，仅取其子节点替换内部，避免嵌套重复 ID
-      const nestedContainer = tpl.content.querySelector('#listing-results-container');
+      const nestedContainer = parsedDoc.body.querySelector('#listing-results-container');
+      const sourceRoot = nestedContainer || parsedDoc.body;
+      const fragment = document.createDocumentFragment();
+      while (sourceRoot.firstChild) {
+        fragment.appendChild(document.adoptNode(sourceRoot.firstChild));
+      }
       if (nestedContainer) {
         return {
-          html: nestedContainer.innerHTML,
+          fragment: fragment,
           listingMode: nestedContainer.getAttribute('data-listing-mode'),
           defaultSort: nestedContainer.getAttribute('data-default-sort'),
         };
       }
       return {
-        html: tpl.innerHTML,
+        fragment: fragment,
         listingMode: null,
         defaultSort: null,
       };
@@ -206,6 +211,15 @@
       }
     }
 
+    function setLoadingState(isLoading) {
+      resultsContainer.classList.toggle('is-listing-loading', Boolean(isLoading));
+      if (isLoading) {
+        resultsContainer.setAttribute('aria-busy', 'true');
+      } else {
+        resultsContainer.removeAttribute('aria-busy');
+      }
+    }
+
     function fetchListing(url, pushState = true, options = null) {
       const opts = options || {};
       const activeEl = document.activeElement;
@@ -220,10 +234,8 @@
       const seq = ++activeRequestSeq;
 
       clearFetchError();
-      // 添加加载状态半透明提示
-      resultsContainer.style.opacity = '0.5';
-      resultsContainer.style.pointerEvents = 'none';
-      resultsContainer.setAttribute('aria-busy', 'true');
+      // 使用语义类切换加载态，避免内联样式残留
+      setLoadingState(true);
 
       fetch(url, {
         headers: {
@@ -240,12 +252,13 @@
         })
         .then(data => {
           if (seq !== activeRequestSeq) return;
-          resultsContainer.style.opacity = '1';
-          resultsContainer.style.pointerEvents = 'auto';
-          resultsContainer.removeAttribute('aria-busy');
+          if (!data || typeof data.html !== 'string') {
+            throw new Error('Invalid listing fragment payload');
+          }
+          setLoadingState(false);
           clearFetchError();
           const extracted = extractResultsPayload(data.html);
-          resultsContainer.innerHTML = extracted.html;
+          resultsContainer.replaceChildren(extracted.fragment);
           if (extracted.listingMode) {
             resultsContainer.setAttribute('data-listing-mode', extracted.listingMode);
           }
@@ -270,6 +283,9 @@
           if (window.MyblogUI && typeof window.MyblogUI.mount === 'function') {
             window.MyblogUI.mount(resultsContainer);
           }
+          if (window.MyBlogStudyTocProgress && typeof window.MyBlogStudyTocProgress.mount === 'function') {
+            window.MyBlogStudyTocProgress.mount(resultsContainer);
+          }
 
           announceStatus(buildStatusText(data));
           restoreFocusAfterSwap(focusContext);
@@ -282,9 +298,7 @@
         .catch(err => {
           if (err.name === 'AbortError') return;
           if (seq !== activeRequestSeq) return;
-          resultsContainer.style.opacity = '1';
-          resultsContainer.style.pointerEvents = 'auto';
-          resultsContainer.removeAttribute('aria-busy');
+          setLoadingState(false);
           showFetchError('列表加载失败，已保留当前内容，请稍后重试。');
           console.error('Listing fetch failed:', err);
         });

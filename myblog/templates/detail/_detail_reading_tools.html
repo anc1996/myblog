@@ -82,6 +82,89 @@
             </button>
         </div>
     </div>
+    <div class="detail-study-review-bar" data-study-review-bar hidden>
+        <div class="detail-study-review-nav-grid" role="group" aria-label="篇内连续复习导航">
+            <button type="button"
+                    class="detail-study-nav-btn"
+                    data-study-review-prev
+                    aria-label="上一道待复习题">
+                <span class="detail-study-icon-flip" aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="chevron-right" %}
+                </span>
+                <span>上一题</span>
+            </button>
+            <button type="button"
+                    class="detail-study-current-btn"
+                    data-study-review-current
+                    aria-label="定位当前待复习题">
+                <span data-study-review-current-label></span>
+            </button>
+            <button type="button"
+                    class="detail-study-nav-btn"
+                    data-study-review-next
+                    aria-label="下一道待复习题">
+                <span>下一题</span>
+                <span aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="chevron-right" %}
+                </span>
+            </button>
+        </div>
+        <div class="detail-study-review-actions">
+            <button type="button"
+                    class="detail-study-complete-btn"
+                    data-study-review-complete>
+                <span aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="check" %}
+                </span>
+                <span>完成本题复习</span>
+            </button>
+        </div>
+    </div>
+    <div class="detail-study-feedback-bar detail-study-undo-bar"
+         data-study-review-undo-bar
+         hidden
+         role="status"
+         aria-live="polite"
+         aria-atomic="true">
+        <span class="detail-study-feedback-text" data-study-review-undo-text></span>
+        <div class="detail-study-feedback-actions">
+            <button type="button" class="detail-study-feedback-btn" data-study-review-undo>
+                <span aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="reset" %}
+                </span>
+                <span>撤销</span>
+            </button>
+        </div>
+    </div>
+    <div class="detail-study-feedback-bar detail-study-done-bar"
+         data-study-review-done-bar
+         hidden
+         role="status"
+         aria-live="polite"
+         aria-atomic="true">
+        <span class="detail-study-feedback-text">
+            <span class="detail-study-done-icon" aria-hidden="true">
+                {% include "includes/_ui_icon.html" with name="check" %}
+            </span>
+            <span data-study-review-done-text>本篇待复习题已全部完成</span>
+        </span>
+        <div class="detail-study-feedback-actions">
+            <button type="button" class="detail-study-feedback-btn" data-study-review-done-undo hidden>
+                <span aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="reset" %}
+                </span>
+                <span>撤销</span>
+            </button>
+            <a href="{{ detail.reading.reading_center_url|default:'/reading/' }}?tab=review"
+               class="detail-study-feedback-btn detail-study-feedback-btn--primary"
+               data-study-review-center-link>
+                <span aria-hidden="true">
+                    {% include "includes/_ui_icon.html" with name="book" %}
+                </span>
+                <span>前往我的阅读复习列表</span>
+            </a>
+        </div>
+    </div>
     <div class="detail-study-status" data-study-status role="status" aria-live="polite" aria-atomic="true"></div>
 </div>
 <div class="detail-study-jump-notice"

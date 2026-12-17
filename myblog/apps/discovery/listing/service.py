@@ -310,5 +310,15 @@ class IndexListingService:
             reset_url=reset_url,
             count_label=count_label,
             sequence_start=query_result.sequence_start,
+            # 仅为同站公开查询已核验的条目提供阅读进度键；空结果无需初始化。
+            reading_site_id=(
+                site_id
+                if listing_mode == "study_toc"
+                and not is_preview
+                and type(site_id) is int
+                and site_id > 0
+                and query_result.items
+                else None
+            ),
             **presentation,
         )

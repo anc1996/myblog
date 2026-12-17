@@ -70,10 +70,10 @@ class ListingFrameworkTests(TestCase):
             except Exception:
                 pass
 
-    def _create_blog_index(self, title="测试博客栏目", intro="测试栏目简介"):
+    def _create_blog_index(self, title="测试博客栏目", intro="测试栏目简介", *, listing_mode="standard"):
         from blog.models import BlogIndexPage
         slug = f"index-{uuid4().hex[:6]}"
-        idx = BlogIndexPage(title=title, slug=slug, intro=intro)
+        idx = BlogIndexPage(title=title, slug=slug, intro=intro, listing_mode=listing_mode)
         self.home.add_child(instance=idx)
         self.created_pages.append(idx)
         idx.save_revision().publish()
@@ -248,15 +248,19 @@ class ListingFrameworkTests(TestCase):
         from blog.models import BlogIndexPage
 
         # 1. 场景一：编辑者在后台点击“新建页面”并打开右侧实时预览 (PreviewOnCreateView: self.pk is None)
-        unsaved_page = BlogIndexPage(title="新建预览栏目", intro="尚未保存到数据库的草稿。")
+        unsaved_page = BlogIndexPage(title="新建预览栏目", intro="尚未保存到数据库的草稿。", listing_mode="study_toc")
         req1 = self.factory.get("/admin/pages/create/blog/blogindexpage/preview/")
         req1.is_preview = True
         # serve_preview 必须安全返回 200，绝不因 root 不存在触发 404
         resp1 = unsaved_page.serve_preview(req1, "default")
         self.assertEqual(resp1.status_code, 200)
+        self.assertEqual(resp1.context_data["view_model"].listing_mode, "study_toc")
+        self.assertIsNone(resp1.context_data["view_model"].reading_site_id)
 
         # 2. 场景二：已保存但尚未发布的草稿栏目预览 (self.live == False)
-        draft_idx = BlogIndexPage(title="草稿栏目", slug=f"draft-idx-{uuid4().hex[:6]}", intro="草稿导语。")
+        draft_idx = BlogIndexPage(
+            title="草稿栏目", slug=f"draft-idx-{uuid4().hex[:6]}", intro="草稿导语。", listing_mode="study_toc",
+        )
         self.home.add_child(instance=draft_idx)
         self.created_pages.append(draft_idx)
         draft_idx.live = False
@@ -267,6 +271,8 @@ class ListingFrameworkTests(TestCase):
         req2.is_preview = True
         resp2 = draft_idx.serve_preview(req2, "default")
         self.assertEqual(resp2.status_code, 200)
+        self.assertEqual(resp2.context_data["view_model"].listing_mode, "study_toc")
+        self.assertIsNone(resp2.context_data["view_model"].reading_site_id)
 
     def test_07_guide_index_topic_and_difficulty_filters(self):
         """测试 GuideIndexPage 专属 Topic 与难度过滤及分桶聚合 (A-03)"""
@@ -324,3 +330,49 @@ class ListingFrameworkTests(TestCase):
             resp.render()
             self.assertEqual(resp.status_code, 200)
             mock_get_field.assert_not_called()
+
+    def test_study_toc_ssr_and_ajax_use_live_revision_without_mongo(self):
+        idx = self._create_blog_index(title="学习目录", listing_mode="study_toc")
+        article = self._create_blog_page(idx, title="Raft consensus", body_text="长文正文" * 50)
+        live_revision_id = article.live_revision_id
+        article.title = "Unpublished revision"
+        draft = article.save_revision()
+        self.assertNotEqual(draft.pk, live_revision_id)
+        site_id = Site.objects.get(hostname="localhost", port=80).pk
+
+        for ajax in (False, True):
+            with self.subTest(ajax=ajax), patch(
+                "external_content.store.MongoContentStore.get_field_version",
+                side_effect=AssertionError("学习目录不应读取 MongoDB 正文"),
+            ) as mock_get_field:
+                if ajax:
+                    request = self.factory.get(
+                        idx.url_path, {"q": "Raft"}, HTTP_X_LISTING_RESPONSE="fragment-v1",
+                    )
+                    response = idx.serve(request)
+                    # AJAX 片段与 SSR 使用同一个视图模型，不新增顶层 JSON 字段。
+                    view = request._listing_view_model
+                    payload = json.loads(response.content)
+                    self.assertNotIn("reading_site_id", payload)
+                    html = payload["html"]
+                else:
+                    request = self.factory.get(idx.url_path, {"sort": "authored_asc"})
+                    response = idx.serve(request)
+                    view = response.context_data["view_model"]
+                    html = response.render().content.decode("utf-8")
+
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(view.listing_mode, "study_toc")
+                self.assertEqual(view.reading_site_id, site_id)
+                self.assertEqual(len(view.items), 1)
+                item = view.items[0]
+                self.assertIs(type(item.page_id), int)
+                self.assertGreater(item.page_id, 0)
+                self.assertEqual(item.page_id, article.pk)
+                self.assertIs(type(item.effective_revision_id), int)
+                self.assertGreater(item.effective_revision_id, 0)
+                self.assertEqual(item.effective_revision_id, live_revision_id)
+                self.assertEqual(item.title, "Raft consensus")
+                self.assertIn("Raft consensus", html)
+                self.assertNotIn("Unpublished revision", html)
+                mock_get_field.assert_not_called()

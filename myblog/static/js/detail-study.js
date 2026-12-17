@@ -7,7 +7,9 @@
  * 3. 生成稳定题目标识 q1:<block_key>:<question_ordinal>:<subquestion_ordinal>（优先 data-cb-block-id）；
  * 4. 进入学习模式前快照每道答案展开状态并收起未由 URL hash 指定的答案，退出时 100% 还原并保留已存复习标记；
  * 5. 支持 auto/manual 站点默认策略（auto 仅首次初始化触发一次）、#review=<key> 定位题干不展开答案、
- *    复用 window.MyBlogReadingStore 持久化复习标记、版本隔离与跨标签页同步。
+ *    复用 window.MyBlogReadingStore 持久化复习标记、版本隔离与跨标签页同步；
+ * 6. UX-20 篇内连续复习：学习模式下按正文顺序派生当前正式版本的唯一待复习队列，支持上一题 / 当前题号定位 /
+ *    下一题 / 完成本题复习 / 单步撤销 / 全部完成收尾态，切题与撤销均强制折叠答案防剧透且不改 URL hash。
  */
 (function (root) {
     "use strict";
@@ -615,6 +617,17 @@
         var toggleBtn = toolbar.querySelector("[data-study-toggle]");
         var toggleLabelEl = toolbar.querySelector("[data-study-toggle-label]");
         var statusEl = toolbar.querySelector("[data-study-status]");
+        var reviewBarEl = toolbar.querySelector("[data-study-review-bar]");
+        var reviewPrevBtn = toolbar.querySelector("[data-study-review-prev]");
+        var reviewCurrentBtn = toolbar.querySelector("[data-study-review-current]");
+        var reviewCurrentLabelEl = toolbar.querySelector("[data-study-review-current-label]");
+        var reviewNextBtn = toolbar.querySelector("[data-study-review-next]");
+        var reviewCompleteBtn = toolbar.querySelector("[data-study-review-complete]");
+        var reviewUndoBarEl = toolbar.querySelector("[data-study-review-undo-bar]");
+        var reviewUndoTextEl = toolbar.querySelector("[data-study-review-undo-text]");
+        var reviewUndoBtn = toolbar.querySelector("[data-study-review-undo]");
+        var reviewDoneBarEl = toolbar.querySelector("[data-study-review-done-bar]");
+        var reviewDoneUndoBtn = toolbar.querySelector("[data-study-review-done-undo]");
         var jumpNoticeEl = shell.querySelector("[data-study-jump-notice]");
         var jumpNoticeTextEl = jumpNoticeEl ? jumpNoticeEl.querySelector("[data-study-jump-notice-text]") : null;
         var jumpNoticeDismissBtn = jumpNoticeEl ? jumpNoticeEl.querySelector("[data-study-jump-notice-dismiss]") : null;
@@ -644,6 +657,10 @@
             return Boolean(readingEnabled && siteId && pageId && getReadingStore());
         }
 
+        function canUseContinuousReview() {
+            return Boolean(state.active && readingEnabled && siteId && pageId && revisionId > 0 && getReadingStore());
+        }
+
         var state = {
             active: false,
             questions: [],
@@ -652,12 +669,18 @@
             preStudyExpanded: new Map(),
             actionBars: new Map(),
             markedKeys: new Set(),
+            markedEntriesByKey: new Map(),
+            reviewCursorKey: null,
+            undoSnapshot: null,
+            reviewSessionCompleted: false,
+            isMutatingReview: false,
             hasHandledAutoEnter: false,
             userExited: false,
             storageError: "",
             statusMessage: "",
             unsubscribeStore: null,
             pulseTimer: null,
+            pulsedStem: null,
             lastFocusedHash: "",
             lastFocusedStem: null
         };
@@ -743,6 +766,7 @@
 
         function loadMarkedReviewsFromStore() {
             state.markedKeys = new Set();
+            state.markedEntriesByKey = new Map();
             state.storageError = "";
             if (!canPersistReviews()) {
                 return;
@@ -754,7 +778,9 @@
                 return;
             }
             for (var i = 0; i < res.items.length; i++) {
-                state.markedKeys.add(res.items[i].question_key);
+                var entry = res.items[i];
+                state.markedKeys.add(entry.question_key);
+                state.markedEntriesByKey.set(entry.question_key, entry);
             }
         }
 
@@ -768,10 +794,208 @@
             return count;
         }
 
+        function isQuestionNodeConnected(q) {
+            if (!q || !q.stemEl || !q.answerWrapper) return false;
+            var articleStart = shell.querySelector("#article-start");
+            if (!articleStart || typeof articleStart.contains !== "function") return false;
+            return Boolean(articleStart.contains(q.stemEl) && articleStart.contains(q.answerWrapper));
+        }
+
+        function deriveReviewQueue() {
+            if (!canUseContinuousReview()) {
+                return [];
+            }
+            var queue = [];
+            for (var i = 0; i < state.questions.length; i++) {
+                var q = state.questions[i];
+                if (!state.markedKeys.has(q.questionKey)) continue;
+                var matches = state.questionMatchesByKey.get(q.questionKey) || [];
+                if (matches.length !== 1) continue;
+                if (!isQuestionNodeConnected(q)) continue;
+                queue.push(q);
+            }
+            return queue;
+        }
+
+        function findQuestionIndexInQueue(queue, questionKey) {
+            if (!questionKey) return -1;
+            for (var i = 0; i < queue.length; i++) {
+                if (queue[i].questionKey === questionKey) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        function pickNextCursorFromTransition(beforeQueue, beforeIdx, afterQueue) {
+            if (!afterQueue || afterQueue.length === 0) {
+                return null;
+            }
+            var afterKeys = new Set();
+            for (var a = 0; a < afterQueue.length; a++) {
+                afterKeys.add(afterQueue[a].questionKey);
+            }
+            if (beforeQueue && beforeIdx >= 0) {
+                for (var nextIdx = beforeIdx + 1; nextIdx < beforeQueue.length; nextIdx++) {
+                    var succKey = beforeQueue[nextIdx].questionKey;
+                    if (afterKeys.has(succKey)) {
+                        return afterQueue[findQuestionIndexInQueue(afterQueue, succKey)];
+                    }
+                }
+                for (var prevIdx = beforeIdx - 1; prevIdx >= 0; prevIdx--) {
+                    var predKey = beforeQueue[prevIdx].questionKey;
+                    if (afterKeys.has(predKey)) {
+                        return afterQueue[findQuestionIndexInQueue(afterQueue, predKey)];
+                    }
+                }
+            }
+            return afterQueue[0];
+        }
+
+        function clearCurrentReviewHighlights() {
+            for (var i = 0; i < state.questions.length; i++) {
+                var stem = state.questions[i] && state.questions[i].stemEl;
+                if (stem && stem.classList) {
+                    stem.classList.remove("is-current-review");
+                }
+            }
+        }
+
+        function focusQuestionStem(q) {
+            if (!q || !q.stemEl) return false;
+            if (!isQuestionNodeConnected(q)) return false;
+
+            // 防剧透硬约束：无论何种切题/定位/撤销恢复，均先强制折叠答案再聚焦题干
+            var bqApi = getBlockquotesApi();
+            if (bqApi && typeof bqApi.setExpanded === "function" && q.answerWrapper) {
+                bqApi.setExpanded(q.answerWrapper, false);
+            }
+
+            var stem = q.stemEl;
+            if (typeof stem.scrollIntoView === "function") {
+                var reduceMotion = Boolean(
+                    win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches
+                );
+                try {
+                    stem.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
+                } catch (_err) {
+                    stem.scrollIntoView();
+                }
+            }
+            if (stem.setAttribute) {
+                stem.setAttribute("tabindex", "-1");
+            }
+            if (typeof stem.focus === "function") {
+                try {
+                    stem.focus({ preventScroll: true });
+                } catch (_err) {
+                    stem.focus();
+                }
+            }
+            if (stem.classList) {
+                if (state.pulsedStem && state.pulsedStem !== stem && state.pulsedStem.classList) {
+                    state.pulsedStem.classList.remove("detail-study-review-target");
+                }
+                stem.classList.remove("detail-study-review-target");
+                stem.classList.add("detail-study-review-target");
+                state.pulsedStem = stem;
+                if (state.pulseTimer) {
+                    win.clearTimeout(state.pulseTimer);
+                }
+                state.pulseTimer = win.setTimeout(function () {
+                    if (stem.classList) {
+                        stem.classList.remove("detail-study-review-target");
+                    }
+                    if (state.pulsedStem === stem) {
+                        state.pulsedStem = null;
+                    }
+                    state.pulseTimer = null;
+                }, 1600);
+            }
+            return true;
+        }
+
+        function syncContinuousReviewUi() {
+            clearCurrentReviewHighlights();
+            var queue = deriveReviewQueue();
+            var currentIdx = -1;
+            var currentQ = null;
+
+            if (queue.length > 0) {
+                currentIdx = findQuestionIndexInQueue(queue, state.reviewCursorKey);
+                if (currentIdx === -1) {
+                    currentIdx = 0;
+                    state.reviewCursorKey = queue[0].questionKey;
+                }
+                currentQ = queue[currentIdx];
+                if (currentQ && currentQ.stemEl && currentQ.stemEl.classList) {
+                    currentQ.stemEl.classList.add("is-current-review");
+                }
+            } else {
+                state.reviewCursorKey = null;
+            }
+
+            var showReviewBar = Boolean(state.active && queue.length > 0);
+            var showDoneBar = Boolean(state.active && state.reviewSessionCompleted && queue.length === 0);
+            var showUndoBar = Boolean(state.active && state.undoSnapshot && !showDoneBar);
+
+            if (reviewBarEl) {
+                reviewBarEl.hidden = !showReviewBar;
+            }
+            if (showReviewBar && currentQ) {
+                if (reviewPrevBtn) {
+                    reviewPrevBtn.disabled = currentIdx <= 0;
+                }
+                if (reviewNextBtn) {
+                    reviewNextBtn.disabled = currentIdx >= queue.length - 1;
+                }
+                var progressLabel = (currentIdx + 1) + "/" + queue.length + " · " + currentQ.label;
+                if (reviewCurrentLabelEl) {
+                    reviewCurrentLabelEl.textContent = progressLabel;
+                } else if (reviewCurrentBtn) {
+                    reviewCurrentBtn.textContent = progressLabel;
+                }
+                if (reviewCurrentBtn) {
+                    reviewCurrentBtn.setAttribute(
+                        "aria-label",
+                        "定位当前待复习题：" + currentQ.label + "（第 " + (currentIdx + 1) + " 题，共 " + queue.length + " 题）"
+                    );
+                }
+                if (reviewCompleteBtn) {
+                    reviewCompleteBtn.disabled = Boolean(state.isMutatingReview);
+                }
+            }
+
+            if (reviewUndoBarEl) {
+                reviewUndoBarEl.hidden = !showUndoBar;
+                if (reviewUndoTextEl) {
+                    reviewUndoTextEl.textContent = showUndoBar && state.undoSnapshot
+                        ? "已完成「" + state.undoSnapshot.label + "」的复习"
+                        : "";
+                }
+                if (reviewUndoBtn) {
+                    reviewUndoBtn.disabled = Boolean(state.isMutatingReview);
+                }
+            }
+
+            if (reviewDoneBarEl) {
+                reviewDoneBarEl.hidden = !showDoneBar;
+                if (reviewDoneUndoBtn) {
+                    reviewDoneUndoBtn.hidden = !(showDoneBar && state.undoSnapshot);
+                    reviewDoneUndoBtn.disabled = Boolean(state.isMutatingReview);
+                }
+            }
+
+            if (toolbar.classList) {
+                toolbar.classList.toggle("is-review-sticky", Boolean(showReviewBar || showUndoBar || showDoneBar));
+            }
+        }
+
         function syncToolbarUi() {
             var total = state.questions.length;
             if (total === 0) {
                 toolbar.hidden = true;
+                syncContinuousReviewUi();
                 return;
             }
             toolbar.hidden = false;
@@ -809,6 +1033,7 @@
             if (state.storageError && !state.statusMessage) {
                 setStatus(getErrorNotice(state.storageError), true);
             }
+            syncContinuousReviewUi();
         }
 
         function syncReviewButtonState(q, btn) {
@@ -842,6 +1067,7 @@
         }
 
         function handleReviewToggle(q, btn) {
+            if (state.isMutatingReview) return;
             if (!canPersistReviews()) {
                 var reason = readingEnabled ? "storage_unavailable" : "reading_disabled";
                 setStatus(getErrorNotice(reason), true);
@@ -849,23 +1075,30 @@
             }
             var store = getReadingStore();
             var currentlyMarked = state.markedKeys.has(q.questionKey);
+            var beforeQueue = deriveReviewQueue();
+            var beforeIdx = findQuestionIndexInQueue(beforeQueue, state.reviewCursorKey);
             var res;
-            if (currentlyMarked) {
-                res = store.removeReview(siteId, {
-                    page_id: pageId,
-                    revision_id: revisionId,
-                    question_key: q.questionKey
-                });
-            } else {
-                var addEntry = {
-                    page_id: pageId,
-                    revision_id: revisionId,
-                    question_key: q.questionKey
-                };
-                if (q.storeLabel) {
-                    addEntry.label = q.storeLabel;
+            state.isMutatingReview = true;
+            try {
+                if (currentlyMarked) {
+                    res = store.removeReview(siteId, {
+                        page_id: pageId,
+                        revision_id: revisionId,
+                        question_key: q.questionKey
+                    });
+                } else {
+                    var addEntry = {
+                        page_id: pageId,
+                        revision_id: revisionId,
+                        question_key: q.questionKey
+                    };
+                    if (q.storeLabel) {
+                        addEntry.label = q.storeLabel;
+                    }
+                    res = store.addReview(siteId, addEntry);
                 }
-                res = store.addReview(siteId, addEntry);
+            } finally {
+                state.isMutatingReview = false;
             }
 
             if (!res.ok) {
@@ -878,14 +1111,244 @@
 
             state.storageError = "";
             if (currentlyMarked) {
-                state.markedKeys.delete(q.questionKey);
+                loadMarkedReviewsFromStore();
+                if (state.reviewCursorKey === q.questionKey) {
+                    var afterQueue = deriveReviewQueue();
+                    var nextTarget = pickNextCursorFromTransition(beforeQueue, beforeIdx, afterQueue);
+                    state.reviewCursorKey = nextTarget ? nextTarget.questionKey : null;
+                }
                 setStatus("已取消「" + q.label + "」的复习标记。", false);
             } else {
-                state.markedKeys.add(q.questionKey);
+                loadMarkedReviewsFromStore();
+                state.reviewSessionCompleted = false;
+                if (state.undoSnapshot && state.undoSnapshot.questionKey === q.questionKey) {
+                    state.undoSnapshot = null;
+                }
+                if (!state.reviewCursorKey) {
+                    state.reviewCursorKey = q.questionKey;
+                }
                 setStatus("已将「" + q.label + "」标记为待复习。", false);
             }
             syncReviewButtonState(q, btn);
             syncToolbarUi();
+        }
+
+        function navigateReviewQueue(step) {
+            if (!canUseContinuousReview()) return false;
+            var queue = deriveReviewQueue();
+            if (queue.length === 0) {
+                syncContinuousReviewUi();
+                return false;
+            }
+            var currentIdx = findQuestionIndexInQueue(queue, state.reviewCursorKey);
+            if (currentIdx === -1) {
+                currentIdx = 0;
+            }
+            var targetIdx = step === 0 ? currentIdx : currentIdx + step;
+            if (targetIdx < 0 || targetIdx >= queue.length) {
+                syncContinuousReviewUi();
+                return false;
+            }
+            var targetQ = queue[targetIdx];
+            state.reviewCursorKey = targetQ.questionKey;
+            syncContinuousReviewUi();
+            return focusQuestionStem(targetQ);
+        }
+
+        function prevReviewQuestion() {
+            return navigateReviewQueue(-1);
+        }
+
+        function nextReviewQuestion() {
+            return navigateReviewQueue(1);
+        }
+
+        function focusCurrentReviewQuestion() {
+            return navigateReviewQueue(0);
+        }
+
+        function completeCurrentReview() {
+            if (state.isMutatingReview) return false;
+            if (!canUseContinuousReview()) {
+                if (state.active) {
+                    var reason = readingEnabled ? "storage_unavailable" : "reading_disabled";
+                    setStatus(getErrorNotice(reason), true);
+                }
+                return false;
+            }
+
+            var beforeQueue = deriveReviewQueue();
+            if (beforeQueue.length === 0) {
+                syncContinuousReviewUi();
+                return false;
+            }
+            var currentIdx = findQuestionIndexInQueue(beforeQueue, state.reviewCursorKey);
+            if (currentIdx === -1) {
+                currentIdx = 0;
+            }
+            var currentQ = beforeQueue[currentIdx];
+            var store = getReadingStore();
+            var succeeded = false;
+            var nextTarget = null;
+
+            state.isMutatingReview = true;
+            try {
+                // 写前重读当前站点本篇本版本的原始记录，确保撤销快照完整保留原 marked_at 与合法白名单 label
+                var latestRes = store.listReviews(siteId, { page_id: pageId, revision_id: revisionId });
+                if (!latestRes || !latestRes.ok) {
+                    state.storageError = (latestRes && latestRes.reason) || "storage_unavailable";
+                    setStatus(getErrorNotice(state.storageError), true);
+                } else {
+                    var rawEntry = null;
+                    for (var i = 0; i < latestRes.items.length; i++) {
+                        var item = latestRes.items[i];
+                        if (
+                            item.page_id === pageId &&
+                            item.revision_id === revisionId &&
+                            item.question_key === currentQ.questionKey
+                        ) {
+                            rawEntry = item;
+                            break;
+                        }
+                    }
+
+                    if (!rawEntry) {
+                        loadMarkedReviewsFromStore();
+                        var syncedQueue = deriveReviewQueue();
+                        var syncedTarget = pickNextCursorFromTransition(beforeQueue, currentIdx, syncedQueue);
+                        state.reviewCursorKey = syncedTarget ? syncedTarget.questionKey : null;
+                        setStatus("「" + currentQ.label + "」已不在当前待复习队列中。", false);
+                    } else {
+                        var snapshotEntry = {
+                            page_id: rawEntry.page_id,
+                            revision_id: rawEntry.revision_id,
+                            question_key: rawEntry.question_key,
+                            marked_at: rawEntry.marked_at
+                        };
+                        var validLabel = normalizeReviewLabel(rawEntry.label, store);
+                        if (validLabel) {
+                            snapshotEntry.label = validLabel;
+                        }
+
+                        var removeRes = store.removeReview(siteId, {
+                            page_id: pageId,
+                            revision_id: revisionId,
+                            question_key: currentQ.questionKey
+                        });
+
+                        if (!removeRes || !removeRes.ok) {
+                            state.storageError = (removeRes && removeRes.reason) || "storage_unavailable";
+                            setStatus(getErrorNotice(state.storageError), true);
+                        } else if (!removeRes.removed) {
+                            loadMarkedReviewsFromStore();
+                            var fallbackQueue = deriveReviewQueue();
+                            if (findQuestionIndexInQueue(fallbackQueue, currentQ.questionKey) === -1) {
+                                var fallbackTarget = pickNextCursorFromTransition(beforeQueue, currentIdx, fallbackQueue);
+                                state.reviewCursorKey = fallbackTarget ? fallbackTarget.questionKey : null;
+                            }
+                            setStatus("「" + currentQ.label + "」已不在当前待复习队列中。", false);
+                        } else {
+                            state.storageError = "";
+                            loadMarkedReviewsFromStore();
+                            state.undoSnapshot = {
+                                entry: snapshotEntry,
+                                label: currentQ.label,
+                                questionKey: currentQ.questionKey
+                            };
+
+                            var afterQueue = deriveReviewQueue();
+                            nextTarget = pickNextCursorFromTransition(beforeQueue, currentIdx, afterQueue);
+                            if (nextTarget) {
+                                state.reviewCursorKey = nextTarget.questionKey;
+                                state.reviewSessionCompleted = false;
+                                setStatus("", false);
+                            } else {
+                                state.reviewCursorKey = null;
+                                state.reviewSessionCompleted = true;
+                                setStatus("", false);
+                            }
+                            succeeded = true;
+                        }
+                    }
+                }
+            } finally {
+                state.isMutatingReview = false;
+            }
+
+            syncAllReviewButtons();
+            if (succeeded && nextTarget) {
+                focusQuestionStem(nextTarget);
+            }
+            return succeeded;
+        }
+
+        function undoLastCompletedReview() {
+            if (state.isMutatingReview) return false;
+            if (!state.active || !state.undoSnapshot || !canUseContinuousReview()) {
+                return false;
+            }
+
+            var snap = state.undoSnapshot;
+            var store = getReadingStore();
+            var restored = false;
+
+            state.isMutatingReview = true;
+            try {
+                // 写前重读：若其他标签页已重新标记该题，保留最新标记而不以旧快照覆盖
+                var listRes = store.listReviews(siteId, {
+                    page_id: pageId,
+                    revision_id: revisionId,
+                });
+                if (!listRes || !listRes.ok) {
+                    state.storageError = (listRes && listRes.reason) || "storage_unavailable";
+                    setStatus(getErrorNotice(state.storageError), true);
+                } else {
+                    var alreadyMarked = false;
+                    var existingItems = Array.isArray(listRes.items) ? listRes.items : [];
+                    for (var i = 0; i < existingItems.length; i++) {
+                        var item = existingItems[i];
+                        if (item && item.question_key === snap.questionKey) {
+                            alreadyMarked = true;
+                            break;
+                        }
+                    }
+                    if (alreadyMarked) {
+                        state.storageError = "";
+                        state.undoSnapshot = null;
+                        state.reviewSessionCompleted = false;
+                        loadMarkedReviewsFromStore();
+                        state.reviewCursorKey = snap.questionKey;
+                        setStatus("「" + snap.label + "」已在其他页面重新标记，已保留最新标记。", false);
+                        restored = true;
+                    } else {
+                        var addRes = store.addReview(siteId, snap.entry);
+                        if (!addRes || !addRes.ok) {
+                            state.storageError = (addRes && addRes.reason) || "storage_unavailable";
+                            setStatus(getErrorNotice(state.storageError), true);
+                        } else {
+                            state.storageError = "";
+                            state.undoSnapshot = null;
+                            state.reviewSessionCompleted = false;
+                            loadMarkedReviewsFromStore();
+                            state.reviewCursorKey = snap.questionKey;
+                            setStatus("已撤销，已恢复「" + snap.label + "」至待复习队列。", false);
+                            restored = true;
+                        }
+                    }
+                }
+            } finally {
+                state.isMutatingReview = false;
+            }
+
+            syncAllReviewButtons();
+            if (restored) {
+                var queue = deriveReviewQueue();
+                var idx = findQuestionIndexInQueue(queue, snap.questionKey);
+                if (idx !== -1) {
+                    focusQuestionStem(queue[idx]);
+                }
+            }
+            return restored;
         }
 
         function attachStudyDecorationsForQuestion(q) {
@@ -997,6 +1460,8 @@
 
             loadMarkedReviewsFromStore();
             state.preStudyExpanded.clear();
+            state.undoSnapshot = null;
+            state.reviewSessionCompleted = false;
 
             for (var i = 0; i < state.questions.length; i++) {
                 var q = state.questions[i];
@@ -1017,6 +1482,19 @@
                 shell.classList.add("is-study-mode");
             }
 
+            // 若刚通过 #review= 定位到当前待复习题，优先以该题作为连续复习起点
+            var initialQueue = deriveReviewQueue();
+            var focusedKey = null;
+            if (state.lastFocusedStem) {
+                for (var k = 0; k < initialQueue.length; k++) {
+                    if (initialQueue[k].stemEl === state.lastFocusedStem) {
+                        focusedKey = initialQueue[k].questionKey;
+                        break;
+                    }
+                }
+            }
+            state.reviewCursorKey = focusedKey || (initialQueue.length > 0 ? initialQueue[0].questionKey : null);
+
             if (state.storageError) {
                 setStatus(getErrorNotice(state.storageError), true);
             } else if (!(enterOpts && enterOpts.silent)) {
@@ -1031,6 +1509,19 @@
         function exitStudyMode(exitOpts) {
             if (!state.active) return false;
             var bqApi = getBlockquotesApi();
+
+            state.reviewCursorKey = null;
+            state.undoSnapshot = null;
+            state.reviewSessionCompleted = false;
+            clearCurrentReviewHighlights();
+            if (state.pulseTimer) {
+                win.clearTimeout(state.pulseTimer);
+                state.pulseTimer = null;
+            }
+            if (state.pulsedStem && state.pulsedStem.classList) {
+                state.pulsedStem.classList.remove("detail-study-review-target");
+            }
+            state.pulsedStem = null;
 
             if (bqApi && typeof bqApi.setExpanded === "function") {
                 state.preStudyExpanded.forEach(function (wasExpanded, wrapper) {
@@ -1135,51 +1626,23 @@
 
             hideJumpNotice();
 
-            // 明确仅定位题干，确保对应答案折叠块保持收起以防剧透
-            var bqApi = getBlockquotesApi();
-            if (bqApi && typeof bqApi.setExpanded === "function" && q.answerWrapper) {
-                bqApi.setExpanded(q.answerWrapper, false);
-            }
-
             if (state.lastFocusedHash === hash && state.lastFocusedStem === q.stemEl) {
+                var bqApiSame = getBlockquotesApi();
+                if (bqApiSame && typeof bqApiSame.setExpanded === "function" && q.answerWrapper) {
+                    bqApiSame.setExpanded(q.answerWrapper, false);
+                }
                 return true;
             }
             state.lastFocusedHash = hash;
             state.lastFocusedStem = q.stemEl;
 
-            var stem = q.stemEl;
-            if (typeof stem.scrollIntoView === "function") {
-                var reduceMotion = Boolean(
-                    win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches
-                );
-                try {
-                    stem.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" });
-                } catch (_err) {
-                    stem.scrollIntoView();
+            focusQuestionStem(q);
+            if (state.active) {
+                var queue = deriveReviewQueue();
+                if (findQuestionIndexInQueue(queue, q.questionKey) !== -1) {
+                    state.reviewCursorKey = q.questionKey;
+                    syncContinuousReviewUi();
                 }
-            }
-            if (stem.setAttribute) {
-                stem.setAttribute("tabindex", "-1");
-            }
-            if (typeof stem.focus === "function") {
-                try {
-                    stem.focus({ preventScroll: true });
-                } catch (_err) {
-                    stem.focus();
-                }
-            }
-            if (stem.classList) {
-                stem.classList.remove("detail-study-review-target");
-                stem.classList.add("detail-study-review-target");
-                if (state.pulseTimer) {
-                    win.clearTimeout(state.pulseTimer);
-                }
-                state.pulseTimer = win.setTimeout(function () {
-                    if (stem.classList) {
-                        stem.classList.remove("detail-study-review-target");
-                    }
-                    state.pulseTimer = null;
-                }, 1600);
             }
             return true;
         }
@@ -1257,6 +1720,26 @@
             toggleStudyMode();
         }
 
+        function onReviewPrevClick() {
+            prevReviewQuestion();
+        }
+
+        function onReviewNextClick() {
+            nextReviewQuestion();
+        }
+
+        function onReviewCurrentClick() {
+            focusCurrentReviewQuestion();
+        }
+
+        function onReviewCompleteClick() {
+            completeCurrentReview();
+        }
+
+        function onReviewUndoClick() {
+            undoLastCompletedReview();
+        }
+
         function onBlockquotesReady() {
             rescan();
         }
@@ -1270,6 +1753,24 @@
         if (toggleBtn) {
             toggleBtn.addEventListener("click", onToggleClick);
         }
+        if (reviewPrevBtn) {
+            reviewPrevBtn.addEventListener("click", onReviewPrevClick);
+        }
+        if (reviewCurrentBtn) {
+            reviewCurrentBtn.addEventListener("click", onReviewCurrentClick);
+        }
+        if (reviewNextBtn) {
+            reviewNextBtn.addEventListener("click", onReviewNextClick);
+        }
+        if (reviewCompleteBtn) {
+            reviewCompleteBtn.addEventListener("click", onReviewCompleteClick);
+        }
+        if (reviewUndoBtn) {
+            reviewUndoBtn.addEventListener("click", onReviewUndoClick);
+        }
+        if (reviewDoneUndoBtn) {
+            reviewDoneUndoBtn.addEventListener("click", onReviewUndoClick);
+        }
         if (jumpNoticeDismissBtn) {
             jumpNoticeDismissBtn.addEventListener("click", onJumpNoticeDismiss);
         }
@@ -1281,7 +1782,22 @@
             if (typeof store.subscribe === "function") {
                 state.unsubscribeStore = store.subscribe(siteId, function (evt) {
                     if (!evt || (evt.kind !== "reviews" && evt.kind !== "all")) return;
+                    // 防同页自身写操作触发的同步重入，确保游标与单步撤销状态不被覆盖
+                    if (state.isMutatingReview) return;
+                    var beforeQueue = deriveReviewQueue();
+                    var beforeIdx = findQuestionIndexInQueue(beforeQueue, state.reviewCursorKey);
                     loadMarkedReviewsFromStore();
+                    if (state.undoSnapshot && state.markedKeys.has(state.undoSnapshot.questionKey)) {
+                        state.undoSnapshot = null;
+                    }
+                    var afterQueue = deriveReviewQueue();
+                    if (afterQueue.length > 0) {
+                        state.reviewSessionCompleted = false;
+                    }
+                    if (state.reviewCursorKey && findQuestionIndexInQueue(afterQueue, state.reviewCursorKey) === -1) {
+                        var nextTarget = pickNextCursorFromTransition(beforeQueue, beforeIdx, afterQueue);
+                        state.reviewCursorKey = nextTarget ? nextTarget.questionKey : null;
+                    }
                     syncAllReviewButtons();
                 });
             }
@@ -1298,6 +1814,24 @@
         function destroy() {
             if (toggleBtn) {
                 toggleBtn.removeEventListener("click", onToggleClick);
+            }
+            if (reviewPrevBtn) {
+                reviewPrevBtn.removeEventListener("click", onReviewPrevClick);
+            }
+            if (reviewCurrentBtn) {
+                reviewCurrentBtn.removeEventListener("click", onReviewCurrentClick);
+            }
+            if (reviewNextBtn) {
+                reviewNextBtn.removeEventListener("click", onReviewNextClick);
+            }
+            if (reviewCompleteBtn) {
+                reviewCompleteBtn.removeEventListener("click", onReviewCompleteClick);
+            }
+            if (reviewUndoBtn) {
+                reviewUndoBtn.removeEventListener("click", onReviewUndoClick);
+            }
+            if (reviewDoneUndoBtn) {
+                reviewDoneUndoBtn.removeEventListener("click", onReviewUndoClick);
             }
             if (jumpNoticeDismissBtn) {
                 jumpNoticeDismissBtn.removeEventListener("click", onJumpNoticeDismiss);
@@ -1323,6 +1857,18 @@
             exitStudyMode: exitStudyMode,
             toggleStudyMode: toggleStudyMode,
             focusReviewHash: focusReviewHash,
+            getReviewQueue: deriveReviewQueue,
+            getCurrentReviewQuestion: function () {
+                var qList = deriveReviewQueue();
+                var idx = findQuestionIndexInQueue(qList, state.reviewCursorKey);
+                return idx !== -1 ? qList[idx] : (qList[0] || null);
+            },
+            prevReviewQuestion: prevReviewQuestion,
+            nextReviewQuestion: nextReviewQuestion,
+            focusCurrentReviewQuestion: focusCurrentReviewQuestion,
+            completeCurrentReview: completeCurrentReview,
+            undoLastCompletedReview: undoLastCompletedReview,
+            hasUndoSnapshot: function () { return Boolean(state.undoSnapshot); },
             getQuestions: function () { return state.questions.slice(); },
             isActive: function () { return state.active; },
             destroy: destroy

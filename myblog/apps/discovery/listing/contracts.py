@@ -79,3 +79,4 @@ class ListingViewModel:
     show_date_jump: bool = True
     sequence_start: int | None = None
     preserved_params: list[tuple[str, str]] = field(default_factory=list)
+    reading_site_id: int | None = None
