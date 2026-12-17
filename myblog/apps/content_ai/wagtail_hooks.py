@@ -52,7 +52,7 @@ from .admin_views import (
 from .forms import AIPromptBindingAdminForm, AIPromptTemplateAdminForm
 from .models import AIPromptBinding, AIPromptTemplate, AIServiceSettings
 
-CONTENT_AI_ASSET_VERSION = "20261215c"
+CONTENT_AI_ASSET_VERSION = "20261217a"
 
 
 def _ai_static(asset_path: str) -> str:

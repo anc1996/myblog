@@ -47,9 +47,12 @@ from .services import (
     resolve_prompt_template,
     resolve_runtime_ai_config,
 )
+from .study_check import StudyFinding, inspect_study_markdown
 from .text_extractor import (
     MARKDOWN_BLOCK_TYPES,
     MAX_BLOCK_TEXT_CHARS,
+    MAX_EXTRACTOR_BLOCKS,
+    MAX_TOTAL_EXTRACTED_CHARS,
     BlockSource,
     TextExtractionResult,
     extract_text_from_blocks,
@@ -134,6 +137,7 @@ MAX_REWRITE_CONTEXT_CHARS = 400
 MAX_OUTLINE_SECTIONS = 20
 MAX_OUTLINE_BULLETS_PER_SECTION = 8
 MAX_ADAPTER_CUSTOM_ISSUES = 20
+MAX_STUDY_ISSUES = 50
 MAX_AI_REVIEW_ISSUES = 5
 LONG_PARAGRAPH_THRESHOLD = 500
 MIN_CONTENT_LENGTH_WARNING = 120
@@ -1632,6 +1636,80 @@ def _text_target(
     return None
 
 
+def _study_structure_issues(
+    raw_blocks: Any, extraction: TextExtractionResult, fields: set[str], warnings: list[str],
+) -> list[dict[str, Any]]:
+    if isinstance(raw_blocks, str):
+        try:
+            raw_blocks = json.loads(raw_blocks)
+        except (ValueError, RecursionError):
+            return []
+    if not isinstance(raw_blocks, (list, tuple)):
+        return []
+
+    findings: list[tuple[StudyFinding, dict[str, Any]]] = []
+    has_answer_evidence = capped = False
+    incomplete = len(raw_blocks) > MAX_EXTRACTOR_BLOCKS
+    remaining = MAX_TOTAL_EXTRACTED_CHARS
+    for index, block in enumerate(raw_blocks[:MAX_EXTRACTOR_BLOCKS]):
+        if not isinstance(block, dict):
+            continue
+        name = block.get("field")
+        if not isinstance(name, str) or name not in fields:
+            continue
+        kind = str(block.get("type") or "").strip().lower()
+        if kind not in MARKDOWN_BLOCK_TYPES:
+            continue
+        markdown, subfield = markdown_block_content(block.get("value"))
+        if not isinstance(markdown, str) or not markdown:
+            continue
+        source = extraction.block_sources.get(index)
+        # 即便图片清理把整块压缩到提取预算内，专项解析也不能扫描无界的原文。
+        if (
+            source is None or source.field not in fields or source.block_type != kind
+            or len(markdown) >= MAX_BLOCK_TEXT_CHARS or len(markdown) > remaining
+        ):
+            incomplete = True
+            continue
+        remaining -= len(markdown)
+        try:
+            result = inspect_study_markdown(markdown)
+        except Exception:
+            # 解析失败只跳过当前块；提示和日志都不回显原稿或解析器异常文本。
+            incomplete = True
+            continue
+        has_answer_evidence |= result.has_answer_evidence
+        available = MAX_STUDY_ISSUES - len(findings)
+        capped |= len(result.findings) > available
+        if available and result.findings:
+            base_target = _block_target(source, subfield=subfield)
+            lines = markdown.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            for item in result.findings[:available]:
+                snippet = _target_text(item.snippet)
+                # 编辑器先在目标行附近查找片段。如果前一行可能抢先匹配，只交给编辑器行号。
+                current = lines[item.line - 1]
+                previous = lines[item.line - 2] if item.line > 1 else ""
+                if snippet not in current or snippet in previous:
+                    snippet = ""
+                target = {**base_target, "kind": "snippet", "line": item.line, "heading": "", "snippet": snippet}
+                findings.append((item, target))
+
+    if incomplete:
+        warnings.append("部分学习材料积木未完整检查（内容超出安全范围、定位不可确认或解析失败），请人工核对。")
+    if capped:
+        warnings.append(f"学习材料专项问题超过 {MAX_STUDY_ISSUES} 条，仅显示前 {MAX_STUDY_ISSUES} 条。")
+    return [
+        {
+            "severity": item.severity(has_answer_evidence=has_answer_evidence),
+            "category": item.category,
+            "title": item.title,
+            "detail": item.detail,
+            "target": target,
+        }
+        for item, target in findings
+    ]
+
+
 def _validate_adapter_issue(raw: Any, fields: set[str]) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -2013,6 +2091,11 @@ def check_page_structure(
                             break
         except Exception:
             warnings.append("页面专属结构体检规则执行异常，已跳过适配器自定义检查。")
+
+    # 专项只处理声明开启、且由正文提取器确认过来源的原始 Markdown 积木。
+    study_fields = set(adapter.source_fields).intersection(adapter.study_check_fields)
+    if study_fields:
+        issues.extend(_study_structure_issues(raw_blocks, extraction, study_fields, warnings))
 
     # --- 第二层：可选 AI 深度连贯性与可读性审读 ---
     include_ai_review = bool(req_payload.get("include_ai_review", False))

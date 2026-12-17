@@ -272,6 +272,11 @@ _MD_WITH_HTML = _build_md_renderer(allow_raw_html=True)
 _MD_NO_HTML = _build_md_renderer(allow_raw_html=False)
 
 
+def parse_markdown_tokens(md_text: str):
+    """解析原始 Markdown，保留源码行映射，不经过可能插入行的渲染预处理。"""
+    return _MD_WITH_HTML.parse(md_text)
+
+
 def render_markdown_to_html(md_text: str, *, allow_raw_html: bool = True) -> str:
     """使用统一 CommonMark + GFM 渲染器转换 Markdown 文本（调用方负责后续 nh3 净化）。"""
     if not md_text:

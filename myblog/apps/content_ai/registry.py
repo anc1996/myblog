@@ -106,6 +106,7 @@ class AIPageAdapter:
     metadata_input_policy: dict[str, tuple[str, ...] | None] | None = None
     metadata_output_policy: bool = False
     structure_target_fields: tuple[str, ...] = ()
+    study_check_fields: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         self.type_key = str(self.type_key or "").strip()

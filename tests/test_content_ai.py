@@ -2753,6 +2753,34 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
             "block_type": "markdown", "subfield": None, "line": 4, "heading": "检查", "snippet": "TODO 待补充",
         })
 
+    def test_structure_check_endpoint_returns_study_findings_only_to_authorized_editor(self):
+        page = self._create_blog_for(self.author_a)
+        block_id = str(uuid4())
+        data = json.dumps({
+            "page_id": page.pk,
+            "blocks": [{"type": "markdown", "field": "body", "index": 0, "id": block_id,
+                        "value": {"markdown": "\r\n\r\n**例题** 2\r\n\r\n> **正确答案：D**"}}],
+        })
+        url = reverse("content_ai_editor_structure_check")
+        for denied_user in (self.editor_no_ai, self.author_b):
+            self.client.force_login(denied_user)
+            response = self.client.post(url, data=data, content_type="application/json")
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("study_answer_first_line", response.content.decode())
+
+        self.client.force_login(self.author_a)
+        response = self.client.post(url, data=data, content_type="application/json")
+        self.assertEqual(response.status_code, 200, response.content)
+        result = response.json()
+        issue = next(item for item in result["issues"] if item["category"] == "study_answer_first_line")
+        self.assertEqual(result["source"], "local")
+        self.assertEqual(issue["severity"], "warning")
+        self.assertEqual(issue["target"], {
+            "kind": "snippet", "field": "body", "block_id": block_id, "block_index": 0,
+            "block_type": "markdown", "subfield": "markdown", "line": 5, "heading": "", "snippet": "正确答案",
+        })
+        self.assertNotIn("正确答案：D", json.dumps(issue, ensure_ascii=False))
+
     def test_phase2_endpoints_permission_csrf_and_unsupported_adapter(self):
         page_a = self._create_blog_for(self.author_a, "作者A文章")
         page_b = self._create_blog_for(self.author_b, "作者B文章")
@@ -3582,6 +3610,124 @@ class ContentAIStructureTargetTests(SimpleTestCase):
         # 保留的最后一行正好截在占位词后，仍统计疑似问题，但不能给出不可靠的目标。
         giant_block = {"type": "markdown", "field": "body", "value": "文" * 199_995 + " TODO继续写"}
         self.assertIsNone(self.check(blocks=[giant_block])["存在未完成占位词"])
+
+
+class ContentAIStudyStructureCheckTests(SimpleTestCase):
+    def check(self, adapter=None, **payload):
+        adapter = adapter or self.adapters["blog_page"]
+        return check_page_structure(user=None, site=None, adapter=adapter, payload=payload)
+
+    def setUp(self):
+        self.adapters = {item.type_key: item for item in list_ai_page_adapters()}
+
+    @staticmethod
+    def study_issues(result):
+        return [item for item in result["issues"] if item["category"].startswith("study_")]
+
+    def test_study_scan_reuses_sources_and_never_pairs_across_blocks(self):
+        block_id = str(uuid4())
+        blocks = [
+            {"type": "code", "field": "body", "index": 0, "value": "**习题** 99"},
+            {"type": "markdown", "field": "body", "index": 1, "id": block_id, "value": "\n**习题** 1"},
+            {"type": "markdown", "field": "body", "index": 2, "id": block_id,
+             "value": "\n\n> **正确答案：D**"},
+            {"type": "markdown", "field": "body", "index": 3, "value": "**习题 2**\n\n> **参考答案**"},
+        ]
+        result = self.check(blocks=json.dumps(blocks))
+        missing, format_issue = self.study_issues(result)
+        self.assertEqual(missing["severity"], "warning")
+        self.assertEqual(missing["target"], {
+            "kind": "snippet", "field": "body", "block_id": None, "block_index": 1,
+            "block_type": "markdown", "subfield": None, "line": 2, "heading": "", "snippet": "习题",
+        })
+        self.assertEqual(format_issue["category"], "study_answer_first_line")
+        self.assertEqual(format_issue["target"]["block_index"], 3)
+        self.assertEqual(result["source"], "local")
+        self.assertIn("正文内容偏短", {item["title"] for item in result["issues"]})
+
+    def test_only_verified_markdown_in_enabled_source_fields_is_checked(self):
+        question = "**习题** 1"
+        blocks = [
+            {"type": "markdown", "field": "intro", "index": 0, "value": question},
+            {"type": "markdown", "field": "body", "index": 99, "value": question},
+            {"type": "markdown", "field": "body", "index": True, "value": question},
+            {"type": "raw_markdown", "field": "body", "index": 2, "value": question},
+            {"type": "markdown", "value": question},
+        ]
+        self.assertEqual(self.study_issues(self.check(blocks=blocks, raw_markdown=question)), [])
+        for key in ("guide_page", "project_page"):
+            with self.subTest(key=key):
+                self.assertEqual(self.study_issues(self.check(
+                    self.adapters[key], blocks=[{"type": "markdown", "field": "body", "value": question}],
+                )), [])
+        extension = AIPageAdapter(
+            type_key="extra", model_label="wagtailcore.Page", label="扩展",
+            source_fields=("body", "exercise"), study_check_fields=("exercise", "intro"),
+            supported_abilities=("structure_check",),
+        )
+        issues = self.study_issues(self.check(extension, blocks=[
+            {"type": "markdown", "field": "intro", "value": question},
+            {"type": "markdown", "field": "body", "value": question},
+            {"type": "markdown", "field": "exercise", "value": question},
+        ]))
+        self.assertEqual([item["target"]["field"] for item in issues], ["exercise"])
+
+    def test_study_issues_are_capped_independently_and_included_in_summary(self):
+        result = self.check(blocks=[{
+            "type": "markdown", "field": "body",
+            "value": "\n\n".join(f"**习题** {i}" for i in range(1, 53)),
+        }])
+        study_issues = self.study_issues(result)
+        self.assertEqual(len(study_issues), 50)
+        self.assertEqual([item["target"]["line"] for item in study_issues], list(range(1, 100, 2)))
+        self.assertTrue(any("学习材料" in notice and "50" in notice for notice in result["warnings"]))
+        self.assertGreater(len(result["issues"]), 50)
+        for severity, count in result["summary_counts"].items():
+            self.assertEqual(count, sum(item["severity"] == severity for item in result["issues"]))
+
+    def test_study_scan_skips_oversized_or_extraction_truncated_blocks(self):
+        blocks = [
+            {"type": "markdown", "field": "body", "value": "**习题** 1\n\n" + "文" * 200_000},
+            {"type": "markdown", "field": "body", "value": "文" * 190_000},
+            {"type": "markdown", "field": "body", "value": "**习题** 2\n\n" + "文" * 140_000},
+        ]
+        result = self.check(blocks=blocks)
+        self.assertEqual(self.study_issues(result), [])
+        self.assertTrue(any("学习材料" in notice and "未完整检查" in notice for notice in result["warnings"]))
+
+    def test_study_notice_when_last_block_is_skipped_after_exact_extraction_limit(self):
+        result = self.check(blocks=[
+            {"type": "text", "field": "body", "value": "文" * size}
+            for size in (180_000, 180_000, 140_000)
+        ] + [{"type": "markdown", "field": "body", "value": "**习题** 1"}])
+        self.assertEqual(self.study_issues(result), [])
+        self.assertTrue(any("学习材料" in notice and "未完整检查" in notice for notice in result["warnings"]))
+
+    def test_answer_target_uses_line_only_if_preview_would_match_the_previous_line(self):
+        result = self.check(blocks=[{
+            "type": "markdown", "field": "body",
+            "value": "**习题 1**\n查看正确答案前先完成题目。\n> **正确答案：D**",
+        }])
+        [issue] = self.study_issues(result)
+        self.assertEqual((issue["target"]["line"], issue["target"]["snippet"]), (3, ""))
+
+    def test_one_study_parser_failure_keeps_other_checks_and_hides_exception_text(self):
+        from content_ai.study_check import inspect_study_markdown
+
+        def inspect(markdown):
+            if markdown.startswith("TODO"):
+                raise RuntimeError("private draft text")
+            return inspect_study_markdown(markdown)
+
+        with mock.patch("content_ai.writing.inspect_study_markdown", side_effect=inspect):
+            result = self.check(blocks=[
+                {"type": "markdown", "field": "body", "value": "TODO"},
+                {"type": "markdown", "field": "body", "value": "## 例题 2"},
+            ])
+        self.assertEqual([item["category"] for item in self.study_issues(result)], ["study_question_heading"])
+        self.assertIn("存在未完成占位词", {item["title"] for item in result["issues"]})
+        self.assertTrue(any("学习材料" in notice and "未完整检查" in notice for notice in result["warnings"]))
+        self.assertNotIn("private draft text", str(result))
 
 
 @override_settings(CONTENT_AI_ENCRYPTION_KEYS=TEST_FERNET_KEY)

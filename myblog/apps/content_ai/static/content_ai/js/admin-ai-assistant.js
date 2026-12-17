@@ -12,6 +12,25 @@
 
     var UPLOAD_TOKEN_RE = /<!--cb-vditor-upload:[A-Za-z0-9]+-->/g;
     var REAL_BLOCK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    // UX-21：学习材料发布前专项体检的 4 类确定性 category（与后端 structure_check 契约保持一致）
+    var STUDY_ISSUE_CATEGORIES = {
+        study_missing_answer: true,
+        study_answer_first_line: true,
+        study_question_heading: true,
+        study_material_pairing: true
+    };
+    var STRUCTURE_FIELD_LABELS = {
+        body: "正文",
+        title: "标题",
+        intro: "简介",
+        summary: "摘要",
+        tags: "标签",
+        featured_image: "封面图",
+        cover_image: "封面图",
+        topic: "主题分类",
+        repo_url: "仓库地址",
+        search_description: "搜索描述"
+    };
     var RICH_TEXT_KEYS = {
         rich_text: true,
         richtext: true,
@@ -205,6 +224,490 @@
         var trimmed = rawId.trim();
         if (!REAL_BLOCK_UUID_RE.test(trimmed)) return null;
         return trimmed.toLowerCase();
+    }
+
+    function isStudyCheckCategory(category) {
+        var key = String(category || "").trim();
+        return Boolean(key && STUDY_ISSUE_CATEGORIES[key]);
+    }
+
+    function isStudyCheckIssue(issue) {
+        if (!issue || typeof issue !== "object") return false;
+        if (String(issue.severity || "") === "pass") return false;
+        return isStudyCheckCategory(issue.category);
+    }
+
+    function isValidStructureTarget(target) {
+        if (!target || typeof target !== "object") return false;
+        var kind = String(target.kind || "").trim();
+        var fieldName = String(target.field || "").trim();
+        if (!fieldName) return false;
+        if (kind === "field") return true;
+        if (kind === "block" || kind === "snippet") {
+            var hasRealId = Boolean(normalizeRealBlockId(target.block_id));
+            var hasValidIdx = typeof target.block_index === "number" && isFinite(target.block_index) && target.block_index >= 0;
+            return hasRealId || hasValidIdx;
+        }
+        return false;
+    }
+
+    function getLocateButtonLabel(kind, isStudy) {
+        if (isStudy) return "定位问题";
+        if (kind === "field") return "定位字段";
+        if (kind === "block") return "定位积木";
+        if (kind === "snippet") return "定位首处问题";
+        return "定位";
+    }
+
+    function partitionStructureCheckIssues(issues) {
+        var list = Array.isArray(issues) ? issues : [];
+        var studyWarn = [];
+        var studySugg = [];
+        var generalWarn = [];
+        var generalSugg = [];
+        var passItems = [];
+
+        list.forEach(function (item) {
+            if (!item || typeof item !== "object") return;
+            var sev = String(item.severity || "suggestion");
+            if (sev === "pass") {
+                passItems.push(item);
+                return;
+            }
+            if (isStudyCheckCategory(item.category)) {
+                if (sev === "warning") studyWarn.push(item);
+                else studySugg.push(item);
+            } else {
+                if (sev === "warning") generalWarn.push(item);
+                else generalSugg.push(item);
+            }
+        });
+
+        var studyIssues = studyWarn.concat(studySugg);
+        var generalIssues = generalWarn.concat(generalSugg);
+        return {
+            studyIssues: studyIssues,
+            generalIssues: generalIssues,
+            passItems: passItems,
+            activeCount: studyIssues.length + generalIssues.length
+        };
+    }
+
+    function formatStructureIssueLocation(issue, fieldLabels) {
+        if (!issue || typeof issue !== "object") return "";
+        if (String(issue.severity || "") === "pass") return "";
+        var target = issue.target;
+        if (!isValidStructureTarget(target)) return "";
+        var kind = String(target.kind || "").trim();
+        var fieldName = String(target.field || "").trim();
+        var labelMap = fieldLabels && typeof fieldLabels === "object" ? fieldLabels : null;
+        var fieldLabel = (labelMap && labelMap[fieldName]) || STRUCTURE_FIELD_LABELS[fieldName] || fieldName || "正文";
+        if (kind === "field") {
+            return fieldLabel;
+        }
+        var parts = [fieldLabel];
+        if (typeof target.block_index === "number" && isFinite(target.block_index) && target.block_index >= 0) {
+            parts.push("第 " + (Math.floor(target.block_index) + 1) + " 个积木");
+        }
+        if (typeof target.line === "number" && isFinite(target.line) && target.line >= 1) {
+            parts.push("第 " + Math.floor(target.line) + " 行");
+        }
+        return parts.join(" · ");
+    }
+
+    function createStructureSvgIcon(doc, iconName, extraClass) {
+        var ns = "http://www.w3.org/2000/svg";
+        var svg = doc.createElementNS(ns, "svg");
+        svg.setAttribute("width", "14");
+        svg.setAttribute("height", "14");
+        svg.setAttribute("viewBox", "0 0 16 16");
+        svg.setAttribute("fill", "none");
+        svg.setAttribute("stroke", "currentColor");
+        svg.setAttribute("stroke-width", "1.6");
+        svg.setAttribute("stroke-linecap", "round");
+        svg.setAttribute("stroke-linejoin", "round");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("class", extraClass ? ("cai-inline-icon " + extraClass) : "cai-inline-icon");
+
+        function addPath(d) {
+            var p = doc.createElementNS(ns, "path");
+            p.setAttribute("d", d);
+            svg.appendChild(p);
+        }
+
+        function addCircle(cx, cy, r) {
+            var c = doc.createElementNS(ns, "circle");
+            c.setAttribute("cx", String(cx));
+            c.setAttribute("cy", String(cy));
+            c.setAttribute("r", String(r));
+            svg.appendChild(c);
+        }
+
+        if (iconName === "chevron-right") {
+            addPath("M6 3.5L10.5 8L6 12.5");
+        } else if (iconName === "book") {
+            addPath("M2.5 3.5h4a1.8 1.8 0 0 1 1.5.8V13a1.5 1.5 0 0 0-1.5-.5h-4z");
+            addPath("M13.5 3.5h-4a1.8 1.8 0 0 0-1.5.8V13a1.5 1.5 0 0 1 1.5-.5h4z");
+        } else if (iconName === "pin") {
+            addPath("M8 14s4.5-3.8 4.5-7.5a4.5 4.5 0 1 0-9 0C3.5 10.2 8 14 8 14z");
+            addCircle(8, 6.5, 1.5);
+        } else if (iconName === "target") {
+            addCircle(8, 8, 4.5);
+            addPath("M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2");
+            addCircle(8, 8, 1.2);
+        } else if (iconName === "warning") {
+            addPath("M8 2.2L14.2 13H1.8L8 2.2z");
+            addPath("M8 6.2v3.3");
+            addPath("M8 11.4h.01");
+        } else if (iconName === "info") {
+            addCircle(8, 8, 6);
+            addPath("M8 7.4v3.6");
+            addPath("M8 5.1h.01");
+        } else if (iconName === "check") {
+            addPath("M3.5 8.2L6.6 11.3L12.8 4.8");
+        }
+        return svg;
+    }
+
+    function createStructureCheckRenderer(options) {
+        var opts = options && typeof options === "object" ? options : {};
+        var doc = opts.doc || document;
+        var resultsBox = opts.resultsBox;
+        var isStaleFn = typeof opts.isStale === "function" ? opts.isStale : function () { return false; };
+        var onLocate = typeof opts.onLocate === "function" ? opts.onLocate : function () {};
+        var onBeforeRender = typeof opts.onBeforeRender === "function" ? opts.onBeforeRender : null;
+        var fieldLabels = opts.fieldLabels && typeof opts.fieldLabels === "object" ? opts.fieldLabels : null;
+
+        var currentFilter = "all";
+        var refs = {
+            filterRow: null,
+            allBtn: null,
+            studyBtn: null,
+            studyDetails: null,
+            generalSection: null,
+            passDetails: null
+        };
+
+        function emptyNode(el) {
+            while (el && el.firstChild) {
+                el.removeChild(el.firstChild);
+            }
+        }
+
+        function createIssueCard(issue) {
+            var sev = String((issue && issue.severity) || "suggestion");
+            var isStudy = isStudyCheckIssue(issue);
+            var card = doc.createElement("article");
+            card.className = "cai-issue-card cai-issue-card--" + sev;
+            card.setAttribute("data-cai-issue-category", String((issue && issue.category) || ""));
+            card.setAttribute("data-cai-issue-severity", sev);
+
+            var head = doc.createElement("div");
+            head.className = "cai-issue-head";
+            var titleEl = doc.createElement("h4");
+            titleEl.className = "cai-issue-title";
+            titleEl.textContent = String((issue && issue.title) || "");
+
+            var badge = doc.createElement("span");
+            badge.className = "cai-badge " + (
+                sev === "warning" ? "cai-badge--warn" : (sev === "pass" ? "cai-badge--ok" : "cai-badge--info")
+            );
+            badge.appendChild(createStructureSvgIcon(
+                doc,
+                sev === "warning" ? "warning" : (sev === "pass" ? "check" : "info")
+            ));
+            badge.appendChild(doc.createTextNode(
+                sev === "warning" ? "需关注" : (sev === "pass" ? "已通过" : "优化建议")
+            ));
+            head.appendChild(titleEl);
+            head.appendChild(badge);
+            card.appendChild(head);
+
+            var locationText = formatStructureIssueLocation(issue, fieldLabels);
+            if (locationText) {
+                var locRow = doc.createElement("div");
+                locRow.className = "cai-issue-location";
+                locRow.setAttribute("data-cai-issue-location", "1");
+                locRow.appendChild(createStructureSvgIcon(doc, "pin"));
+                var locTextEl = doc.createElement("span");
+                locTextEl.textContent = locationText;
+                locRow.appendChild(locTextEl);
+                card.appendChild(locRow);
+            }
+
+            if (issue && issue.detail) {
+                var detailEl = doc.createElement("p");
+                detailEl.className = "cai-issue-detail";
+                detailEl.textContent = String(issue.detail);
+                card.appendChild(detailEl);
+            }
+
+            if (sev !== "pass" && issue && isValidStructureTarget(issue.target)) {
+                var actionsRow = doc.createElement("div");
+                actionsRow.className = "cai-issue-actions";
+                var locateBtn = doc.createElement("button");
+                locateBtn.type = "button";
+                locateBtn.className = "cai-locate-btn";
+                var btnLabel = getLocateButtonLabel(String(issue.target.kind || ""), isStudy);
+                locateBtn.appendChild(createStructureSvgIcon(doc, "target"));
+                locateBtn.appendChild(doc.createTextNode(btnLabel));
+                locateBtn.setAttribute(
+                    "aria-label",
+                    btnLabel + "：" + String(issue.title || "") + (locationText ? ("（" + locationText + "）") : "")
+                );
+                locateBtn.disabled = Boolean(isStaleFn());
+                locateBtn.addEventListener("click", function () {
+                    onLocate(issue);
+                });
+                actionsRow.appendChild(locateBtn);
+                card.appendChild(actionsRow);
+            }
+            return card;
+        }
+
+        function setFilter(nextFilter) {
+            var normalized = nextFilter === "study" && refs.studyDetails ? "study" : "all";
+            currentFilter = normalized;
+
+            if (refs.allBtn) {
+                refs.allBtn.className = "cai-segmented-btn" + (normalized === "all" ? " is-active" : "");
+                refs.allBtn.setAttribute("aria-pressed", normalized === "all" ? "true" : "false");
+            }
+            if (refs.studyBtn) {
+                refs.studyBtn.className = "cai-segmented-btn" + (normalized === "study" ? " is-active" : "");
+                refs.studyBtn.setAttribute("aria-pressed", normalized === "study" ? "true" : "false");
+            }
+            if (refs.studyDetails) {
+                refs.studyDetails.hidden = false;
+                if (normalized === "study") {
+                    refs.studyDetails.open = true;
+                }
+            }
+            if (refs.generalSection) {
+                refs.generalSection.hidden = normalized === "study";
+            }
+            if (refs.passDetails) {
+                refs.passDetails.hidden = normalized === "study";
+            }
+        }
+
+        function syncLocateButtonsDisabled(disabled) {
+            if (!resultsBox || typeof resultsBox.querySelectorAll !== "function") return;
+            var btns = resultsBox.querySelectorAll(".cai-locate-btn");
+            for (var i = 0; i < btns.length; i += 1) {
+                btns[i].disabled = Boolean(disabled);
+            }
+        }
+
+        function render(data) {
+            var payload = data && typeof data === "object" ? data : {};
+            emptyNode(resultsBox);
+            currentFilter = "all";
+            refs = {
+                filterRow: null,
+                allBtn: null,
+                studyBtn: null,
+                studyDetails: null,
+                generalSection: null,
+                passDetails: null
+            };
+
+            if (onBeforeRender) {
+                onBeforeRender(resultsBox, payload);
+            }
+
+            var stats = payload.stats || {};
+            // summary_counts 直接消费后端统一汇总，绝不在前端对学习专项问题做二次加总
+            var counts = payload.summary_counts || {};
+            var statsGrid = doc.createElement("div");
+            statsGrid.className = "cai-stats-grid";
+            [
+                { key: "plain_text_chars", label: "有效字数", value: stats.plain_text_chars != null ? stats.plain_text_chars : 0, mod: "" },
+                { key: "block_count", label: "积木数", value: stats.block_count != null ? stats.block_count : 0, mod: "" },
+                { key: "heading_count", label: "标题数", value: stats.heading_count != null ? stats.heading_count : 0, mod: "" },
+                { key: "warning", label: "需关注", value: counts.warning != null ? counts.warning : 0, mod: "cai-stat-tile--warn" },
+                { key: "suggestion", label: "优化建议", value: counts.suggestion != null ? counts.suggestion : 0, mod: "cai-stat-tile--info" },
+                { key: "pass", label: "已通过", value: counts.pass != null ? counts.pass : 0, mod: "cai-stat-tile--ok" }
+            ].forEach(function (item) {
+                var tile = doc.createElement("div");
+                tile.className = item.mod ? ("cai-stat-tile " + item.mod) : "cai-stat-tile";
+                tile.setAttribute("data-cai-stat-key", item.key);
+                var val = doc.createElement("div");
+                val.className = "cai-stat-value";
+                val.textContent = String(item.value);
+                var lbl = doc.createElement("div");
+                lbl.className = "cai-stat-label";
+                lbl.textContent = item.label;
+                tile.appendChild(val);
+                tile.appendChild(lbl);
+                statsGrid.appendChild(tile);
+            });
+            resultsBox.appendChild(statsGrid);
+
+            var partitioned = partitionStructureCheckIssues(payload.issues);
+            var studyIssues = partitioned.studyIssues;
+            var generalIssues = partitioned.generalIssues;
+            var passItems = partitioned.passItems;
+            var hasStudyIssues = studyIssues.length > 0;
+
+            // 仅当存在学习材料专项问题时渲染筛选切换条与可折叠学习分组；普通文章保持 UX-08 简洁面板
+            if (hasStudyIssues) {
+                var filterRow = doc.createElement("div");
+                filterRow.className = "cai-filter-row";
+                filterRow.setAttribute("data-cai-study-filter", "1");
+
+                var seg = doc.createElement("div");
+                seg.className = "cai-segmented";
+                seg.setAttribute("role", "group");
+                seg.setAttribute("aria-label", "筛选体检问题");
+
+                var allBtn = doc.createElement("button");
+                allBtn.type = "button";
+                allBtn.className = "cai-segmented-btn is-active";
+                allBtn.setAttribute("data-cai-filter-value", "all");
+                allBtn.setAttribute("aria-pressed", "true");
+                allBtn.textContent = "全部问题 " + partitioned.activeCount;
+                allBtn.addEventListener("click", function () {
+                    setFilter("all");
+                });
+
+                var studyBtn = doc.createElement("button");
+                studyBtn.type = "button";
+                studyBtn.className = "cai-segmented-btn";
+                studyBtn.setAttribute("data-cai-filter-value", "study");
+                studyBtn.setAttribute("aria-pressed", "false");
+                studyBtn.textContent = "学习材料 " + studyIssues.length;
+                studyBtn.addEventListener("click", function () {
+                    setFilter("study");
+                });
+
+                seg.addEventListener("keydown", function (ev) {
+                    var key = ev && ev.key;
+                    if (key !== "ArrowLeft" && key !== "ArrowRight") return;
+                    if (ev.target === allBtn && typeof studyBtn.focus === "function") {
+                        ev.preventDefault();
+                        studyBtn.focus();
+                    } else if (ev.target === studyBtn && typeof allBtn.focus === "function") {
+                        ev.preventDefault();
+                        allBtn.focus();
+                    }
+                });
+
+                seg.appendChild(allBtn);
+                seg.appendChild(studyBtn);
+                filterRow.appendChild(seg);
+                resultsBox.appendChild(filterRow);
+
+                refs.filterRow = filterRow;
+                refs.allBtn = allBtn;
+                refs.studyBtn = studyBtn;
+
+                var studyDetails = doc.createElement("details");
+                studyDetails.className = "cai-group-details cai-study-details";
+                studyDetails.setAttribute("data-cai-study-group", "1");
+                studyDetails.open = true;
+
+                var studySummary = doc.createElement("summary");
+                studySummary.className = "cai-summary-trigger";
+
+                var studySummaryLeft = doc.createElement("span");
+                studySummaryLeft.className = "cai-summary-left";
+                studySummaryLeft.appendChild(createStructureSvgIcon(doc, "chevron-right", "cai-summary-chevron"));
+                studySummaryLeft.appendChild(createStructureSvgIcon(doc, "book"));
+                studySummaryLeft.appendChild(doc.createTextNode("学习材料检查"));
+
+                var studyCountEl = doc.createElement("span");
+                studyCountEl.className = "cai-group-count";
+                studyCountEl.textContent = studyIssues.length + " 项";
+
+                studySummary.appendChild(studySummaryLeft);
+                studySummary.appendChild(studyCountEl);
+                studyDetails.appendChild(studySummary);
+
+                var studyGroup = doc.createElement("div");
+                studyGroup.className = "cai-issue-group";
+                studyIssues.forEach(function (it) {
+                    studyGroup.appendChild(createIssueCard(it));
+                });
+                studyDetails.appendChild(studyGroup);
+                resultsBox.appendChild(studyDetails);
+                refs.studyDetails = studyDetails;
+            }
+
+            if (generalIssues.length > 0) {
+                var generalSection = doc.createElement("div");
+                generalSection.className = "cai-general-section";
+                generalSection.setAttribute("data-cai-general-group", "1");
+
+                if (hasStudyIssues) {
+                    var genHeading = doc.createElement("div");
+                    genHeading.className = "cai-section-heading";
+                    var genTitle = doc.createElement("span");
+                    genTitle.textContent = "常规检查项";
+                    var genCount = doc.createElement("span");
+                    genCount.className = "cai-group-count";
+                    genCount.textContent = generalIssues.length + " 项";
+                    genHeading.appendChild(genTitle);
+                    genHeading.appendChild(genCount);
+                    generalSection.appendChild(genHeading);
+                }
+
+                var generalGroup = doc.createElement("div");
+                generalGroup.className = "cai-issue-group";
+                generalIssues.forEach(function (it) {
+                    generalGroup.appendChild(createIssueCard(it));
+                });
+                generalSection.appendChild(generalGroup);
+                resultsBox.appendChild(generalSection);
+                refs.generalSection = generalSection;
+            }
+
+            if (passItems.length > 0) {
+                var passDetails = doc.createElement("details");
+                passDetails.className = "cai-pass-details cai-group-details";
+                passDetails.setAttribute("data-cai-pass-group", "1");
+                passDetails.open = false;
+
+                var passSummary = doc.createElement("summary");
+                passSummary.className = "cai-pass-summary cai-summary-trigger";
+
+                var passSummaryLeft = doc.createElement("span");
+                passSummaryLeft.className = "cai-summary-left";
+                passSummaryLeft.appendChild(createStructureSvgIcon(doc, "chevron-right", "cai-summary-chevron"));
+                passSummaryLeft.appendChild(createStructureSvgIcon(doc, "check"));
+                passSummaryLeft.appendChild(doc.createTextNode("已通过检查项"));
+
+                var passCountEl = doc.createElement("span");
+                passCountEl.className = "cai-group-count";
+                passCountEl.textContent = passItems.length + " 项";
+
+                passSummary.appendChild(passSummaryLeft);
+                passSummary.appendChild(passCountEl);
+                passDetails.appendChild(passSummary);
+
+                var passGroup = doc.createElement("div");
+                passGroup.className = "cai-issue-group";
+                passItems.forEach(function (it) {
+                    passGroup.appendChild(createIssueCard(it));
+                });
+                passDetails.appendChild(passGroup);
+                resultsBox.appendChild(passDetails);
+                refs.passDetails = passDetails;
+            }
+
+            var disclaimer = doc.createElement("p");
+            disclaimer.className = "cai-note cai-check-disclaimer";
+            disclaimer.textContent = "体检仅作参考，不阻断发布。";
+            resultsBox.appendChild(disclaimer);
+        }
+
+        return {
+            createIssueCard: createIssueCard,
+            render: render,
+            setFilter: setFilter,
+            getFilter: function () { return currentFilter; },
+            syncLocateButtonsDisabled: syncLocateButtonsDisabled
+        };
     }
 
     function cssAttrEscape(val) {
@@ -2221,7 +2724,7 @@
 
         var checkHint = document.createElement("p");
         checkHint.className = "cai-note";
-        checkHint.textContent = "默认执行毫秒级零成本本地体检（标题、简介、标签、封面、正文篇幅、标题层级、空章节、长段落、未完成占位词及页面专属门禁预检）。";
+        checkHint.textContent = "默认执行毫秒级零成本本地体检（标题、简介、标签、封面、正文篇幅、标题层级、空章节、长段落、未完成占位词、学习材料排版及页面专属门禁预检）。";
         checkControl.appendChild(checkHint);
 
         var checkBtnRow = document.createElement("div");
@@ -3724,10 +4227,9 @@
         }
 
         function syncStructureLocateButtonsDisabled(disabled) {
-            var btns = checkResultsBox.querySelectorAll(".cai-locate-btn");
-            btns.forEach(function (btn) {
-                btn.disabled = Boolean(disabled);
-            });
+            if (structureCheckRenderer) {
+                structureCheckRenderer.syncLocateButtonsDisabled(disabled);
+            }
         }
 
         function setStructureCheckStale(isStale) {
@@ -3766,27 +4268,6 @@
             form.addEventListener("input", onFormEditEvent, true);
             form.addEventListener("change", onFormEditEvent, true);
         })();
-
-        function isValidStructureTarget(target) {
-            if (!target || typeof target !== "object") return false;
-            var kind = String(target.kind || "").trim();
-            var fieldName = String(target.field || "").trim();
-            if (!fieldName) return false;
-            if (kind === "field") return true;
-            if (kind === "block" || kind === "snippet") {
-                var hasRealId = Boolean(normalizeRealBlockId(target.block_id));
-                var hasValidIdx = typeof target.block_index === "number" && isFinite(target.block_index) && target.block_index >= 0;
-                return hasRealId || hasValidIdx;
-            }
-            return false;
-        }
-
-        function getLocateButtonLabel(kind) {
-            if (kind === "field") return "定位字段";
-            if (kind === "block") return "定位积木";
-            if (kind === "snippet") return "定位首处问题";
-            return "定位";
-        }
 
         function isElementVisible(el) {
             if (!el || !el.isConnected) return false;
@@ -4433,120 +4914,35 @@
             });
         }
 
-        function createIssueCard(issue) {
-            var sev = String((issue && issue.severity) || "suggestion");
-            var card = document.createElement("div");
-            card.className = "cai-issue-card cai-issue-card--" + sev;
-            var head = document.createElement("div");
-            head.className = "cai-issue-head";
-            var titleEl = document.createElement("h4");
-            titleEl.className = "cai-issue-title";
-            titleEl.textContent = String((issue && issue.title) || "");
-            var badge = document.createElement("span");
-            badge.className = "cai-badge " + (
-                sev === "warning" ? "cai-badge--warn" : (sev === "pass" ? "cai-badge--ok" : "cai-badge--info")
-            );
-            badge.textContent = sev === "warning" ? "需关注" : (sev === "pass" ? "已通过" : "优化建议");
-            head.appendChild(titleEl);
-            head.appendChild(badge);
-            card.appendChild(head);
-            if (issue && issue.detail) {
-                var detailEl = document.createElement("p");
-                detailEl.className = "cai-issue-detail";
-                detailEl.textContent = String(issue.detail);
-                card.appendChild(detailEl);
-            }
-            if (sev !== "pass" && issue && isValidStructureTarget(issue.target)) {
-                var actionsRow = document.createElement("div");
-                actionsRow.className = "cai-issue-actions";
-                var locateBtn = document.createElement("button");
-                locateBtn.type = "button";
-                locateBtn.className = "cai-locate-btn";
-                var btnLabel = getLocateButtonLabel(String(issue.target.kind || ""));
-                locateBtn.textContent = btnLabel;
-                locateBtn.setAttribute("aria-label", btnLabel + "：" + String(issue.title || ""));
-                locateBtn.disabled = Boolean(structureCheckState.stale);
-                locateBtn.addEventListener("click", function () {
-                    locateStructureIssueTarget(issue);
+        var structureFieldLabels = (function buildStructureFieldLabelMap() {
+            var map = Object.assign({}, STRUCTURE_FIELD_LABELS);
+            var targetFields = Array.isArray(adapter.target_fields) ? adapter.target_fields : [];
+            targetFields.forEach(function (spec) {
+                if (spec && spec.field_name && spec.label && !map[spec.field_name]) {
+                    map[spec.field_name] = String(spec.label);
+                }
+            });
+            return map;
+        })();
+
+        var structureCheckRenderer = createStructureCheckRenderer({
+            doc: document,
+            resultsBox: checkResultsBox,
+            isStale: function () { return Boolean(structureCheckState.stale); },
+            onLocate: locateStructureIssueTarget,
+            fieldLabels: structureFieldLabels,
+            onBeforeRender: function (container, data) {
+                structureStaleBanner = null;
+                ensureStructureStaleBanner();
+                appendRuntimeMeta(container, data, {
+                    "local+ai": "本地确定性规则 + AI 深度审读",
+                    "local": "本地确定性规则（零外发）"
                 });
-                actionsRow.appendChild(locateBtn);
-                card.appendChild(actionsRow);
             }
-            return card;
-        }
+        });
 
         function renderStructureCheckResult(data) {
-            clearContainer(checkResultsBox);
-            structureStaleBanner = null;
-            ensureStructureStaleBanner();
-            appendRuntimeMeta(checkResultsBox, data, {
-                "local+ai": "本地确定性规则 + AI 深度审读",
-                "local": "本地确定性规则（零外发）"
-            });
-
-            var stats = data.stats || {};
-            var counts = data.summary_counts || {};
-            var statsGrid = document.createElement("div");
-            statsGrid.className = "cai-stats-grid";
-            [
-                { label: "有效字数", value: stats.plain_text_chars != null ? stats.plain_text_chars : 0 },
-                { label: "积木数", value: stats.block_count != null ? stats.block_count : 0 },
-                { label: "标题数", value: stats.heading_count != null ? stats.heading_count : 0 },
-                { label: "需关注", value: counts.warning != null ? counts.warning : 0 },
-                { label: "优化建议", value: counts.suggestion != null ? counts.suggestion : 0 },
-                { label: "已通过", value: counts.pass != null ? counts.pass : 0 }
-            ].forEach(function (item) {
-                var tile = document.createElement("div");
-                tile.className = "cai-stat-tile";
-                var val = document.createElement("div");
-                val.className = "cai-stat-value";
-                val.textContent = String(item.value);
-                var lbl = document.createElement("div");
-                lbl.className = "cai-stat-label";
-                lbl.textContent = item.label;
-                tile.appendChild(val);
-                tile.appendChild(lbl);
-                statsGrid.appendChild(tile);
-            });
-            checkResultsBox.appendChild(statsGrid);
-
-            var issues = Array.isArray(data.issues) ? data.issues : [];
-            var warnItems = issues.filter(function (i) { return i && i.severity === "warning"; });
-            var suggItems = issues.filter(function (i) { return i && i.severity === "suggestion"; });
-            var passItems = issues.filter(function (i) { return i && i.severity === "pass"; });
-
-            if (warnItems.length > 0) {
-                var warnGroup = document.createElement("div");
-                warnGroup.className = "cai-issue-group";
-                warnItems.forEach(function (it) { warnGroup.appendChild(createIssueCard(it)); });
-                checkResultsBox.appendChild(warnGroup);
-            }
-
-            if (suggItems.length > 0) {
-                var suggGroup = document.createElement("div");
-                suggGroup.className = "cai-issue-group";
-                suggItems.forEach(function (it) { suggGroup.appendChild(createIssueCard(it)); });
-                checkResultsBox.appendChild(suggGroup);
-            }
-
-            if (passItems.length > 0) {
-                var passDetails = document.createElement("details");
-                passDetails.className = "cai-pass-details";
-                var passSummary = document.createElement("summary");
-                passSummary.className = "cai-pass-summary";
-                passSummary.textContent = "已通过检查项（" + passItems.length + " 项，点击展开）";
-                passDetails.appendChild(passSummary);
-                var passGroup = document.createElement("div");
-                passGroup.className = "cai-issue-group";
-                passItems.forEach(function (it) { passGroup.appendChild(createIssueCard(it)); });
-                passDetails.appendChild(passGroup);
-                checkResultsBox.appendChild(passDetails);
-            }
-
-            var disclaimer = document.createElement("p");
-            disclaimer.className = "cai-note";
-            disclaimer.textContent = "体检仅作参考，不阻断也不替代系统发布校验。";
-            checkResultsBox.appendChild(disclaimer);
+            structureCheckRenderer.render(data);
         }
 
         function runStructureCheck() {
@@ -5010,9 +5406,25 @@
         });
     }
 
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", bootstrapAssistant);
-    } else {
-        bootstrapAssistant();
+    if (typeof module !== "undefined" && module.exports) {
+        module.exports = {
+            STUDY_ISSUE_CATEGORIES: STUDY_ISSUE_CATEGORIES,
+            STRUCTURE_FIELD_LABELS: STRUCTURE_FIELD_LABELS,
+            isStudyCheckCategory: isStudyCheckCategory,
+            isStudyCheckIssue: isStudyCheckIssue,
+            isValidStructureTarget: isValidStructureTarget,
+            getLocateButtonLabel: getLocateButtonLabel,
+            partitionStructureCheckIssues: partitionStructureCheckIssues,
+            formatStructureIssueLocation: formatStructureIssueLocation,
+            createStructureCheckRenderer: createStructureCheckRenderer
+        };
     }
-})(window, document);
+
+    if (document) {
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", bootstrapAssistant);
+        } else {
+            bootstrapAssistant();
+        }
+    }
+})(typeof window !== "undefined" ? window : globalThis, typeof document !== "undefined" ? document : null);

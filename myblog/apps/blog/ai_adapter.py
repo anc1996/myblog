@@ -266,6 +266,7 @@ def build_blog_ai_adapter() -> AIPageAdapter:
         default_template_key="",
         default_outline_style="structured_essay",
         structure_check_rules=check_blog_structure,
+        study_check_fields=("body",),
         metadata_input_policy={
             "rich_text": None,
             "markdown": None,

@@ -768,8 +768,14 @@
     color: var(--w-color-text-context);
     font-size: 12px;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     cursor: pointer;
-    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-segmented-btn:focus-visible {
+    outline: 2px solid var(--w-color-focus);
+    outline-offset: 2px;
 }
 
 .cai-segmented-btn.is-active {
@@ -845,10 +851,23 @@
 }
 
 .cai-stat-tile {
+    min-width: 0;
     padding: 8px 10px;
     border-radius: 5px;
     border: 1px solid var(--w-color-border-furniture);
     background-color: var(--w-color-surface-page);
+}
+
+.cai-stat-tile--warn {
+    border-color: color-mix(in srgb, var(--w-color-warning-100) 65%, var(--w-color-border-furniture));
+}
+
+.cai-stat-tile--info {
+    border-color: color-mix(in srgb, var(--w-color-info-100) 65%, var(--w-color-border-furniture));
+}
+
+.cai-stat-tile--ok {
+    border-color: color-mix(in srgb, var(--w-color-positive-100) 65%, var(--w-color-border-furniture));
 }
 
 .cai-stat-value {
@@ -863,6 +882,105 @@
     color: var(--w-color-text-context);
 }
 
+.cai-inline-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+}
+
+.cai-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.cai-group-details {
+    border: 1px solid var(--w-color-border-furniture);
+    border-radius: 6px;
+    padding: 8px 10px;
+    background-color: var(--w-color-surface-header);
+}
+
+.cai-group-details[hidden],
+.cai-general-section[hidden] {
+    display: none;
+}
+
+.cai-study-details {
+    border-color: color-mix(in srgb, var(--w-color-secondary) 36%, var(--w-color-border-furniture));
+}
+
+.cai-group-details .cai-issue-group {
+    margin-top: 8px;
+}
+
+.cai-summary-trigger {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--w-color-text-label);
+    user-select: none;
+}
+
+.cai-summary-trigger::-webkit-details-marker {
+    display: none;
+}
+
+.cai-summary-trigger:focus-visible {
+    outline: 2px solid var(--w-color-focus);
+    outline-offset: 2px;
+}
+
+.cai-summary-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.cai-summary-chevron {
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cai-group-details[open] > .cai-summary-trigger .cai-summary-chevron {
+    transform: rotate(90deg);
+}
+
+.cai-group-count {
+    flex-shrink: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--w-color-text-context);
+    font-variant-numeric: tabular-nums;
+}
+
+.cai-general-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cai-section-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px solid var(--w-color-border-furniture);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--w-color-text-context);
+}
+
 .cai-issue-group {
     display: flex;
     flex-direction: column;
@@ -870,13 +988,14 @@
 }
 
 .cai-issue-card {
+    min-width: 0;
     padding: 10px 12px;
     border-radius: 6px;
     border: 1px solid var(--w-color-border-furniture);
     background-color: var(--w-color-surface-page);
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
 }
 
 .cai-issue-card--warning {
@@ -904,9 +1023,24 @@
 
 .cai-issue-title {
     margin: 0;
+    min-width: 0;
     font-size: 13px;
     font-weight: 700;
     color: var(--w-color-text-label);
+    overflow-wrap: anywhere;
+}
+
+.cai-issue-location {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--w-color-text-context);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
 }
 
 .cai-issue-detail {
@@ -914,6 +1048,7 @@
     font-size: 12px;
     line-height: 1.55;
     color: var(--w-color-text-label);
+    overflow-wrap: anywhere;
 }
 
 .cai-issue-actions {
@@ -929,6 +1064,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    gap: 5px;
+    max-width: 100%;
     min-height: 28px;
     padding: 3px 10px;
     border-radius: 5px;
@@ -1085,6 +1222,16 @@
     .cai-stats-grid {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+    .cai-filter-row .cai-segmented {
+        width: 100%;
+    }
+    .cai-filter-row .cai-segmented-btn {
+        flex: 1 1 auto;
+        text-align: center;
+    }
+    .cai-issue-head {
+        align-items: flex-start;
+    }
     .cai-locate-toast {
         left: 12px;
         right: 12px;
@@ -1103,6 +1250,7 @@
     .cai-drawer-tab,
     .cai-pill-radio,
     .cai-segmented-btn,
+    .cai-summary-chevron,
     .cai-locate-btn {
         transition: none;
     }
