@@ -108,7 +108,10 @@ class MyblogImportApiClient {
         if (res.status < 200 || res.status >= 300) {
             const code = payload?.code || `http_${res.status}`;
             const msg = payload?.message || `请求失败（HTTP ${res.status}）`;
-            throw new Error(`[${res.status} ${code}] ${msg}`);
+            const err = new Error(`[${res.status} ${code}] ${msg}`);
+            err.status = res.status;
+            err.code = code;
+            throw err;
         }
         return payload;
     }
@@ -136,24 +139,36 @@ class MyblogImportApiClient {
     async fetchAiTemplates() {
         try {
             return await this._requestJson('ai/templates/');
-        } catch (_err) {
-            return { provider_enabled: false, templates: [], limits: {} };
+        } catch (err) {
+            return { provider_enabled: false, templates: [], limits: {}, error: err?.message || '无法拉取 AI 模板' };
         }
     }
 
-    async aiSuggest({ typeKey, parentId, sourceName, markdown, existingTitle = '', allowNewTags = true, templateKey = '', userInstruction = '' }) {
+    async aiSuggest({
+        typeKey,
+        parentId,
+        sourceName,
+        markdown,
+        existingTitle = '',
+        existingTags = [],
+        allowNewTags = true,
+        templateKey = '',
+        userInstruction = '',
+    }) {
         const body = {
             type_key: typeKey,
             parent_id: Number(parentId),
             source_name: sourceName,
             markdown,
             existing_title: existingTitle,
+            existing_tags: Array.isArray(existingTags) ? existingTags : [],
             allow_external_processing: true,
             allow_new_tags: Boolean(allowNewTags),
         };
         if (templateKey) body.template_key = templateKey;
         if (userInstruction) body.user_instruction = userInstruction.slice(0, 300);
-        return this._requestJson('ai/suggest/', { method: 'POST', jsonBody: body, timeout: 45000 });
+        // 服务端元数据生成（含博客长文简介重写）最长预算 45s，前端放宽至 65s 避免提前抢跑超时
+        return this._requestJson('ai/suggest/', { method: 'POST', jsonBody: body, timeout: 65000 });
     }
 
     async preflight({ typeKey, parentId, sourceName, markdown, assets, edits }) {

@@ -34,6 +34,12 @@ class UserscriptBuildAndSecurityTests(TestCase):
         self.assertNotIn("本文摘录自", built_text)
         self.assertIn("采用覆盖", built_text)
         self.assertIn("恢复原值", built_text)
+        self.assertIn("// @version      1.0.6", built_text)
+        self.assertIn("timeout: 65000", built_text)
+        self.assertIn("existing_tags", built_text)
+        self.assertIn("AI 未生成简介/摘要", built_text)
+        self.assertIn("填入原文首段参考", built_text)
+        self.assertIn("syncAiButtonState", built_text)
 
     def test_sites_json_validator_rejects_broken_rules(self):
         """sites.json 校验器必须拦截重复 id、非法 @match 与空选择器。"""
@@ -250,3 +256,45 @@ class UserscriptBuildAndSecurityTests(TestCase):
         page = BlogPage.objects.get(id=commit.json()["page_id"])
         hydrated = page.latest_revision.as_object()
         self.assertIn("asset://image/", hydrated.body[0].value)
+
+    def test_blog_ai_suggest_empty_summary_warnings_contract(self):
+        """博客页在外部 AI 未开启时遵循严格立足正文策略：返回空 summary 与明确告警，供油猴脚本准确提示。"""
+        from wagtail.models import Site
+        from blog.models import BlogIndexPage
+        from markdown_import.auth import issue_pair_code
+
+        site = Site.objects.filter(is_default_site=True).first() or Site.objects.first()
+        root = site.root_page
+        idx = BlogIndexPage(title="油猴AI简介契约测试栏", slug="us-ai-summary-idx")
+        root.add_child(instance=idx)
+        idx.save_revision().publish()
+
+        admin = User.objects.create_superuser(username="us_ai_admin", password="PassWord12345!", email="usai@example.com")
+        _, pair_code = issue_pair_code(user=admin, site=site)
+        c = Client()
+        tok = c.post(
+            "/api/markdown-import/pair/exchange/",
+            data=json.dumps({"pair_code": pair_code}),
+            content_type="application/json",
+        ).json()["token"]
+
+        resp = c.post(
+            "/api/markdown-import/ai/suggest/",
+            data=json.dumps({
+                "type_key": "blog_page",
+                "parent_id": idx.id,
+                "source_name": "weixin.md",
+                "markdown": "# 深入理解 PostgreSQL 索引\n\n复合索引遵循最左前缀原则，可避免全表扫描。",
+                "existing_title": "深入理解 PostgreSQL 索引",
+                "existing_tags": ["PostgreSQL"],
+                "allow_external_processing": False,
+                "allow_new_tags": True,
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {tok}",
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        payload = resp.json()
+        self.assertEqual(payload["source"], "local")
+        self.assertEqual(payload["suggestions"]["summary"], "")
+        self.assertTrue(any("未生成可用简介" in w for w in payload.get("warnings", [])))

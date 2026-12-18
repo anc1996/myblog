@@ -191,7 +191,9 @@ function mountUserscriptUI() {
           transition: border-color 150ms ease;
         }
         .mb-input:focus, .mb-select:focus, .mb-textarea:focus { outline: none; border-color: var(--accent); }
-        .mb-textarea { resize: vertical; min-height: 58px; line-height: 1.5; }
+        .mb-textarea { resize: vertical; min-height: 88px; line-height: 1.5; }
+        .mb-summary-count { font-weight: 400; font-variant-numeric: tabular-nums; }
+        .mb-summary-count.is-warn { color: var(--warn); }
         .mb-seg { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
         .mb-seg button {
           flex: 1 1 90px; border: none; border-radius: 6px; padding: 6px 6px; background: transparent;
@@ -333,7 +335,10 @@ function mountUserscriptUI() {
               <input class="mb-input" id="mb-title" maxlength="255" />
             </div>
             <div class="mb-field">
-              <label class="mb-label" id="mb-summary-label">简介 / 摘要</label>
+              <div class="mb-label">
+                <label for="mb-summary" id="mb-summary-label">简介 / 摘要</label>
+                <span id="mb-summary-count" class="mb-summary-count">0 字</span>
+              </div>
               <textarea class="mb-textarea" id="mb-summary"></textarea>
             </div>
             <div class="mb-field">
@@ -406,12 +411,29 @@ function mountUserscriptUI() {
     let currentTypeKey = '';
     let parentsList = [];
     let selectedParent = null;
-    let aiTemplateLabelToKey = { [AUTO_TPL_LABEL]: '' };
     let extraFieldRefs = {};
     let articleTarget = null;
     let converted = null;
     let preparedState = null;
     let searchTimer = null;
+
+    function updateSummaryCounter() {
+        const len = $('mb-summary').value.trim().length;
+        const countEl = $('mb-summary-count');
+        if (!countEl) return;
+        const isBlog = currentTypeKey === 'blog_page';
+        if (isBlog && len > 500) {
+            countEl.textContent = `${len} 字（超过 500 字建议精简）`;
+            countEl.classList.add('is-warn');
+        } else {
+            countEl.textContent = `${len} 字`;
+            countEl.classList.remove('is-warn');
+        }
+    }
+
+    function syncAiButtonState() {
+        $('mb-btn-ai').disabled = !selectedParent || !actorInfo.can_use_ai;
+    }
 
     function setStatus(text, kind = '') {
         const el = $('mb-status');
@@ -476,6 +498,7 @@ function mountUserscriptUI() {
             $('mb-summary').value = '';
             $('mb-tags').value = '';
         }
+        updateSummaryCounter();
         clearAiDiff();
         if (extraFieldRefs.authored_on && articleTarget.authoredOn) {
             extraFieldRefs.authored_on.setValue(articleTarget.authoredOn);
@@ -598,7 +621,7 @@ function mountUserscriptUI() {
     function selectParent(p) {
         selectedParent = p;
         $('mb-parent-input').value = p ? `${p.breadcrumb_path || p.title} (ID ${p.id})` : '';
-        $('mb-btn-ai').disabled = !p;
+        syncAiButtonState();
         if (p && currentTypeKey) {
             cfg.lastParentsByType = { ...(cfg.lastParentsByType || {}), [currentTypeKey]: p.id };
             saveStoredConfig(cfg);
@@ -628,7 +651,9 @@ function mountUserscriptUI() {
         shadow.querySelectorAll('#mb-type-seg button').forEach((b) => {
             b.classList.toggle('active', b.dataset.typeKey === typeKey);
         });
+        clearAiDiff();
         renderExtraFields(typeKey, false);
+        updateSummaryCounter();
         resetPrepared();
         await loadParentsForType(typeKey);
     }
@@ -699,10 +724,9 @@ function mountUserscriptUI() {
             // 填充 AI 提示词模板下拉
             const tplSel = $('mb-ai-tpl');
             tplSel.replaceChildren();
-            aiTemplateLabelToKey = { [AUTO_TPL_LABEL]: '' };
             const addOpt = (lbl, key) => {
-                aiTemplateLabelToKey[lbl] = key;
                 const o = document.createElement('option');
+                o.value = key;
                 o.textContent = lbl;
                 tplSel.appendChild(o);
             };
@@ -711,14 +735,17 @@ function mountUserscriptUI() {
             tpls.forEach((t) => addOpt(`${t.label || t.id} (${t.id})`, t.id));
             if (!actorInfo.can_use_ai) {
                 $('mb-ai-note').textContent = `当前令牌账号（${actorInfo.username || '未授权'}）没有 AI 助手权限，请用超管或已授权账号重新生成配对码连接。`;
+            } else if (tplResp.error) {
+                $('mb-ai-note').textContent = `AI 模板列表拉取失败（${tplResp.error}），仍可尝试按栏目默认模板补全。`;
             } else {
                 $('mb-ai-note').textContent = catalog.ai_enabled
                     ? `已同步 ${tpls.length} 套 AI 模板；默认随所选栏目自动继承。`
-                    : '站点外部 AI 未开启，将自动走本地规则兜底提取。';
+                    : '站点外部 AI 未开启：博客简介需外部 AI 生成（不会本地截断填充），其余字段将按站点规则兜底。';
             }
+            syncAiButtonState();
 
             showMainView();
-            runExtraction({ refreshSummary: true });
+            runExtraction();
             const typeKeys = Object.keys(catalogTypes);
             const preferredType = (cfg.lastTypeKey && catalogTypes[cfg.lastTypeKey]) ? cfg.lastTypeKey : typeKeys[0];
             if (preferredType) await switchPageType(preferredType);
@@ -848,7 +875,7 @@ function mountUserscriptUI() {
     $('mb-fetch-img').addEventListener('change', () => {
         cfg.importRemoteImages = $('mb-fetch-img').checked;
         saveStoredConfig(cfg);
-        if (articleTarget) runExtraction({ refreshSummary: false });
+        if (articleTarget) runExtraction();
     });
     $('mb-allow-new-tags').addEventListener('change', () => {
         cfg.allowNewTags = $('mb-allow-new-tags').checked;
@@ -856,6 +883,7 @@ function mountUserscriptUI() {
         resetPrepared();
     });
     ['mb-title', 'mb-summary', 'mb-tags'].forEach((id) => $(id).addEventListener('input', resetPrepared));
+    $('mb-summary').addEventListener('input', updateSummaryCounter);
 
     $('mb-btn-dl').addEventListener('click', () => {
         try {
@@ -869,25 +897,36 @@ function mountUserscriptUI() {
     });
 
     $('mb-btn-ai').addEventListener('click', async () => {
+        if (!actorInfo.can_use_ai) {
+            return setStatus('当前令牌账号没有 AI 助手权限（需超管或授予 content_ai.use_ai_assistant）。', 'err');
+        }
         if (!client || !selectedParent || !converted) return setStatus('请先连接站点并选择目标父栏目。', 'warn');
         $('mb-btn-ai').disabled = true;
         clearAiDiff();
         setStatus('AI 正在阅读全文并生成标题/摘要/标签…');
         try {
-            const tplKey = aiTemplateLabelToKey[$('mb-ai-tpl').value] || '';
+            const tplKey = $('mb-ai-tpl').value || '';
+            const existingTags = $('mb-tags').value
+                .split(/[,，、;；]+/)
+                .map((x) => x.trim())
+                .filter(Boolean);
             const res = await client.aiSuggest({
                 typeKey: currentTypeKey,
                 parentId: selectedParent.id,
                 sourceName: `${articleTarget.matchedRuleId || 'web'}.md`,
                 markdown: converted.markdown,
                 existingTitle: $('mb-title').value.trim(),
+                existingTags,
                 allowNewTags: $('mb-allow-new-tags').checked,
                 templateKey: tplKey,
                 userInstruction: $('mb-ai-inst').value.trim(),
             });
             const s = res.suggestions || {};
+            const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
             const autoFilled = [];
             const pendingConfirm = [];
+            const summaryProposed = String(s.summary || '').trim();
+            const summaryMissing = !summaryProposed;
 
             const applyOrQueue = (key, label, inputEl, proposedVal, allowMergeTags = false) => {
                 const nextVal = String(proposedVal || '').trim();
@@ -902,17 +941,64 @@ function mountUserscriptUI() {
             };
 
             applyOrQueue('title', '标题', $('mb-title'), s.title, false);
-            applyOrQueue('summary', '简介/摘要', $('mb-summary'), s.summary, false);
+            applyOrQueue('summary', '简介/摘要', $('mb-summary'), summaryProposed, false);
             if (Array.isArray(s.tags) && s.tags.length) {
                 applyOrQueue('tags', '标签', $('mb-tags'), s.tags.join(', '), true);
             }
+            updateSummaryCounter();
 
             if (autoFilled.length > 0) resetPrepared();
 
             // 对非空字段展示逐项确认条，必须由用户主动点「采用覆盖」或「合并」才会改动原值（并支持一键撤销）
             const diffBox = $('mb-ai-diff');
+            diffBox.replaceChildren();
+            if (summaryMissing) {
+                const warnCard = document.createElement('div');
+                warnCard.className = 'mb-ai-diff-item';
+                const warnHead = document.createElement('div');
+                warnHead.className = 'mb-ai-diff-head';
+                const warnLbl = document.createElement('span');
+                warnLbl.className = 'mb-ai-diff-label';
+                warnLbl.textContent = 'AI 未生成简介/摘要';
+                warnHead.appendChild(warnLbl);
+
+                const warnBtns = document.createElement('div');
+                warnBtns.className = 'mb-ai-diff-btns';
+                if (!$('mb-summary').value.trim() && converted.introGuess) {
+                    const btnUseGuess = document.createElement('button');
+                    btnUseGuess.type = 'button';
+                    btnUseGuess.className = 'mb-btn mb-btn-sm';
+                    btnUseGuess.textContent = '填入原文首段参考';
+                    btnUseGuess.addEventListener('click', () => {
+                        $('mb-summary').value = converted.introGuess;
+                        updateSummaryCounter();
+                        resetPrepared();
+                        warnLbl.textContent = '已填入原文首段参考（非 AI 生成，可继续编辑）';
+                        btnUseGuess.classList.add('hidden');
+                    });
+                    warnBtns.appendChild(btnUseGuess);
+                }
+                const btnCloseWarn = document.createElement('button');
+                btnCloseWarn.type = 'button';
+                btnCloseWarn.className = 'mb-btn mb-btn-sm';
+                btnCloseWarn.textContent = '知道了';
+                btnCloseWarn.addEventListener('click', () => {
+                    warnCard.remove();
+                    if (!diffBox.children.length) diffBox.classList.add('hidden');
+                });
+                warnBtns.appendChild(btnCloseWarn);
+                warnHead.appendChild(warnBtns);
+
+                const warnVal = document.createElement('div');
+                warnVal.className = 'mb-ai-diff-val';
+                warnVal.textContent = warnings.length
+                    ? `原因：${warnings.join('；')}`
+                    : '服务端未返回可用简介（博客简介要求外部 AI 完整生成，不会本地截断）。请确认后台 AI 渠道已启用，或稍后重试/手动填写。';
+                warnCard.appendChild(warnHead);
+                warnCard.appendChild(warnVal);
+                diffBox.appendChild(warnCard);
+            }
             if (pendingConfirm.length > 0) {
-                diffBox.replaceChildren();
                 for (const item of pendingConfirm) {
                     const card = document.createElement('div');
                     card.className = 'mb-ai-diff-item';
@@ -943,6 +1029,7 @@ function mountUserscriptUI() {
                     btnAdopt.addEventListener('click', () => {
                         item.prevVal = item.inputEl.value;
                         item.inputEl.value = item.nextVal;
+                        if (item.key === 'summary') updateSummaryCounter();
                         resetPrepared();
                         lbl.textContent = `已采用 AI ${item.label}`;
                         btnAdopt.classList.add('hidden');
@@ -950,6 +1037,7 @@ function mountUserscriptUI() {
                     });
                     btnUndo.addEventListener('click', () => {
                         item.inputEl.value = item.prevVal;
+                        if (item.key === 'summary') updateSummaryCounter();
                         resetPrepared();
                         lbl.textContent = `已恢复原${item.label}`;
                         btnUndo.classList.add('hidden');
@@ -998,19 +1086,27 @@ function mountUserscriptUI() {
                     card.appendChild(valEl);
                     diffBox.appendChild(card);
                 }
+            }
+            if (diffBox.children.length > 0) {
                 diffBox.classList.remove('hidden');
             }
 
-            const warnText = (res.warnings || []).length ? ` | 告警: ${res.warnings.join('；')}` : '';
+            const warnText = warnings.length ? ` | 告警: ${warnings.join('；')}` : '';
             $('mb-ai-note').textContent = `已完成 · 来源: ${res.source} · 模板: ${res.template_key || '默认'} (v${res.template_version || 1})${warnText}`;
             const summaryParts = [];
             if (autoFilled.length) summaryParts.push(`已自动填充空字段：${autoFilled.join('、')}`);
             if (pendingConfirm.length) summaryParts.push(`${pendingConfirm.map((x) => x.label).join('、')}已有内容未覆盖，可在上方确认是否采用`);
-            setStatus(summaryParts.length ? `${summaryParts.join('；')}。` : 'AI 建议与当前内容一致。', 'ok');
+            if (summaryMissing) {
+                const reason = warnings[0] || '外部 AI 未返回可用简介，请重试或手写';
+                summaryParts.push(`简介未生成（${reason}）`);
+                setStatus(`${summaryParts.join('；')}。`, 'warn');
+            } else {
+                setStatus(summaryParts.length ? `${summaryParts.join('；')}。` : 'AI 建议与当前内容一致。', 'ok');
+            }
         } catch (err) {
             setStatus(`AI 生成失败：${err.message}`, 'err');
         } finally {
-            $('mb-btn-ai').disabled = !selectedParent;
+            syncAiButtonState();
         }
     });
 
