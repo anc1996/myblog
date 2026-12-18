@@ -1,17 +1,21 @@
 from hashlib import sha256
+from html import unescape
 import json
+import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
+from django.db import connection
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from wagtail import blocks
 from wagtail.actions.copy_page import CopyPageAction
 from wagtail.actions.create_alias import CreatePageAliasAction
 from wagtail.actions.publish_page_revision import PublishPageRevisionAction
-from wagtail.models import Page
+from wagtail.models import Page, Revision
 
 from blog.blocks import BlogBodyBlocks
 from blog.models import BlogIndexPage, BlogPage
@@ -108,6 +112,42 @@ class InteractiveHTMLFixture:
 
 @override_settings(DEBUG=True, MYBLOG_HTML_EMBED_IMPORT_ENABLED=True)
 class EnabledBlogInteractiveHTMLGuardTests(InteractiveHTMLFixture, TestCase):
+    @override_settings(
+        MYBLOG_HTML_EMBED_PUBLIC_ENABLED=False,
+        MYBLOG_HTML_EMBED_RUNTIME_URL="/embed-runtime/",
+    )
+    def test_split_preview_matches_iframe_document_without_persisting_anything(self):
+        from wagtail.admin.models import FormState
+
+        page, revision = self._draft()
+        self.client.force_login(self.admin)
+        before = (Page.objects.count(), Revision.objects.count(), FormState.objects.count())
+        self.store.reset_mock()
+        url = reverse("content_blocks_interactive_html_preview")
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.post(
+                url,
+                # The endpoint is independent of the page; even a non-PK value must be ignored.
+                {"html_source": SOURCE, "page_id": {"ignored": page.pk}},
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 200)
+        for query in queries:
+            self.assertRegex(query["sql"], r"\ASELECT\b")
+        self.assertEqual((Page.objects.count(), Revision.objects.count(), FormState.objects.count()), before)
+        self.assertEqual(BlogPage.objects.get(pk=page.pk).latest_revision_id, revision.pk)
+        self.assertEqual(self.store.mock_calls, [])
+
+        request = RequestFactory().get("/")
+        request.is_preview = True
+        request.user = self.admin
+        rendered = revision.as_object().body[0].render(context={"request": request})
+        iframe_document = re.search(r'\bdata-cb-ih-srcdoc="([^"]*)"', rendered)
+        self.assertIsNotNone(iframe_document)
+        document = response.json()["frame_document"]
+        self.assertEqual(document, unescape(iframe_document.group(1)))
+        self.assertIn("script-src 'unsafe-inline' http://testserver/embed-runtime/;", document)
+
     def test_superuser_draft_is_dehydrated_and_preview_only(self):
         page, revision = self._draft(prepared=True)
         page.refresh_from_db()

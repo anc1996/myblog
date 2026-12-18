@@ -5,6 +5,7 @@ import re
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from hashlib import sha256
 
 from django.conf import settings
@@ -152,26 +153,55 @@ def _plain_text(value: object) -> str:
     return str.__str__(value) if isinstance(value, str) else ""
 
 
-def _approved_source(value: object) -> tuple[str, int]:
+class InteractiveHTMLSourceError(ValidationError):
+    def __init__(self, message: str, *, code: str, size_bytes: int = 0):
+        super().__init__(message, code=code)
+        self.size_bytes = size_bytes
+
+
+@dataclass(frozen=True)
+class ApprovedInteractiveHTMLPreview:
+    source: str
+    size_bytes: int
+    frame_document: str
+
+
+def _approved_source(value: object) -> tuple[str, int, int]:
     source = _plain_text(value)
     if not source:
-        raise ValidationError("请输入经过审核的完整 HTML 文档。")
-    # CRLF 最多缩短一半；先挡住远超限制的旧值，再分配规范化和编码后的字符串。
-    if len(source) > 2 * MAX_HTML_SOURCE_BYTES:
-        raise ValidationError("HTML 源码不能超过 128 KiB。")
+        raise InteractiveHTMLSourceError("请输入经过审核的完整 HTML 文档。", code="empty_source")
     source = source.replace("\r\n", "\n").replace("\r", "\n")
     try:
         encoded = source.encode("utf-8")
     except UnicodeEncodeError as exc:
-        raise ValidationError("HTML 源码必须是有效的 UTF-8 文本。") from exc
-    if len(encoded) > MAX_HTML_SOURCE_BYTES:
-        raise ValidationError("HTML 源码不能超过 128 KiB。")
-    if sha256(encoded).hexdigest() not in APPROVED_HTML_SHA256:
-        raise ValidationError("此版本的 HTML 源码尚未审核通过。")
+        # 孤立代理字符无法编码为 UTF-8，没有可报告的 UTF-8 字节数。
+        raise InteractiveHTMLSourceError("HTML 源码必须是有效的 UTF-8 文本。", code="invalid_utf8") from exc
+    size_bytes = len(encoded)
+    if size_bytes > MAX_HTML_SOURCE_BYTES:
+        raise InteractiveHTMLSourceError(
+            "HTML 源码不能超过 128 KiB。", code="source_too_large", size_bytes=size_bytes,
+        )
     head = _DOCUMENT_START.match(source)
     if not head or not _DOCUMENT_END.search(source, head.end()) or "\x00" in source:
-        raise ValidationError("HTML 源码必须包含完整的文档结构。")
-    return source, head.end()
+        raise InteractiveHTMLSourceError(
+            "HTML 源码必须包含完整的文档结构。", code="invalid_structure", size_bytes=size_bytes,
+        )
+    if sha256(encoded).hexdigest() not in APPROVED_HTML_SHA256:
+        raise InteractiveHTMLSourceError(
+            "此版本的 HTML 源码尚未审核通过。", code="unapproved_source", size_bytes=size_bytes,
+        )
+    return source, head.end(), size_bytes
+
+
+def build_approved_interactive_html_preview(value: object, *, request=None) -> ApprovedInteractiveHTMLPreview:
+    """构建审核通过的 srcdoc；调用方负责权限控制和 iframe 沙箱。"""
+    source, head_end, size_bytes = _approved_source(value)
+    csp_meta = build_interactive_html_csp_meta(request=request)
+    return ApprovedInteractiveHTMLPreview(
+        source=source,
+        size_bytes=size_bytes,
+        frame_document=source[:head_end] + csp_meta + source[head_end:],
+    )
 
 
 class CustomInteractiveHTMLBlock(blocks.StructBlock):
@@ -191,10 +221,19 @@ class CustomInteractiveHTMLBlock(blocks.StructBlock):
         icon = "code"
         label = "交互式 HTML"
 
+    def __init__(self, local_blocks=None, **kwargs):
+        super().__init__(local_blocks=local_blocks, **kwargs)
+        from content_blocks.widgets import InteractiveHTMLSplitWidget
+
+        # 只替换后台表单控件，不改变 StreamField 的序列化定义。
+        if "html_source" in self.child_blocks:
+            field = self.child_blocks["html_source"]
+            field.field_options["widget"] = InteractiveHTMLSplitWidget(attrs={"rows": field.rows})
+
     def clean(self, value):
         # 草稿调用的也是 clean；信任检查不能跟随 Wagtail 的必填校验延迟。
         try:
-            source, _ = _approved_source(value.get("html_source"))
+            source, _, _ = _approved_source(value.get("html_source"))
         except ValidationError as exc:
             raise blocks.StructBlockValidationError(block_errors={"html_source": exc}) from exc
         cleaned = super().clean(value)
@@ -221,14 +260,13 @@ class CustomInteractiveHTMLBlock(blocks.StructBlock):
         )
         if can_render:
             try:
-                approved, head_end = _approved_source(fields.get("html_source"))
-            except ValidationError:
+                preview = build_approved_interactive_html_preview(fields.get("html_source"), request=request)
+            except InteractiveHTMLSourceError:
                 pass  # 旧修订未必走过 clean；降级时不传出任何源码。
             else:
-                csp_meta = build_interactive_html_csp_meta(request=request)
-                document = approved[:head_end] + csp_meta + approved[head_end:]
+                document = preview.frame_document
                 if fields.get("show_source") is True:
-                    source = approved
+                    source = preview.source
 
         html = render_to_string(
             "content_blocks/interactive_html.html",

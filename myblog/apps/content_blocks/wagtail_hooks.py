@@ -1,6 +1,6 @@
 """
 content_blocks Wagtail 8.1 管理后台钩子：
-1. 注册 Vditor/RichText 图片上传、媒体元数据解析与复杂表格实时预览管理端路由；
+1. 注册 Vditor/RichText 图片上传、媒体元数据解析、复杂表格与交互式 HTML 预览管理端路由；
 2. 注入全局编辑器上传协调器与 RichText 粘贴/拖拽图片直传脚本；
 3. 注册 Draftail 富文本 `underline` (<u>) 与受控 `embed` 特性；
 4. 显式加载 widget_adapters 确保 Telepath 适配器已注册。
@@ -14,6 +14,7 @@ from django.utils.safestring import mark_safe
 from wagtail import hooks
 
 from .admin_views import (
+    interactive_html_preview,
     resolve_chosen_media,
     richtext_image_upload,
     table_live_preview,
@@ -45,6 +46,11 @@ def register_content_blocks_admin_urls():
             "content-blocks/table-preview/",
             table_live_preview,
             name="content_blocks_table_preview",
+        ),
+        path(
+            "content-blocks/interactive-html-preview/",
+            interactive_html_preview,
+            name="content_blocks_interactive_html_preview",
         ),
     ]
 

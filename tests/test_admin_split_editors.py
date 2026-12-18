@@ -4,20 +4,27 @@
 
 import io
 import json
+from hashlib import sha256
+from unittest.mock import patch
+
 from PIL import Image
 from django.contrib.auth import get_user_model
-from django.contrib.auth.models import Permission
+from django.contrib.auth.models import AnonymousUser, Permission
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.test import TestCase
+from django.middleware.csrf import get_token
+from django.test import Client, RequestFactory, SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from wagtail.admin.telepath import JSContext
 from wagtail.models import Collection, GroupCollectionPermission
 
+from content_blocks.admin_views import interactive_html_preview
+from content_blocks.blocks import interactive_html
 from content_blocks.blocks.markdown import CustomMarkdownBlock
 from content_blocks.blocks.media import CustomAudioBlock, CustomVideoBlock
 from content_blocks.blocks.mermaid import CustomMermaidBlock
 from content_blocks.blocks.table import CustomTableBlock
 from content_blocks.widgets import (
+    InteractiveHTMLSplitWidget,
     MermaidSplitWidget,
     TableJsonSplitWidget,
     VditorMarkdownWidget,
@@ -292,3 +299,155 @@ class AdminSplitEditorsTests(TestCase):
         self.assertIn("var(--cb-vditor-fullscreen-left, 0px)", css)
         self.assertIn("body.cb-vditor-fullscreen-active .w-minimap", css)
         self.assertIn("body.cb-vditor-fullscreen-active", css)
+
+
+class InteractiveHTMLWidgetTests(SimpleTestCase):
+    def test_widget_attrs_and_telepath_media(self):
+        block = interactive_html.CustomInteractiveHTMLBlock()
+        widget = block.child_blocks["html_source"].field.widget
+        url = reverse("content_blocks_interactive_html_preview")
+        self.assertIsInstance(widget, InteractiveHTMLSplitWidget)
+        self.assertEqual(widget.template_name, "content_blocks/widgets/interactive_html_split.html")
+        attrs = widget.build_attrs(widget.attrs, {"class": "existing"})
+        self.assertEqual(attrs["class"], "existing cb-admin-split-textarea")
+        self.assertEqual(attrs["data-cb-admin-ih-input"], "true")
+        self.assertEqual(attrs["data-preview-url"], url)
+        self.assertEqual(attrs["data-max-bytes"], "131072")
+        self.assertEqual(attrs["rows"], 8)
+
+        js_ctx = JSContext()
+        self.assertIn("content_blocks.widgets.InteractiveHTMLSplitWidget", json.dumps(js_ctx.pack(widget)))
+        media = str(js_ctx.media)
+        for path in (
+            "content_blocks/css/admin-split-editors.css",
+            "content_blocks/js/admin-interactive-html-split.js",
+        ):
+            self.assertIn(path, media)
+        self.assertIn("v=20261218.1", media)
+
+
+@override_settings(
+    DEBUG=False,
+    MYBLOG_HTML_EMBED_PUBLIC_ENABLED=True,
+    MYBLOG_HTML_EMBED_IMPORT_ENABLED=False,
+    MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=False,
+)
+class InteractiveHTMLPreviewEndpointTests(TestCase):
+    source = "<!doctype html>\r\n<html>\r<head></head>\n<body>几何演示</body></html>"
+    normalized_source = source.replace("\r\n", "\n").replace("\r", "\n")
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(username="ih-preview-admin")
+        cls.editor = User.objects.create_user(username="ih-preview-editor", is_staff=True)
+        cls.editor.user_permissions.add(Permission.objects.get(codename="access_admin"))
+
+    def setUp(self):
+        self.url = reverse("content_blocks_interactive_html_preview")
+
+    def post_json(self, payload, **kwargs):
+        return self.client.post(
+            self.url, json.dumps(payload, ensure_ascii=True), content_type="application/json", **kwargs,
+        )
+
+    def assert_preview_failure(self, response, status, code, *, size_bytes=None):
+        self.assertEqual(response.status_code, status)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        data = json.loads(response.content)
+        self.assertFalse(data["ok"])
+        self.assertFalse(data["approved"])
+        self.assertEqual(data["code"], code)
+        self.assertTrue(data["message"])
+        self.assertNotIn("frame_document", data)
+        if size_bytes is not None:
+            self.assertEqual(data["size_bytes"], size_bytes)
+            self.assertEqual(data["max_bytes"], 131072)
+
+    def test_anonymous_is_denied_by_wagtail_and_by_the_view(self):
+        payload = {"html_source": self.source}
+        route_response = self.post_json(payload, HTTP_X_REQUESTED_WITH="XMLHttpRequest")
+        self.assertEqual(route_response.status_code, 403)
+        self.assertNotContains(route_response, "frame_document", status_code=403)
+
+        # The Wagtail route always has its own access check in front of this view.
+        request = RequestFactory().post(self.url, payload, content_type="application/json")
+        request.user = AnonymousUser()
+        token = get_token(request)
+        request.COOKIES["csrftoken"] = request.META["CSRF_COOKIE"]
+        request.META["HTTP_X_CSRFTOKEN"] = token
+        self.assert_preview_failure(interactive_html_preview(request), 403, "permission_denied")
+
+    def test_editor_and_superuser_without_manual_edit_flag_are_denied(self):
+        payload = {"html_source": self.source}
+        self.client.force_login(self.editor)
+        self.assert_preview_failure(self.post_json(payload), 403, "permission_denied")
+        self.client.force_login(self.admin)
+        with self.settings(MYBLOG_HTML_EMBED_PUBLIC_ENABLED=False, MYBLOG_HTML_EMBED_IMPORT_ENABLED=True):
+            # DEBUG=False：仅设开发开关，或仅开放生产导入草稿，都不能预览。
+            self.assert_preview_failure(self.post_json(payload), 403, "permission_denied")
+            with self.settings(MYBLOG_HTML_EMBED_PRODUCTION_DRAFT_ENABLED=True):
+                self.assert_preview_failure(self.post_json(payload), 403, "permission_denied")
+
+    def test_post_requires_csrf_and_a_valid_token_reaches_view(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(self.admin)
+        self.assertEqual(client.get(self.url).status_code, 405)
+        body = {"html_source": ""}
+        self.assertEqual(client.post(self.url, body, content_type="application/json").status_code, 403)
+        request = RequestFactory().get(self.url)
+        token = get_token(request)
+        client.cookies["csrftoken"] = request.META["CSRF_COOKIE"]
+        self.assertEqual(client.post(self.url, body, content_type="application/json").status_code, 403)
+        authorized = client.post(self.url, body, content_type="application/json", HTTP_X_CSRFTOKEN=token)
+        self.assert_preview_failure(authorized, 422, "empty_source", size_bytes=0)
+
+    def test_payload_size_is_limited_before_json_parsing(self):
+        self.client.force_login(self.admin)
+        response = self.client.post(self.url, b" " * (300 * 1024 + 1), content_type="application/json")
+        self.assert_preview_failure(response, 413, "payload_too_large")
+
+    def test_invalid_json_and_non_string_source(self):
+        self.client.force_login(self.admin)
+        for raw in (b"{", b"\xff"):
+            response = self.client.post(self.url, raw, content_type="application/json")
+            self.assert_preview_failure(response, 400, "invalid_json")
+        for payload in ([], {}, {"html_source": None}, {"html_source": 3}):
+            with self.subTest(payload=payload):
+                self.assert_preview_failure(self.post_json(payload), 400, "invalid_html_source")
+
+    def test_validation_failures_never_return_document(self):
+        self.client.force_login(self.admin)
+        # In a real browser JSON.stringify emits these Chinese characters directly.
+        oversized = self.normalized_source.replace("几何演示", "中" * 44_000)
+        fragment = "<p>仅为片段</p>"
+        with patch.object(interactive_html, "APPROVED_HTML_SHA256", frozenset()):
+            for source, code, size_bytes in (
+                (self.source, "unapproved_source", len(self.normalized_source.encode("utf-8"))),
+                (fragment, "invalid_structure", len(fragment.encode("utf-8"))),
+                ("\ud800", "invalid_utf8", 0),
+            ):
+                with self.subTest(code=code):
+                    self.assert_preview_failure(
+                        self.post_json({"html_source": source}), 422, code, size_bytes=size_bytes,
+                    )
+            response = self.client.post(
+                self.url, json.dumps({"html_source": oversized}, ensure_ascii=False), content_type="application/json",
+            )
+            self.assert_preview_failure(
+                response, 422, "source_too_large", size_bytes=len(oversized.encode("utf-8")),
+            )
+
+    def test_public_flag_allows_approved_source_and_counts_normalized_utf8(self):
+        self.client.force_login(self.admin)
+        digest = sha256(self.normalized_source.encode("utf-8")).hexdigest()
+        with patch.object(interactive_html, "APPROVED_HTML_SHA256", {digest}):
+            response = self.post_json({"html_source": self.source})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        payload = response.json()
+        self.assertEqual(payload["ok"], True)
+        self.assertEqual(payload["approved"], True)
+        self.assertEqual(payload["max_bytes"], 131072)
+        self.assertEqual(payload["size_bytes"], len(self.normalized_source.encode("utf-8")))
+        self.assertIn('<head><meta http-equiv="Content-Security-Policy"', payload["frame_document"])
+        self.assertNotIn("\r", payload["frame_document"])

@@ -3,7 +3,8 @@ Wagtail 后台编辑器专用接口：
 1. vditor_image_upload: Vditor 粘贴/拖拽截图直传 CustomImage（按作者权限隔离，默认 RESTRICTED，返回 asset://image/<uuid>）；
 2. richtext_image_upload: Draftail 富文本粘贴/拖拽截图直传 CustomImage（默认 RESTRICTED，返回原生 IMAGE 实体所需 id 与预览信息）；
 3. resolve_chosen_media: 校验并解析 Chooser 选中的 CustomImage / CustomDocument 为稳定的 asset:// 引用；
-4. table_live_preview: 复杂表格后台左右分栏实时预览（仅校验与渲染，绝不写库或生成 Revision）。
+4. table_live_preview: 复杂表格后台左右分栏实时预览（仅校验与渲染，绝不写库或生成 Revision）；
+5. interactive_html_preview: 交互式 HTML 审核校验与沙箱文档预览（只读）。
 """
 
 from __future__ import annotations
@@ -16,7 +17,10 @@ from pathlib import Path
 from django.conf import settings
 from django.db import transaction
 from django.http import JsonResponse
+from django.http.request import UnreadablePostError
 from django.urls import reverse
+from django.views.decorators.cache import never_cache
+from django.views.decorators.csrf import csrf_protect
 from django.views.decorators.http import require_GET, require_POST
 from wagtail.admin.auth import require_admin_access
 from wagtail.documents import get_document_model
@@ -26,10 +30,19 @@ from wagtail.images.forms import get_image_form
 from wagtail.models import Collection, GroupCollectionPermission
 from wagtail.permissions import policy_registry
 
+from content_blocks.blocks.interactive_html import (
+    MAX_HTML_SOURCE_BYTES,
+    InteractiveHTMLSourceError,
+    build_approved_interactive_html_preview,
+    interactive_html_dev_trial_enabled,
+    interactive_html_public_enabled,
+    is_interactive_html_superuser,
+)
 from media_library.access import check_media_access
 from media_library.models import VisibilityChoices
 
 logger = logging.getLogger(__name__)
+_MAX_INTERACTIVE_HTML_PREVIEW_BODY_BYTES = 300 * 1024
 
 
 def _error_json(code: str, message: str, status: int, details=None) -> JsonResponse:
@@ -345,3 +358,52 @@ def table_live_preview(request):
             html_str = html_str[idx : end_idx + len("</table></div>")]
 
     return JsonResponse({"ok": True, "html": html_str}, status=200)
+
+
+def _interactive_html_preview_error(code, message, status, **details):
+    return JsonResponse(
+        {"ok": False, "approved": False, "code": code, "message": message, **details},
+        status=status,
+    )
+
+
+@never_cache
+@require_POST
+@csrf_protect
+def interactive_html_preview(request):
+    """用与前台相同的审核和 CSP 构建预览，不依赖页面或编辑会话。"""
+    if not (
+        is_interactive_html_superuser(request.user)
+        and (interactive_html_public_enabled() or interactive_html_dev_trial_enabled())
+    ):
+        return _interactive_html_preview_error("permission_denied", "当前账号无权预览交互式 HTML。", 403)
+
+    limit = _MAX_INTERACTIVE_HTML_PREVIEW_BODY_BYTES
+    try:
+        # 只读到上限再多一个字节，不依赖 Content-Length 来限制内存使用。
+        body = request.read(limit + 1)
+    except UnreadablePostError:
+        return _interactive_html_preview_error("invalid_json", "无法读取预览请求。", 400)
+    if len(body) > limit:
+        return _interactive_html_preview_error("payload_too_large", "预览请求不能超过 300 KiB。", 413)
+
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return _interactive_html_preview_error("invalid_json", "请求体必须是有效的 UTF-8 JSON。", 400)
+    if not isinstance(payload, dict) or not isinstance(payload.get("html_source"), str):
+        return _interactive_html_preview_error("invalid_html_source", "html_source 必须是字符串。", 400)
+
+    try:
+        preview = build_approved_interactive_html_preview(payload["html_source"], request=request)
+    except InteractiveHTMLSourceError as exc:
+        return _interactive_html_preview_error(
+            exc.code, exc.message, 422, size_bytes=exc.size_bytes, max_bytes=MAX_HTML_SOURCE_BYTES,
+        )
+    return JsonResponse({
+        "ok": True,
+        "approved": True,
+        "size_bytes": preview.size_bytes,
+        "max_bytes": MAX_HTML_SOURCE_BYTES,
+        "frame_document": preview.frame_document,
+    })

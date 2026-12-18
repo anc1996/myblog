@@ -1,0 +1,247 @@
+<div class="cb-admin-split-field cb-ih-editor" data-cb-admin-ih-field data-mobile-pane="source">
+    <div class="cb-ih-topbar">
+        <div class="cb-ih-topbar-group">
+            <button
+                type="button"
+                class="cb-ih-btn"
+                data-cb-ih-copy
+                aria-label="复制当前 HTML 源码"
+                title="复制当前 HTML 源码"
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span data-cb-ih-copy-label>复制源码</span>
+            </button>
+
+            <button
+                type="button"
+                class="cb-ih-btn"
+                data-cb-ih-wrap
+                aria-pressed="false"
+                aria-label="切换源码自动换行"
+                title="切换源码自动换行"
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                    <line x1="3" y1="6" x2="21" y2="6"/>
+                    <path d="M3 12h15a3 3 0 1 1 0 6h-4"/>
+                    <polyline points="16 16 14 18 16 20"/>
+                    <line x1="3" y1="18" x2="10" y2="18"/>
+                </svg>
+                <span>自动换行</span>
+            </button>
+        </div>
+
+        <div class="cb-ih-topbar-group">
+            <button
+                type="button"
+                class="cb-ih-btn cb-ih-btn--primary"
+                data-cb-ih-run
+                title="经服务端只读校验后在隔离沙箱中运行预览"
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                    <polygon points="6 4 20 12 6 20 6 4"/>
+                </svg>
+                <span>运行预览</span>
+            </button>
+
+            <button
+                type="button"
+                class="cb-ih-btn"
+                data-cb-ih-stop
+                disabled
+                title="卸载并销毁沙箱 iframe 释放资源"
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                    <rect x="6" y="6" width="12" height="12" rx="1"/>
+                </svg>
+                <span>停止</span>
+            </button>
+
+            <div class="cb-ih-segmented cb-ih-segmented--desktop" role="group" aria-label="桌面视图切换">
+                <button
+                    type="button"
+                    class="cb-ih-btn is-active"
+                    data-cb-ih-view="split"
+                    aria-pressed="true"
+                >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <rect x="3" y="4" width="18" height="16" rx="2"/>
+                        <line x1="12" y1="4" x2="12" y2="20"/>
+                    </svg>
+                    <span>分栏</span>
+                </button>
+                <button
+                    type="button"
+                    class="cb-ih-btn"
+                    data-cb-ih-view="preview"
+                    aria-pressed="false"
+                >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <rect x="3" y="4" width="18" height="16" rx="2"/>
+                        <polygon points="10 9 16 12 10 15 10 9"/>
+                    </svg>
+                    <span>仅预览</span>
+                </button>
+            </div>
+
+            <div class="cb-ih-segmented cb-ih-segmented--mobile" role="group" aria-label="窄屏视图切换">
+                <button
+                    type="button"
+                    class="cb-ih-btn is-active"
+                    data-cb-ih-mobile-pane="source"
+                    aria-pressed="true"
+                >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <polyline points="16 18 22 12 16 6"/>
+                        <polyline points="8 6 2 12 8 18"/>
+                    </svg>
+                    <span>源码</span>
+                </button>
+                <button
+                    type="button"
+                    class="cb-ih-btn"
+                    data-cb-ih-mobile-pane="preview"
+                    aria-pressed="false"
+                >
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <polygon points="6 4 20 12 6 20 6 4"/>
+                    </svg>
+                    <span>效果</span>
+                </button>
+            </div>
+
+            <button
+                type="button"
+                class="cb-ih-btn"
+                data-cb-ih-expand
+                aria-pressed="false"
+                title="展开到 Wagtail 主工作区（按 Esc 退出）"
+            >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon" data-cb-ih-expand-icon>
+                    <polyline points="15 3 21 3 21 9"/>
+                    <polyline points="9 21 3 21 3 15"/>
+                    <line x1="21" y1="3" x2="14" y2="10"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                </svg>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon" data-cb-ih-collapse-icon hidden>
+                    <polyline points="4 14 10 14 10 20"/>
+                    <polyline points="20 10 14 10 14 4"/>
+                    <line x1="14" y1="10" x2="21" y2="3"/>
+                    <line x1="3" y1="21" x2="10" y2="14"/>
+                </svg>
+                <span data-cb-ih-expand-label>展开工作区</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="cb-admin-split-grid cb-ih-split-grid" data-cb-ih-grid>
+        <div class="cb-admin-split-left cb-ih-left-pane" data-cb-ih-source-pane>
+            <div class="cb-admin-pane-head cb-ih-pane-head">
+                <span class="cb-ih-pane-title">HTML 源码</span>
+                <span class="cb-ih-pane-hint">UTF-8 · LF 规范化</span>
+            </div>
+            <div class="cb-ih-source-wrap" data-cb-ih-source-wrap>
+                <div class="cb-ih-gutter" data-cb-ih-gutter aria-hidden="true">1</div>
+                <textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}>{{ widget.value|default_if_none:"" }}</textarea>
+            </div>
+        </div>
+
+        <div
+            class="cb-ih-splitter"
+            data-cb-ih-splitter
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-label="调整源码与预览分栏比例"
+            aria-valuemin="28"
+            aria-valuemax="72"
+            aria-valuenow="46"
+        ></div>
+
+        <div class="cb-admin-split-right cb-ih-right-pane" data-cb-ih-preview-pane>
+            <div class="cb-admin-pane-head cb-ih-pane-head">
+                <span class="cb-ih-pane-title">隔离沙箱预览</span>
+                <span class="cb-ih-sandbox-tag">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                    </svg>
+                    <span>sandbox="allow-scripts" · CSP</span>
+                </span>
+            </div>
+
+            <div class="cb-ih-stale-bar" data-cb-ih-stale-bar hidden>
+                <div class="cb-ih-stale-msg">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                        <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+                        <line x1="12" y1="9" x2="12" y2="13"/>
+                        <line x1="12" y1="17" x2="12.01" y2="17"/>
+                    </svg>
+                    <span>源码已修改，当前预览已过期</span>
+                </div>
+                <button type="button" class="cb-ih-inline-btn" data-cb-ih-rerun>重新运行校验</button>
+            </div>
+
+            <div class="cb-ih-preview-body">
+                <div class="cb-ih-error-panel" data-cb-ih-error-panel role="alert" hidden>
+                    <div class="cb-ih-error-card">
+                        <div class="cb-ih-error-head">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                                <circle cx="12" cy="12" r="10"/>
+                                <line x1="12" y1="8" x2="12" y2="12"/>
+                                <line x1="12" y1="16" x2="12.01" y2="16"/>
+                            </svg>
+                            <h3 class="cb-ih-error-title" data-cb-ih-error-title>未通过审核校验，未挂载沙箱</h3>
+                        </div>
+                        <p class="cb-ih-error-desc" data-cb-ih-error-desc></p>
+                        <dl class="cb-ih-error-meta">
+                            <div class="cb-ih-error-meta-row">
+                                <dt>规范化体积</dt>
+                                <dd data-cb-ih-error-bytes>0.0 / 128 KiB</dd>
+                            </div>
+                            <div class="cb-ih-error-meta-row">
+                                <dt>状态代码</dt>
+                                <dd data-cb-ih-error-code>—</dd>
+                            </div>
+                        </dl>
+                    </div>
+                </div>
+
+                <div class="cb-ih-empty-state" data-cb-ih-empty-state>
+                    <div class="cb-ih-empty-inner">
+                        <span class="cb-ih-empty-icon" aria-hidden="true">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="cb-ih-icon">
+                                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+                                <polygon points="10 9 15 12 10 15 10 9"/>
+                            </svg>
+                        </span>
+                        <h3 class="cb-ih-empty-title" data-cb-ih-empty-title>预览尚未运行</h3>
+                        <p class="cb-ih-empty-desc" data-cb-ih-empty-desc>首次加载不会自动执行脚本。点击「运行预览」将经服务端只读审核校验（换行统一 LF、UTF-8 不超 128 KiB、完整文档结构且命中审核白名单），通过后在隔离沙箱中加载交互效果。</p>
+                        <button type="button" class="cb-ih-btn cb-ih-btn--primary" data-cb-ih-empty-run>
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="cb-ih-icon">
+                                <polygon points="6 4 20 12 6 20 6 4"/>
+                            </svg>
+                            <span>运行预览</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="cb-ih-frame-stage" data-cb-ih-frame-stage hidden></div>
+            </div>
+        </div>
+    </div>
+
+    <div class="cb-ih-statusbar" role="status" aria-live="polite">
+        <div class="cb-ih-status-left">
+            <span class="cb-ih-stats" data-cb-ih-stats data-limit-level="normal">1 行 · 0.0 / 128 KiB</span>
+            <span class="cb-ih-stats-hint" data-cb-ih-stats-hint hidden></span>
+        </div>
+        <div class="cb-ih-status-right">
+            <span class="cb-ih-status-pill" data-cb-ih-status-pill data-state="idle">
+                <span class="cb-ih-status-dot" aria-hidden="true"></span>
+                <span data-cb-ih-status-text>尚未校验</span>
+            </span>
+        </div>
+    </div>
+</div>

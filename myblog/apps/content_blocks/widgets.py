@@ -3,6 +3,7 @@ Wagtail 8.1 StreamField 后台左右分栏编辑器控件：
 1. VditorMarkdownWidget: Markdown 分栏编辑 + 截图粘贴直传 CustomImage；
 2. MermaidSplitWidget: 左侧 Mermaid 源码 + 右侧实时 SVG 预览；
 3. TableJsonSplitWidget: 左侧复杂表格 JSON + 右侧实时表格（含公式/代码高亮）预览。
+4. InteractiveHTMLSplitWidget: 左侧 HTML 源码 + 右侧审核后的沙箱预览。
 """
 
 from django import forms
@@ -11,7 +12,7 @@ from django.urls import reverse
 from wagtail.admin.staticfiles import versioned_static
 
 
-CB_ADMIN_ASSET_VERSION = "20261126.1"
+CB_ADMIN_ASSET_VERSION = "20261218.1"
 
 
 def cb_admin_static(path: str) -> str:
@@ -90,6 +91,31 @@ class MermaidSplitWidget(forms.Textarea):
                 cb_admin_static("content_blocks/js/mermaid-renderer.js"),
                 cb_admin_static("content_blocks/js/admin-mermaid-split.js"),
             ),
+        )
+
+
+class InteractiveHTMLSplitWidget(forms.Textarea):
+    """交互式 HTML 编辑器；只有服务端通过审核的文档才能预览。"""
+
+    template_name = "content_blocks/widgets/interactive_html_split.html"
+
+    def build_attrs(self, base_attrs=None, extra_attrs=None):
+        from content_blocks.blocks.interactive_html import MAX_HTML_SOURCE_BYTES
+
+        attrs = super().build_attrs(base_attrs, extra_attrs)
+        attrs["data-cb-admin-ih-input"] = "true"
+        attrs["data-preview-url"] = reverse("content_blocks_interactive_html_preview")
+        attrs["data-max-bytes"] = str(MAX_HTML_SOURCE_BYTES)
+        attrs["class"] = " ".join(
+            part for part in (attrs.get("class", ""), "cb-admin-split-textarea") if part
+        )
+        return attrs
+
+    @property
+    def media(self):
+        return forms.Media(
+            css={"all": (cb_admin_static("content_blocks/css/admin-split-editors.css"),)},
+            js=(cb_admin_static("content_blocks/js/admin-interactive-html-split.js"),),
         )
 
 

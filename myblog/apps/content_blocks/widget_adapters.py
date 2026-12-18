@@ -12,6 +12,7 @@ from wagtail.blocks.struct_block import StructBlockAdapter
 from .blocks.media import CustomAudioBlock, CustomVideoBlock
 from .blocks.code import CustomCodeBlock
 from .widgets import (
+    InteractiveHTMLSplitWidget,
     MermaidSplitWidget,
     TableJsonSplitWidget,
     VditorMarkdownWidget,
@@ -29,6 +30,10 @@ class MermaidSplitWidgetAdapter(WidgetAdapter):
 
 class TableJsonSplitWidgetAdapter(WidgetAdapter):
     js_constructor = "content_blocks.widgets.TableJsonSplitWidget"
+
+
+class InteractiveHTMLSplitWidgetAdapter(WidgetAdapter):
+    js_constructor = "content_blocks.widgets.InteractiveHTMLSplitWidget"
 
 
 class MediaSplitStructBlockAdapter(StructBlockAdapter):
@@ -74,6 +79,7 @@ class CodeSplitStructBlockAdapter(StructBlockAdapter):
 register(VditorMarkdownWidgetAdapter(), VditorMarkdownWidget)
 register(MermaidSplitWidgetAdapter(), MermaidSplitWidget)
 register(TableJsonSplitWidgetAdapter(), TableJsonSplitWidget)
+register(InteractiveHTMLSplitWidgetAdapter(), InteractiveHTMLSplitWidget)
 register(MediaSplitStructBlockAdapter(), CustomAudioBlock)
 register(MediaSplitStructBlockAdapter(), CustomVideoBlock)
 register(CodeSplitStructBlockAdapter(), CustomCodeBlock)

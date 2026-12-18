@@ -93,6 +93,27 @@ class InteractiveHTMLCoreTests(SimpleTestCase):
                 self.block.clean_deferred(self._value(oversized))
             self.assertEqual(self._render_context(self._value(oversized))["frame_document"], "")
 
+    def test_preview_counts_exact_normalized_bytes_including_very_large_source(self):
+        limit = self.module.MAX_HTML_SOURCE_BYTES
+        exact = SAMPLE + " " * (limit - len(SAMPLE.encode("utf-8")))
+        with self._approve(exact):
+            preview = self.module.build_approved_interactive_html_preview(exact.replace("\n", "\r\n"))
+        self.assertEqual(preview.source, exact)
+        self.assertEqual(preview.size_bytes, 131072)
+
+        # Even well beyond the cap, report the actual UTF-8 size after newline conversion.
+        oversized = "中\r\n" * limit
+        with self.assertRaises(self.module.InteractiveHTMLSourceError) as error:
+            self.module.build_approved_interactive_html_preview(oversized)
+        self.assertEqual(error.exception.code, "source_too_large")
+        self.assertEqual(error.exception.size_bytes, 4 * limit)
+
+    def test_editor_widget_does_not_change_block_storage_contract(self):
+        self.assertEqual(self.block.type_name, "interactive_html")
+        self.assertEqual(self.block.schema_version, 1)
+        _, _, options = self.block.child_blocks["html_source"].deconstruct()
+        self.assertNotIn("widget", options)
+
     def test_fragment_is_not_a_full_document_even_when_its_digest_is_listed(self):
         fragment = "<p>纸片</p>"
         with self._approve(fragment):
