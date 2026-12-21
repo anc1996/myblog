@@ -9,7 +9,9 @@ Windows / 桌面通用多页面 Markdown 导入向导 (Tkinter)。
 5. 支持单篇预检导入与文件夹多篇批量勾选导入，所有网络操作均走后台线程避免界面假死。
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+import inspect
 import json
 from pathlib import Path
 import threading
@@ -48,6 +50,63 @@ _STAGE_LABELS: dict[str, str] = {
     "commit": "提交创建草稿",
     "reconcile": "核对原作业",
 }
+
+_PARENT_SEARCH_IGNORED_KEYSYMS = frozenset({
+    "Shift_L", "Shift_R", "Control_L", "Control_R", "Alt_L", "Alt_R",
+    "Up", "Down", "Left", "Right", "Return", "Escape", "Tab",
+})
+
+
+def _matches_parent_keyword(parent: dict[str, Any], keyword: str) -> bool:
+    """按 id / title / breadcrumb_path / url_path 做大小写不敏感匹配，与后端搜索口径一致。"""
+    kw = keyword.strip().casefold()
+    if not kw:
+        return True
+    bpath = parent.get("breadcrumb_path") or parent.get("breadcrumb") or ""
+    haystack = f"{parent.get('id', '')} {parent.get('title', '')} {bpath} {parent.get('url_path', '')}".casefold()
+    return kw in haystack
+
+
+def _fetch_parents_catalog(
+    client: Any,
+    *,
+    type_key: str,
+    q: str,
+    containers_only: bool,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """
+    调用轻量父栏目接口（mode='parents', include_child_types=False）；
+    兼容测试或旧客户端仅接收基础参数的 fetch_catalog 签名。
+    """
+    kwargs: dict[str, Any] = {
+        "type_key": type_key,
+        "q": q,
+        "containers_only": containers_only,
+        "limit": limit,
+    }
+    try:
+        params = inspect.signature(client.fetch_catalog).parameters
+    except (TypeError, ValueError):
+        params = None
+    supports_var_kw = bool(
+        params and any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    )
+    if params is None or supports_var_kw or "mode" in params:
+        kwargs["mode"] = "parents"
+    if params is None or supports_var_kw or "include_child_types" in params:
+        kwargs["include_child_types"] = False
+    try:
+        return client.fetch_catalog(**kwargs)
+    except TypeError:
+        if "mode" in kwargs or "include_child_types" in kwargs:
+            return client.fetch_catalog(
+                type_key=type_key,
+                q=q,
+                containers_only=containers_only,
+                limit=limit,
+            )
+        raise
 
 
 def _safe_config_site_url(raw_url: object) -> str:
@@ -270,6 +329,10 @@ class MarkdownImportWizardApp(tk.Tk):
         self.parents_list: list[dict] = []
         self._displayed_parents: list[dict] = []
         self.selected_parent_obj: dict | None = None
+        self.parents_has_more: bool = False
+        self._parent_cache_by_type: dict[str, dict[str, Any]] = {}
+        self.parent_request_seq: int = 0
+        self._parent_search_after_id: str | None = None
         self.scanned: ScannedMarkdownSource | None = None
         self.cover_override_path: Path | None = None
 
@@ -334,7 +397,7 @@ class MarkdownImportWizardApp(tk.Tk):
             top_row,
             text="仅显示栏目容器页（隐藏文章子页）",
             variable=self.containers_only_var,
-            command=self.refresh_parents,
+            command=lambda: self.refresh_parents(force_remote=True),
         ).pack(side="right")
 
         search_row = ttk.Frame(target)
@@ -343,9 +406,13 @@ class MarkdownImportWizardApp(tk.Tk):
         self.parent_search_var = tk.StringVar()
         search_entry = ttk.Entry(search_row, textvariable=self.parent_search_var, width=48)
         search_entry.pack(side="left", fill="x", expand=True, padx=6)
-        search_entry.bind("<Return>", lambda _e: self.refresh_parents())
+        search_entry.bind("<Return>", lambda _e: self.refresh_parents(force_remote=False))
         search_entry.bind("<KeyRelease>", self._on_parent_search_key)
-        self.btn_refresh_parents = ttk.Button(search_row, text="搜索服务端", command=self.refresh_parents)
+        self.btn_refresh_parents = ttk.Button(
+            search_row,
+            text="搜索服务端",
+            command=lambda: self.refresh_parents(force_remote=True),
+        )
         self.btn_refresh_parents.pack(side="left")
         self._action_buttons.append(self.btn_refresh_parents)
 
@@ -864,26 +931,80 @@ class MarkdownImportWizardApp(tk.Tk):
         if self.scanned:
             self._scan(self.scanned.markdown_path, self.scanned.root_dir, keep_edits=True)
 
-    def _on_parent_search_key(self, _event=None) -> None:
-        kw = self.parent_search_var.get().strip().casefold()
+    def _cancel_parent_search_timer(self) -> None:
+        after_id = self.__dict__.get("_parent_search_after_id")
+        if after_id and self.__dict__.get("tk") is not None:
+            try:
+                self.after_cancel(after_id)
+            except Exception:
+                pass
+        self._parent_search_after_id = None
+
+    def _can_filter_parents_locally(self, type_key: str, containers_only: bool) -> dict[str, Any] | None:
+        if not containers_only or not type_key:
+            return None
+        cache_map = self.__dict__.get("_parent_cache_by_type") or {}
+        cache = cache_map.get(type_key)
+        if cache is not None and not bool(cache.get("parents_has_more", True)):
+            return cache
+        return None
+
+    def _trigger_debounced_parent_search(self) -> None:
+        self._parent_search_after_id = None
+        self.refresh_parents(force_remote=False)
+
+    def _on_parent_search_key(self, event=None) -> None:
+        keysym = getattr(event, "keysym", "") if event is not None else ""
+        if keysym in _PARENT_SEARCH_IGNORED_KEYSYMS:
+            return
+        raw_kw = self.parent_search_var.get().strip()
+        kw = raw_kw.casefold()
+        tkey = self._selected_type_key()
+        containers_only = bool(self.containers_only_var.get())
+        cache = self._can_filter_parents_locally(tkey, containers_only)
+        if cache is not None:
+            # 本地 0ms 瞬时过滤，并递增序列号丢弃可能仍在途的旧远程搜索
+            self._cancel_parent_search_timer()
+            self.parent_request_seq = int(self.__dict__.get("parent_request_seq", 0)) + 1
+            self.parents_list = list(cache["parents"])
+            self.parents_has_more = False
+            self._render_parent_list(kw)
+            return
+
         self._render_parent_list(kw)
+        if self.client and tkey:
+            self._cancel_parent_search_timer()
+            self._parent_search_after_id = self.after(280, self._trigger_debounced_parent_search)
 
     def _render_parent_list(self, local_filter: str = "") -> None:
+        prev_selected_id = (
+            self.selected_parent_obj.get("id")
+            if isinstance(self.selected_parent_obj, dict)
+            else None
+        )
         self.parent_listbox.delete(0, "end")
         self._displayed_parents = []
+        kw = local_filter.strip().casefold()
         for p in self.parents_list:
             kind_badge = "栏目" if p.get("is_container", True) else "文章"
             ctype_lbl = p.get("content_type_label") or p.get("content_type") or ""
             bpath = p.get("breadcrumb_path") or p.get("title") or ""
-            line = f"[{kind_badge}·{ctype_lbl}] {bpath}  (ID={p['id']}, {p['url_path']})"
-            if local_filter and local_filter not in line.casefold():
+            url_path = p.get("url_path", "")
+            line = f"[{kind_badge}·{ctype_lbl}] {bpath}  (ID={p['id']}, {url_path})"
+            if kw and not _matches_parent_keyword(p, kw) and kw not in line.casefold():
                 continue
             self._displayed_parents.append(p)
             self.parent_listbox.insert("end", line)
         if self._displayed_parents:
+            selected_idx = 0
+            if prev_selected_id is not None:
+                for idx, item in enumerate(self._displayed_parents):
+                    if item.get("id") == prev_selected_id:
+                        selected_idx = idx
+                        break
             self.parent_listbox.selection_clear(0, "end")
-            self.parent_listbox.selection_set(0)
-            self._set_selected_parent(self._displayed_parents[0])
+            self.parent_listbox.selection_set(selected_idx)
+            self._set_selected_parent(self._displayed_parents[selected_idx])
         else:
             self.selected_parent_obj = None
             self.parent_detail_var.set("当前筛选条件下没有可导入的父位置（若要挂在普通文章下，请取消勾选“仅显示栏目容器页”并点“搜索服务端”）。")
@@ -901,7 +1022,7 @@ class MarkdownImportWizardApp(tk.Tk):
         allowed = "、".join(item["label"] for item in (p.get("allowed_child_types") or [])) or "当前所选类型"
         self.parent_detail_var.set(
             f"已选目标：{p.get('breadcrumb_path') or p['title']}\n"
-            f"节点类型：{p.get('content_type_label', '')} (ID={p['id']}，路径={p['url_path']})  |  该位置允许导入：{allowed}"
+            f"节点类型：{p.get('content_type_label', '')} (ID={p['id']}，路径={p.get('url_path', '')})  |  该位置允许导入：{allowed}"
         )
 
     def _on_type_changed(self, _event=None) -> None:
@@ -909,7 +1030,7 @@ class MarkdownImportWizardApp(tk.Tk):
         if tkey:
             self._rebuild_dynamic_fields(tkey)
             self._persist_prefs()
-            self.refresh_parents()
+            self.refresh_parents(force_remote=True)
 
     def connect_site(self) -> None:
         url = self.url_var.get().strip()
@@ -929,8 +1050,11 @@ class MarkdownImportWizardApp(tk.Tk):
                     pair_res = client.exchange_pair_code(secret)
                 else:
                     client.token = secret
-                catalog = client.fetch_catalog()
-                ai_tpl_resp = client.fetch_ai_templates()
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fut_catalog = pool.submit(client.fetch_catalog)
+                    fut_templates = pool.submit(client.fetch_ai_templates)
+                    catalog = fut_catalog.result()
+                    ai_tpl_resp = fut_templates.result()
                 self.after(0, self._on_connected, client, pair_res, catalog, ai_tpl_resp)
             except Exception as exc:
                 self.after(0, self._on_worker_error, "连接失败", str(exc))
@@ -946,6 +1070,10 @@ class MarkdownImportWizardApp(tk.Tk):
     ) -> None:
         self._set_busy(False, "已连接站点")
         self.client = client
+        self._cancel_parent_search_timer()
+        self._parent_cache_by_type = {}
+        self.parents_has_more = False
+        self.parent_request_seq = int(self.__dict__.get("parent_request_seq", 0)) + 1
         if pair_res:
             self.auth_var.set(pair_res["token"])
             self._log("配对成功，已换取短期导入令牌。")
@@ -991,7 +1119,7 @@ class MarkdownImportWizardApp(tk.Tk):
             self.type_combo.current(chosen_idx)
             self._rebuild_dynamic_fields(self._selected_type_key())
             self._persist_prefs()
-            self.refresh_parents()
+            self.refresh_parents(force_remote=True)
 
     def _on_worker_error(self, title: str, message: str) -> None:
         safe_msg = sanitize_text(message)
@@ -999,40 +1127,97 @@ class MarkdownImportWizardApp(tk.Tk):
         self._log(f"[{title}] {safe_msg}")
         messagebox.showerror(title, safe_msg)
 
-    def refresh_parents(self) -> None:
+    def refresh_parents(self, *, force_remote: bool = False) -> None:
+        self._cancel_parent_search_timer()
         if not self.client:
             return
         tkey = self._selected_type_key()
         if not tkey:
             return
         client = self.client
-        q = self.parent_search_var.get().strip()
+        search_var = self.__dict__.get("parent_search_var")
+        q = search_var.get().strip() if search_var is not None else ""
         containers_only = bool(self.containers_only_var.get())
         self._persist_prefs()
-        self._set_busy(True, "正在拉取可导入的目标父栏目...")
+
+        if not force_remote:
+            cache = self._can_filter_parents_locally(tkey, containers_only)
+            if cache is not None:
+                self.parent_request_seq = int(self.__dict__.get("parent_request_seq", 0)) + 1
+                self.parents_list = list(cache["parents"])
+                self.parents_has_more = False
+                self._render_parent_list(q.casefold())
+                self.status_var.set(sanitize_text(f"已本地筛选 {len(self._displayed_parents)} 个可选目标父位置"))
+                return
+
+        seq = int(self.__dict__.get("parent_request_seq", 0)) + 1
+        self.parent_request_seq = seq
+        self.status_var.set("正在拉取可导入的目标父栏目...")
 
         def _worker() -> None:
             try:
-                cat = client.fetch_catalog(
+                cat = _fetch_parents_catalog(
+                    client,
                     type_key=tkey,
                     q=q,
                     containers_only=containers_only,
                     limit=200,
                 )
-                self.after(0, self._on_parents_loaded, cat.get("parents", []))
+                parents = list(cat.get("parents") or [])
+                parents_has_more = (
+                    bool(cat["parents_has_more"])
+                    if isinstance(cat.get("parents_has_more"), bool)
+                    else True
+                )
+                self.after(
+                    0,
+                    self._on_parents_loaded,
+                    parents,
+                    seq,
+                    tkey,
+                    q,
+                    containers_only,
+                    parents_has_more,
+                )
             except Exception as exc:
-                self.after(0, self._on_parents_error, str(exc))
+                self.after(0, self._on_parents_error, str(exc), seq)
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_parents_loaded(self, parents: list[dict]) -> None:
-        self._set_busy(False, f"已加载 {len(parents)} 个可选目标父位置")
-        self.parents_list = parents
-        self._render_parent_list()
+    def _on_parents_loaded(
+        self,
+        parents: list[dict],
+        seq: int | None = None,
+        type_key: str = "",
+        q: str = "",
+        containers_only: bool = True,
+        parents_has_more: bool | None = None,
+    ) -> None:
+        if seq is not None and seq != int(self.__dict__.get("parent_request_seq", 0)):
+            return
+        if parents_has_more is not None:
+            self.parents_has_more = bool(parents_has_more)
+            if containers_only and not q and type_key:
+                cache_map = self.__dict__.get("_parent_cache_by_type")
+                if cache_map is None:
+                    cache_map = {}
+                    self._parent_cache_by_type = cache_map
+                cache_map[type_key] = {
+                    "parents": list(parents),
+                    "parents_has_more": bool(parents_has_more),
+                }
+        self.parents_list = list(parents)
+        self.status_var.set(sanitize_text(f"已加载 {len(parents)} 个可选目标父位置"))
+        # 仅刷新候选列表，绝不覆盖用户正在输入的搜索词
+        search_var = self.__dict__.get("parent_search_var")
+        current_kw = search_var.get().strip().casefold() if search_var is not None else ""
+        self._render_parent_list(current_kw)
 
-    def _on_parents_error(self, msg: str) -> None:
-        self._set_busy(False, "拉取父栏目失败")
-        self._log(f"拉取父栏目失败: {msg}")
+    def _on_parents_error(self, msg: str, seq: int | None = None) -> None:
+        if seq is not None and seq != int(self.__dict__.get("parent_request_seq", 0)):
+            return
+        self.status_var.set("拉取父栏目失败")
+        self._log(f"拉取父栏目失败: {sanitize_text(msg)}")
 
     def copy_template(self) -> None:
         tkey = self._selected_type_key() or "blog_page"

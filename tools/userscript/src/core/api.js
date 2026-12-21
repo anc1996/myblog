@@ -126,13 +126,24 @@ class MyblogImportApiClient {
         return res;
     }
 
-    async fetchCatalog({ typeKey = '', q = '', containersOnly = true, limit = 100, offset = 0 } = {}) {
+    async fetchCatalog({
+        typeKey = '',
+        q = '',
+        containersOnly = true,
+        limit = 100,
+        offset = 0,
+        mode = '',
+        includeChildTypes = true,
+    } = {}) {
         const params = new URLSearchParams();
         params.set('limit', String(limit));
         params.set('offset', String(offset));
         params.set('containers_only', containersOnly ? '1' : '0');
         if (typeKey) params.set('type_key', typeKey);
         if (q && q.trim()) params.set('q', q.trim());
+        const cleanMode = String(mode || '').trim();
+        if (cleanMode) params.set('mode', cleanMode);
+        if (includeChildTypes === false) params.set('include_child_types', '0');
         return this._requestJson(`catalog/?${params.toString()}`);
     }
 

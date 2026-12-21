@@ -112,6 +112,270 @@ function _highlightHostElement(el) {
     }
 }
 
+function formatParentLabel(parent) {
+    if (!parent) return '';
+    const pathText = parent.breadcrumb_path || parent.breadcrumb || parent.title || '';
+    return `${pathText} (ID ${parent.id})`;
+}
+
+function filterParentsLocally(items, query) {
+    const kw = String(query || '').trim().toLowerCase();
+    if (!kw) return Array.isArray(items) ? [...items] : [];
+    return (Array.isArray(items) ? items : []).filter((p) => {
+        const haystack = [
+            p && p.id !== undefined && p.id !== null ? String(p.id) : '',
+            p?.title || '',
+            p?.breadcrumb_path || p?.breadcrumb || '',
+            p?.url_path || '',
+        ].join(' ').toLowerCase();
+        return haystack.includes(kw);
+    });
+}
+
+/**
+ * 父栏目搜索与缓存控制器（独立于 DOM，便于单测验证）：
+ * - 切换类型 / 切换仅显示栏目 / 搜索关键词统一走 mode='parents' & includeChildTypes=false 轻量接口；
+ * - 为每个 typeKey 缓存无搜索词时的栏目容器列表与 parents_has_more 标志，
+ *   当 containersOnly && !parentsHasMore 时直接在内存 0ms 瞬时过滤，不再发远程请求；
+ * - 通过递增 parentRequestSeq 丢弃过期乱序响应；
+ * - 用户主动输入搜索时绝不自动 selectParent 覆盖输入框中的搜索词。
+ */
+function createParentSearchController({
+    fetchParents,
+    getRememberedParentId = () => 0,
+    onRender = () => {},
+    onSelect = () => {},
+    onError = () => {},
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (id) => clearTimeout(id),
+} = {}) {
+    let parentRequestSeq = 0;
+    let currentTypeKey = '';
+    let containersOnly = true;
+    let cacheByType = Object.create(null);
+    let parentsList = [];
+    let selectedParent = null;
+    let isUserSearching = false;
+    let loadState = 'idle'; // 'idle' | 'loading' | 'loaded' | 'error'
+    let loadError = '';
+    let lastQuery = '';
+    let lastFailedParams = null;
+    let debounceTimer = null;
+
+    function cancelPendingDebounce() {
+        if (debounceTimer !== null) {
+            clearTimer(debounceTimer);
+            debounceTimer = null;
+        }
+    }
+
+    function getSnapshot() {
+        return {
+            parentsList: [...parentsList],
+            selectedParent,
+            loadState,
+            loadError,
+            isUserSearching,
+            parentRequestSeq,
+            currentTypeKey,
+            containersOnly,
+        };
+    }
+
+    function canLocalFilter(typeKey = currentTypeKey) {
+        const cache = typeKey ? cacheByType[typeKey] : null;
+        return Boolean(containersOnly && cache && cache.parentsHasMore === false);
+    }
+
+    function selectParent(parent, { updateInput = true, fromAuto = false } = {}) {
+        selectedParent = parent || null;
+        if (!fromAuto) {
+            isUserSearching = false;
+            cancelPendingDebounce();
+        }
+        onSelect(selectedParent, { updateInput, fromAuto });
+    }
+
+    function resetAll({ nextContainersOnly } = {}) {
+        cancelPendingDebounce();
+        parentRequestSeq += 1;
+        currentTypeKey = '';
+        if (typeof nextContainersOnly === 'boolean') containersOnly = nextContainersOnly;
+        cacheByType = Object.create(null);
+        parentsList = [];
+        selectedParent = null;
+        isUserSearching = false;
+        loadState = 'idle';
+        loadError = '';
+        lastQuery = '';
+        lastFailedParams = null;
+    }
+
+    async function loadParents({
+        typeKey = currentTypeKey,
+        q = '',
+        containersOnly: nextContainersOnly = containersOnly,
+        autoSelect = false,
+    } = {}) {
+        if (!typeKey) return { skipped: true };
+        cancelPendingDebounce();
+        const trimmedQ = String(q || '').trim();
+        currentTypeKey = typeKey;
+        containersOnly = Boolean(nextContainersOnly);
+        lastQuery = trimmedQ;
+
+        const seq = ++parentRequestSeq;
+        loadState = 'loading';
+        loadError = '';
+        lastFailedParams = null;
+        onRender(getSnapshot());
+
+        try {
+            const res = await fetchParents({
+                typeKey,
+                q: trimmedQ,
+                containersOnly,
+                limit: 200,
+                mode: 'parents',
+                includeChildTypes: false,
+            });
+            if (seq !== parentRequestSeq) {
+                return { discarded: true, seq };
+            }
+            const list = Array.isArray(res?.parents) ? res.parents : [];
+            const parentsHasMore = typeof res?.parents_has_more === 'boolean' ? res.parents_has_more : true;
+            if (containersOnly && trimmedQ === '') {
+                cacheByType[typeKey] = {
+                    allContainers: [...list],
+                    parentsHasMore,
+                };
+            }
+            parentsList = list;
+            loadState = 'loaded';
+            loadError = '';
+            lastFailedParams = null;
+
+            // 仅在非主动搜索状态（如初始化或切换类型）下自动选中合理默认父栏目，绝不覆盖用户正在输入的搜索词
+            if (autoSelect && !isUserSearching) {
+                const rememberedId = Number(getRememberedParentId(typeKey) || 0);
+                const stillCurrent = selectedParent && list.find((p) => p.id === selectedParent.id);
+                const hit = stillCurrent || list.find((p) => p.id === rememberedId) || list[0] || null;
+                selectParent(hit, { updateInput: true, fromAuto: true });
+            }
+            onRender(getSnapshot());
+            return { discarded: false, seq, parents: list, parentsHasMore };
+        } catch (err) {
+            if (seq !== parentRequestSeq) {
+                return { discarded: true, seq };
+            }
+            loadState = 'error';
+            loadError = err && err.message ? err.message : String(err || '加载失败');
+            lastFailedParams = { typeKey, q: trimmedQ, containersOnly, autoSelect };
+            onRender(getSnapshot());
+            onError(err);
+            return { discarded: false, seq, error: err };
+        }
+    }
+
+    async function switchType(typeKey, nextContainersOnly = containersOnly) {
+        currentTypeKey = typeKey;
+        containersOnly = Boolean(nextContainersOnly);
+        isUserSearching = false;
+        selectedParent = null;
+        parentsList = [];
+        onSelect(null, { updateInput: true, fromAuto: true });
+        return loadParents({
+            typeKey,
+            q: '',
+            containersOnly,
+            autoSelect: true,
+        });
+    }
+
+    async function setContainersOnly(checked, currentInputValue = '') {
+        containersOnly = Boolean(checked);
+        const q = isUserSearching ? String(currentInputValue || '').trim() : '';
+        const autoSelect = !isUserSearching;
+        return loadParents({
+            typeKey: currentTypeKey,
+            q,
+            containersOnly,
+            autoSelect,
+        });
+    }
+
+    function handleSearchInput(rawValue, { debounceMs = 280 } = {}) {
+        isUserSearching = true;
+        const trimmed = String(rawValue || '').trim();
+        lastQuery = trimmed;
+        cancelPendingDebounce();
+
+        if (canLocalFilter(currentTypeKey)) {
+            // 本地 0ms 瞬时过滤，并递增值废止此前未返回的远程请求
+            parentRequestSeq += 1;
+            parentsList = filterParentsLocally(cacheByType[currentTypeKey].allContainers, trimmed);
+            loadState = 'loaded';
+            loadError = '';
+            lastFailedParams = null;
+            onRender(getSnapshot());
+            return { mode: 'local', parents: parentsList };
+        }
+
+        loadState = 'loading';
+        loadError = '';
+        onRender(getSnapshot());
+        debounceTimer = setTimer(() => {
+            debounceTimer = null;
+            if (!currentTypeKey) return;
+            return loadParents({
+                typeKey: currentTypeKey,
+                q: trimmed,
+                containersOnly,
+                autoSelect: false,
+            });
+        }, debounceMs);
+        return { mode: 'remote-debounced' };
+    }
+
+    function openMenu() {
+        if (!isUserSearching && canLocalFilter(currentTypeKey)) {
+            parentsList = [...cacheByType[currentTypeKey].allContainers];
+            loadState = 'loaded';
+            loadError = '';
+        }
+        onRender(getSnapshot());
+    }
+
+    async function retryLastLoad() {
+        if (lastFailedParams) {
+            return loadParents({
+                ...lastFailedParams,
+                autoSelect: Boolean(lastFailedParams.autoSelect && !isUserSearching),
+            });
+        }
+        return loadParents({
+            typeKey: currentTypeKey,
+            q: isUserSearching ? lastQuery : '',
+            containersOnly,
+            autoSelect: !isUserSearching,
+        });
+    }
+
+    return {
+        getSnapshot,
+        canLocalFilter,
+        resetAll,
+        loadParents,
+        switchType,
+        setContainersOnly,
+        handleSearchInput,
+        selectParent,
+        openMenu,
+        retryLastLoad,
+        getCacheForType: (typeKey) => cacheByType[typeKey] || null,
+    };
+}
+
 function mountUserscriptUI() {
     if (document.getElementById('myblog-userscript-host')) return;
     const hostEl = document.createElement('div');
@@ -209,6 +473,17 @@ function mountUserscriptUI() {
         .mb-combo-item { padding: 7px 10px; font-size: 12.5px; cursor: pointer; border-bottom: 1px solid var(--border); }
         .mb-combo-item:last-child { border-bottom: none; }
         .mb-combo-item:hover, .mb-combo-item.selected { background: var(--accent-soft); color: var(--accent); }
+        .mb-combo-state {
+          padding: 9px 10px; font-size: 12.5px; color: var(--muted);
+          display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        }
+        .mb-combo-state.is-error { color: var(--danger); }
+        .mb-combo-retry {
+          border: 1px solid var(--border-strong); border-radius: 5px; background: var(--bg);
+          color: var(--accent); font-size: 12px; font-weight: 600; padding: 2px 8px; cursor: pointer;
+          flex-shrink: 0; transition: background-color 150ms ease, border-color 150ms ease;
+        }
+        .mb-combo-retry:hover { background: var(--accent-soft); border-color: var(--accent); }
         .mb-ai-strip { padding: 9px 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
         .mb-ai-row { display: flex; gap: 6px; align-items: center; }
         .mb-ai-note { font-size: 11.5px; color: var(--muted); }
@@ -409,13 +684,11 @@ function mountUserscriptUI() {
     let catalogTypes = {};
     let catalogLimits = { max_assets_per_job: 50, max_image_bytes: 10 * 1024 * 1024 };
     let currentTypeKey = '';
-    let parentsList = [];
     let selectedParent = null;
     let extraFieldRefs = {};
     let articleTarget = null;
     let converted = null;
     let preparedState = null;
-    let searchTimer = null;
 
     function updateSummaryCounter() {
         const len = $('mb-summary').value.trim().length;
@@ -590,37 +863,71 @@ function mountUserscriptUI() {
         $('mb-extra-details').open = Boolean(autoExpand || hasReqOrWarn);
     }
 
-    function renderParentMenu(filterText = '') {
+    function renderParentMenu(snapshot) {
         const menu = $('mb-parent-menu');
         menu.replaceChildren();
-        const kw = filterText.trim().toLowerCase();
-        const items = kw
-            ? parentsList.filter((p) => `${p.breadcrumb_path || p.title} ${p.id}`.toLowerCase().includes(kw))
-            : parentsList;
+        const state = snapshot || parentSearch.getSnapshot();
+
+        if (state.loadState === 'loading') {
+            const loadingRow = document.createElement('div');
+            loadingRow.className = 'mb-combo-state';
+            loadingRow.setAttribute('data-parent-state', 'loading');
+            loadingRow.textContent = '加载父栏目中…';
+            menu.appendChild(loadingRow);
+            return;
+        }
+
+        if (state.loadState === 'error') {
+            const errRow = document.createElement('div');
+            errRow.className = 'mb-combo-state is-error';
+            errRow.setAttribute('data-parent-state', 'error');
+            const msgSpan = document.createElement('span');
+            msgSpan.textContent = state.loadError
+                ? `加载失败：${state.loadError}`
+                : '加载失败（可点击重试）';
+            const retryBtn = document.createElement('button');
+            retryBtn.type = 'button';
+            retryBtn.className = 'mb-combo-retry';
+            retryBtn.textContent = '点击重试';
+            retryBtn.addEventListener('mousedown', (e) => {
+                e.preventDefault();
+                parentSearch.retryLastLoad().catch(() => {});
+            });
+            errRow.appendChild(msgSpan);
+            errRow.appendChild(retryBtn);
+            menu.appendChild(errRow);
+            return;
+        }
+
+        const items = state.parentsList || [];
         if (!items.length) {
             const empty = document.createElement('div');
-            empty.className = 'mb-combo-item';
-            empty.style.color = 'var(--muted)';
-            empty.textContent = '未找到可导入的目标父栏目';
+            empty.className = 'mb-combo-state';
+            empty.setAttribute('data-parent-state', 'empty');
+            empty.textContent = '未找到匹配父栏目';
             menu.appendChild(empty);
             return;
         }
+
         items.forEach((p) => {
             const div = document.createElement('div');
             div.className = `mb-combo-item${selectedParent && selectedParent.id === p.id ? ' selected' : ''}`;
-            div.textContent = `${p.breadcrumb_path || p.title} (ID ${p.id})`;
+            div.dataset.parentId = String(p.id);
+            div.textContent = formatParentLabel(p);
             div.addEventListener('mousedown', (e) => {
                 e.preventDefault();
-                selectParent(p);
+                parentSearch.selectParent(p, { updateInput: true, fromAuto: false });
                 menu.classList.add('hidden');
             });
             menu.appendChild(div);
         });
     }
 
-    function selectParent(p) {
+    function applySelectedParent(p, { updateInput = true } = {}) {
         selectedParent = p;
-        $('mb-parent-input').value = p ? `${p.breadcrumb_path || p.title} (ID ${p.id})` : '';
+        if (updateInput) {
+            $('mb-parent-input').value = p ? formatParentLabel(p) : '';
+        }
         syncAiButtonState();
         if (p && currentTypeKey) {
             cfg.lastParentsByType = { ...(cfg.lastParentsByType || {}), [currentTypeKey]: p.id };
@@ -629,20 +936,24 @@ function mountUserscriptUI() {
         resetPrepared();
     }
 
-    async function loadParentsForType(typeKey, q = '') {
-        if (!client || !typeKey) return;
-        const res = await client.fetchCatalog({
-            typeKey,
-            q,
-            containersOnly: $('mb-containers-only').checked,
-            limit: 200,
-        });
-        parentsList = res.parents || [];
-        const rememberedId = Number((cfg.lastParentsByType || {})[typeKey] || 0);
-        const hit = parentsList.find((p) => p.id === rememberedId) || parentsList[0] || null;
-        selectParent(hit);
-        if (!$('mb-parent-menu').classList.contains('hidden')) renderParentMenu($('mb-parent-input').value);
-    }
+    const parentSearch = createParentSearchController({
+        fetchParents: (params) => {
+            if (!client) return Promise.reject(new Error('尚未连接站点'));
+            return client.fetchCatalog(params);
+        },
+        getRememberedParentId: (typeKey) => Number((cfg.lastParentsByType || {})[typeKey] || 0),
+        onRender: (snapshot) => {
+            if (!$('mb-parent-menu').classList.contains('hidden')) {
+                renderParentMenu(snapshot);
+            }
+        },
+        onSelect: (parent, opts) => {
+            applySelectedParent(parent, opts);
+        },
+        onError: (err) => {
+            setStatus(`拉取父栏目失败：${err && err.message ? err.message : err}`, 'err');
+        },
+    });
 
     async function switchPageType(typeKey) {
         currentTypeKey = typeKey;
@@ -655,7 +966,7 @@ function mountUserscriptUI() {
         renderExtraFields(typeKey, false);
         updateSummaryCounter();
         resetPrepared();
-        await loadParentsForType(typeKey);
+        await parentSearch.switchType(typeKey, $('mb-containers-only').checked);
     }
 
     function collectEdits() {
@@ -698,6 +1009,7 @@ function mountUserscriptUI() {
                 nextClient.fetchAiTemplates(),
             ]);
             client = nextClient;
+            parentSearch.resetAll({ nextContainersOnly: $('mb-containers-only').checked });
             actorInfo = catalog.actor || { username: '', is_superuser: false, can_use_ai: true };
             catalogLimits = catalog.limits || catalogLimits;
             $('mb-fetch-img-label').textContent = `抓图转存到博客媒体库（防盗链 · 上限 ${catalogLimits.max_assets_per_job || 50} 图 / 单图 ${Math.round((catalogLimits.max_image_bytes || 10485760) / 1048576)} MiB）`;
@@ -787,6 +1099,7 @@ function mountUserscriptUI() {
         $('mb-auth-input').value = '';
         $('mb-remember').checked = false;
         client = null;
+        parentSearch.resetAll({ nextContainersOnly: $('mb-containers-only').checked });
         setPairStatus('本地已保存的令牌已彻底清除。', 'ok');
     });
 
@@ -843,24 +1156,22 @@ function mountUserscriptUI() {
     });
 
     $('mb-parent-input').addEventListener('focus', () => {
-        renderParentMenu('');
         $('mb-parent-menu').classList.remove('hidden');
+        parentSearch.openMenu();
     });
     $('mb-parent-input').addEventListener('input', (e) => {
         const val = e.target.value;
-        renderParentMenu(val);
         $('mb-parent-menu').classList.remove('hidden');
-        clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => {
-            if (client && currentTypeKey) loadParentsForType(currentTypeKey, val).catch(() => {});
-        }, 280);
+        if (client && currentTypeKey) {
+            parentSearch.handleSearchInput(val, { debounceMs: 280 });
+        }
     });
     $('mb-parent-input').addEventListener('keydown', (e) => {
         if (e.key === 'Escape') {
             $('mb-parent-menu').classList.add('hidden');
         } else if (e.key === 'Enter') {
             e.preventDefault();
-            const first = $('mb-parent-menu').querySelector('.mb-combo-item');
+            const first = $('mb-parent-menu').querySelector('.mb-combo-item[data-parent-id]');
             if (first) first.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
         }
     });
@@ -870,7 +1181,9 @@ function mountUserscriptUI() {
     $('mb-containers-only').addEventListener('change', () => {
         cfg.containersOnly = $('mb-containers-only').checked;
         saveStoredConfig(cfg);
-        if (client && currentTypeKey) loadParentsForType(currentTypeKey).catch((e) => setStatus(e.message, 'err'));
+        if (client && currentTypeKey) {
+            parentSearch.setContainersOnly($('mb-containers-only').checked, $('mb-parent-input').value).catch(() => {});
+        }
     });
     $('mb-fetch-img').addEventListener('change', () => {
         cfg.importRemoteImages = $('mb-fetch-img').checked;

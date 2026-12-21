@@ -74,14 +74,15 @@
 - **解析器与排版对齐**：`parser.py` 在非代码区支持提取并重写 Typora 常见的本地 HTML `<img src="...">`（自动将 `style="zoom:50%"` / `width="320"` 转为 `|50%` / `|320` 修饰符），重写 Markdown 链接时保留可选 `"图注"` 与管道排版修饰；支持界面/命令行 `edits["cover"]` 封面覆盖；遇到本地音视频/字幕后缀（`.mp4/.mp3/.srt/.vtt/.lrc` 等）不误当普通文档上传，而是输出 `local_av_media_not_imported` 友好提醒引导前往后台「音视频中心」分片断点续传；
 - **桌面 GUI 与 CLI 客户端（`tools/markdown_import/`）**：
   - 根据服务端 `/api/markdown-import/catalog/` 动态下发的 `fields` 自动渲染各详情页专属表单（日期、跨目录本地封面选图、指南主题下拉、项目仓库等，新增页面类型客户端零改动）；
+  - **父栏目查询性能与客户端防竞态**：后端 `permissions.py:list_allowed_parents()` 将站点、页面类型、别名、回收站路径前缀、`OwnershipPagePermissionPolicy` 权限范围与关键词 `q`（支持 ID/标题/路径/非叶子祖先标题）统一下推至 SQL，并用 treebeard `path` 切分一次性批量查询祖先标题完成 O(N) 内存面包屑组装（消除循环 `.specific()` 与 `get_ancestors()` N+1，查询数收敛为 O(1)）；`catalog_view` 新增向后兼容的 `mode=parents` 与 `include_child_types=0|1` 轻量模式；桌面端 `gui.py` 连接时并行拉取目录与 AI 模板，后续切换/搜索改走 `mode=parents&include_child_types=0`，配合 `parent_request_seq` 防乱序与全量容器本地 0ms 过滤，不覆盖用户输入搜索词；
   - 接入 `/api/markdown-import/ai/templates/` 拉取后台 10 套提示词模板（默认随栏目/页面类型自动继承），支持补充指令与后端告警/降级原因回显；
   - 全程后台线程执行避免界面卡顿，本地仅在 `~/.myblog-markdown-importer.json` 记忆非敏感偏好（绝不落盘 Token/配对码）；支持文件夹多篇勾选批量导入；
   - **UX-09 批量结果、断点核对与仅重试失败项**：新增 `tools/markdown_import/batch.py`（`ImportState` / `BatchItemResult` / `ImportBatch`）与客户端 `load_item` / `import_item` / `reconcile_item` / `get_job` / `SafeImportError` 脱敏链路；建单前将幂等键与输入摘要原子落盘为同目录 `.<filename>.markdown-import-session.json` 断点，网络异常或重启后标记为 `UNKNOWN`（待核对）并优先查询原作业避免重复创建草稿；GUI 将「扫描/预检」与「导入结果」分离为独立列（切换或重扫不覆盖已确认结果），顶部实时汇总 `共 N 篇 · 成功 X · 失败 Y · 待核对 Z`，提供「打开/预览所选草稿」（含 `Enter` 快捷键）、「仅重试失败项 (N)」（复用冻结字段与幂等键、不重跑成功项或 AI）、「核对未知结果 (N)」与所选文章安全详情面板，所有日志、弹窗与保存的站点地址均做凭据脱敏；
   - 桌面端的 `html-embed` 导入需手动开启，默认不保存此开关；开启后禁用 AI 补全，封面从 Front Matter 读取。客户端预检与导入继续复用现有 API，不能绕过服务端权限、源码摘要和生产试导范围限制。
   - Windows 一键打包命令：`python -m PyInstaller --clean --noconfirm tools/markdown_import_gui.spec`（产物位于 `.gitignore` 忽略的 `dist/myblog-markdown-importer.exe`）；导入结果统一创建未发布草稿，绝不绕过发布校验。
-- **浏览器扩展脚本（`tools/userscript/`，当前 `v1.0.5`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
+- **浏览器扩展脚本（`tools/userscript/`，当前 `v1.0.7`，兼容 AdGuard / Tampermonkey / 脚本猫，重长期维护性）**：
   - 采用「声明式规则 `rules/sites.json`（34 组站点 / 46 条 `@match` 涵盖技术社区与党政政务媒体 + 多版式 `variants`）+ 模块化 `src/core/`（纯 JS SHA-256 兜底 / 三层抗改版提取与公式·代码块·复杂表格·人民网 `table.pci_c` 排版表拆解 / `GM_xmlhttpRequest`+`GM.xmlHttpRequest` 兼容客户端 / 闭模式 Shadow DOM 弹窗）+ 零依赖纯 Python 拼装脚本 `scripts/build_userscript.py`」架构，成品单文件输出至 `tools/userscript/myblog_markdown_importer.user.js`；
-  - **AdGuard 深度兼容与安全交互**：后端 `job_asset_upload_view` 额外支持 **24 KiB 分片 Base64 JSON 上传**（彻底绕开 AdGuard `GM_xmlhttpRequest` 无法序列化 `FormData` 及单包 ~64 KiB 上限，合并后仍严格走精确大小与 SHA-256 校验）；`catalog` 透出当前令牌归属用户名与 AI 权限；AI 补全遵循「空框自动填充，非空字段绝不直接覆盖，提供采用覆盖/追加合并/恢复原值确认条」；输出纯净正文不追加来源摘录尾注；
+  - **AdGuard 深度兼容与安全交互**：后端 `job_asset_upload_view` 额外支持 **24 KiB 分片 Base64 JSON 上传**（彻底绕开 AdGuard `GM_xmlhttpRequest` 无法序列化 `FormData` 及单包 ~64 KiB 上限，合并后仍严格走精确大小与 SHA-256 校验）；`catalog` 透出当前令牌归属用户名与 AI 权限；AI 补全遵循「空框自动填充，非空字段绝不直接覆盖，提供采用覆盖/追加合并/恢复原值确认条」；父栏目选择器使用 `mode=parents&include_child_types=0` 轻量接口，全量容器在手（`containersOnly && !parentsHasMore`）时浏览器内存 0ms 瞬时过滤，并通过 `parentRequestSeq` 丢弃乱序响应、绝不覆盖用户输入；输出纯净正文不追加来源摘录尾注；
   - 提供免浏览器 Cookie 的只读安装/更新直链 `/api/markdown-import/userscript/myblog_markdown_importer.user.js`（`text/javascript`、`no-store`、`nosniff`），原生支持 **AdGuard「通过 URL 导入扩展」与自动检查更新**，并在后台 `/admin/markdown-import/tokens/` 提供一键复制直链、直接打开与本地下载入口；日常维护见 `说明书/operations/04_浏览器油猴导入脚本维护与适配指南.md`。
 
 ---

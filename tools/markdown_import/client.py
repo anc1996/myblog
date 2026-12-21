@@ -303,6 +303,8 @@ class MarkdownImportClient:
         containers_only: bool = True,
         limit: int = 100,
         offset: int = 0,
+        mode: str = "",
+        include_child_types: bool = True,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {
             "limit": limit,
@@ -313,6 +315,10 @@ class MarkdownImportClient:
             params["q"] = q.strip()
         if type_key:
             params["type_key"] = type_key
+        if mode.strip():
+            params["mode"] = mode.strip()
+        if not include_child_types:
+            params["include_child_types"] = "0"
         return self._request(
             "GET", "catalog/", "preflight",
             headers=self._headers(),

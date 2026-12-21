@@ -130,6 +130,9 @@ def catalog_view(request):
 
     requested_type = (request.GET.get("type_key") or "").strip()
     search_q = (request.GET.get("q") or "").strip()
+    mode = (request.GET.get("mode") or "full").strip().lower()
+    raw_include_child_types = (request.GET.get("include_child_types") or "1").strip().lower()
+    include_child_types = raw_include_child_types not in {"0", "false", "no"}
     raw_containers_only = (request.GET.get("containers_only") or "1").strip().lower()
     containers_only = raw_containers_only not in {"0", "false", "no"}
     try:
@@ -143,6 +146,31 @@ def catalog_view(request):
     has_more_parents = False
     total_parents = 0
     all_adapters = list_import_adapters()
+
+    if mode == "parents":
+        selected_adapter = get_import_adapter(requested_type) if requested_type else None
+        if selected_adapter is not None:
+            target_model = resolve_model_from_label(selected_adapter.model_label)
+            selected_parents, has_more_parents, total_parents = list_allowed_parents(
+                actor,
+                target_model,
+                site,
+                limit=limit,
+                offset=offset,
+                query=search_q,
+                containers_only=containers_only,
+                all_adapters=all_adapters,
+                include_child_types=include_child_types,
+            )
+        return JsonResponse(
+            {
+                "api_version": 1,
+                "mode": "parents",
+                "parents": selected_parents,
+                "parents_has_more": has_more_parents,
+                "parents_total": total_parents,
+            }
+        )
 
     for adapter in all_adapters:
         schema = adapter.describe(actor=actor)
@@ -168,6 +196,7 @@ def catalog_view(request):
                 query=search_q,
                 containers_only=containers_only,
                 all_adapters=all_adapters,
+                include_child_types=include_child_types,
             )
 
     ai_enabled = _is_markdown_import_ai_enabled(site)

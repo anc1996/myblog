@@ -34,7 +34,7 @@ class UserscriptBuildAndSecurityTests(TestCase):
         self.assertNotIn("本文摘录自", built_text)
         self.assertIn("采用覆盖", built_text)
         self.assertIn("恢复原值", built_text)
-        self.assertIn("// @version      1.0.6", built_text)
+        self.assertIn("// @version      1.0.7", built_text)
         self.assertIn("timeout: 65000", built_text)
         self.assertIn("existing_tags", built_text)
         self.assertIn("AI 未生成简介/摘要", built_text)
