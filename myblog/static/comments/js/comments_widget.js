@@ -33,8 +33,10 @@
     }
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
+  function initCommentsWidget() {
     const section = document.getElementById('comments-section');
+    if (!section || section.dataset.commentsInitialized === '1') return;
+    section.dataset.commentsInitialized = '1';
     const form = document.getElementById('comment-post-form');
     const itemsList = document.getElementById('comments-items-list');
     const countBadge = document.getElementById('comments-count-badge');
@@ -77,6 +79,19 @@
     let totalPages = 1;
     let currentSort = 'latest';
     let mainEditorApi = null;
+    let initialCommentsLoaded = false;
+    let commentsObserver = null;
+
+    function disconnectCommentsObserver() {
+      if (commentsObserver) {
+        commentsObserver.disconnect();
+        commentsObserver = null;
+      }
+    }
+
+    function isCommentsHash(hashStr) {
+      return /^#comment(?:s(?:-section)?|-\d+)?$/i.test(String(hashStr || '').trim());
+    }
 
     function generateRequestKey() {
       if (window.crypto && typeof window.crypto.randomUUID === 'function') {
@@ -729,6 +744,8 @@
 
     function loadComments(page = 1, append = false) {
       if (!listUrl) return;
+      initialCommentsLoaded = true;
+      disconnectCommentsObserver();
       fetch(`${listUrl}?page=${page}&page_size=10&sort=${encodeURIComponent(currentSort)}`, {
         credentials: 'same-origin',
       })
@@ -1149,7 +1166,45 @@
       });
     }
 
-    // 初始化加载首屏评论
-    loadComments(1, false);
-  });
+    function ensureInitialCommentsLoaded() {
+      if (initialCommentsLoaded) return;
+      loadComments(1, false);
+    }
+
+    // 接近评论区视口时再按需加载首屏评论；直达 #comments / #comment-* 锚点或不支持 IO 时立即加载
+    if (isCommentsHash(window.location.hash) || typeof window.IntersectionObserver !== 'function') {
+      ensureInitialCommentsLoaded();
+    } else {
+      commentsObserver = new window.IntersectionObserver(
+        function (entries) {
+          for (let i = 0; i < entries.length; i += 1) {
+            if (entries[i].isIntersecting) {
+              ensureInitialCommentsLoaded();
+              break;
+            }
+          }
+        },
+        { rootMargin: '320px 0px' }
+      );
+      commentsObserver.observe(section);
+
+      window.addEventListener('hashchange', function () {
+        if (!initialCommentsLoaded && isCommentsHash(window.location.hash)) {
+          ensureInitialCommentsLoaded();
+        }
+      });
+
+      section.addEventListener('focusin', function () {
+        if (!initialCommentsLoaded) {
+          ensureInitialCommentsLoaded();
+        }
+      }, { once: true });
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initCommentsWidget);
+  } else {
+    initCommentsWidget();
+  }
 })();

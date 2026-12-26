@@ -1110,7 +1110,10 @@ class RecommendationService:
             return []
 
         # 2. 批量公开访问资格核验（穿透祖先限制/回收/未上线）
-        blocked_ids = get_public_blocked_page_ids([(rec.page_id, rec.page.path) for rec in rev_matched])
+        blocked_ids = get_public_blocked_page_ids(
+            [(rec.page_id, rec.page.path) for rec in rev_matched],
+            request=request,
+        )
         public_cands = [rec for rec in rev_matched if rec.page_id not in blocked_ids]
         if not public_cands:
             return []

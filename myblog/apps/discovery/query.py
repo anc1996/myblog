@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Any
 from django.db import connection, transaction
-from django.db.models import Count, Exists, OuterRef, Q
+from django.db.models import Count, Exists, OuterRef, Q, prefetch_related_objects
 from django.db.models.functions import Length, Substr
 from django.contrib.postgres.search import SearchQuery
 from django.http import Http404
@@ -1093,8 +1093,10 @@ class ContentQuery:
             match_mode = "B" if doc_ids_B else ("C" if doc_ids_C_extra else "B")
 
         # 3. 排序与分桶统计 (跨类型先算分桶，再按 type_keys 切片，BLK-03 / R04)
+        # 模式 A/B/C 的命中全集只需要文档元数据与标签；正文 chunks 只服务
+        # 当前页高亮，不能对全部命中文档执行 prefetch。
         matched_docs_qs = PublishedSearchDocument.objects.filter(id__in=matched_doc_ids).prefetch_related(
-            "search_tags", "chunks"
+            "search_tags"
         )
         doc_dict = {d.id: d for d in matched_docs_qs}
 
@@ -1204,6 +1206,9 @@ class ContentQuery:
             items_ids = paged_ids[:page_size]
             has_prev = offset > 0
         paged_docs = [doc_dict[did] for did in items_ids if did in doc_dict]
+        # 仅对最终要展示的当前页预取 chunks，保持高亮语义不变并消除全量命中
+        # 的内存/查询放大。
+        prefetch_related_objects(paged_docs, "chunks")
 
         # 4. 生成展示项与高亮
         authors_map, pv_map = _enrich_listing_cards_metadata(

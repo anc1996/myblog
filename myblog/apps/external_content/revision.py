@@ -153,27 +153,14 @@ def get_effective_page_content(
     intro_payload: Any = []
     body_payload: Any = []
 
-    # 5. 按生效指针从 MongoDB 提取导语（intro）内容并比对内容哈希防篡改
-    if "intro" in pointers:
-        p_intro = pointers["intro"]
-        res_intro = store.get_field_version(
-            document_uuid=p_intro.document_uuid,
-            field_name="intro",
-            version_id=p_intro.version_id,
-            expected_hash=p_intro.content_hash,
-        )
-        intro_payload = res_intro.payload
-
-    # 6. 按生效指针从 MongoDB 提取正文（body）内容并比对内容哈希防篡改
-    if "body" in pointers:
-        p_body = pointers["body"]
-        res_body = store.get_field_version(
-            document_uuid=p_body.document_uuid,
-            field_name="body",
-            version_id=p_body.version_id,
-            expected_hash=p_body.content_hash,
-        )
-        body_payload = res_body.payload
+    # 5. intro/body 共用一次 MongoDB 查询；批量方法会逐字段核对版本号与哈希，
+    # 任一字段缺失或不匹配都会抛出异常，调用方保持 fail-closed。
+    if pointers:
+        payloads = store.get_field_versions_batch(pointers.values())
+        intro_version = payloads.get("intro")
+        body_version = payloads.get("body")
+        intro_payload = intro_version.payload if intro_version is not None else []
+        body_payload = body_version.payload if body_version is not None else []
 
     # 7. 组装并返回水合后的完整业务字典
     return {

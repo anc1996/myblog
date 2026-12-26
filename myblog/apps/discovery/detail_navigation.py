@@ -15,7 +15,11 @@ from django.db.models import Exists, OuterRef, QuerySet
 from django.utils import timezone
 from wagtail.models import Page, Site
 
-from content_lifecycle.public_access import _match_site_strict_for_request
+from content_lifecycle.public_access import (
+    _match_site_strict_for_request,
+    get_all_sites_readonly,
+    match_page_site_from_sites,
+)
 from discovery.eligibility import apply_public_eligibility_filter
 from discovery.eligibility import get_safe_public_page_url as _series_url
 from discovery.facets import get_type_display_label
@@ -33,6 +37,12 @@ def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
     纯只读解析并交叉核验当前请求与页面的所属 Wagtail Site。
     若请求站点与页面所属站点明确冲突，返回 None，防止跨站数据泄漏。
     """
+    page_path = getattr(page, "path", None) if page is not None else None
+    try:
+        sites = get_all_sites_readonly(request=request)
+    except DatabaseError:
+        return None
+
     req_site = None
     if request is not None:
         try:
@@ -41,7 +51,9 @@ def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
             req_site = None
 
     page_site = None
-    if page is not None and hasattr(page, "get_site"):
+    if page_path:
+        page_site = match_page_site_from_sites(page_path, sites)
+    elif page is not None and hasattr(page, "get_site"):
         try:
             page_site = page.get_site()
         except Exception:
@@ -52,10 +64,7 @@ def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
 
     resolved = req_site or page_site
     if resolved is None:
-        try:
-            resolved = Site.objects.select_related("root_page").filter(is_default_site=True).first()
-        except DatabaseError:
-            return None
+        resolved = next((s for s in sites if getattr(s, "is_default_site", False)), None)
 
     if resolved is None:
         return None
@@ -64,19 +73,20 @@ def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
     if root_page is None or not getattr(root_page, "path", None):
         return None
 
-    page_path = getattr(page, "path", None) if page is not None else None
     if page_path and not str(page_path).startswith(root_page.path):
         return None
 
     return resolved
 
 
-def _get_nested_site_root_paths(site: Site) -> list[str]:
+def _get_nested_site_root_paths(site: Site, *, request: Any = None) -> list[str]:
     """找出挂在当前站点根路径之下的嵌套子站点根路径，避免查询越界到子站点。"""
     root_path = site.root_page.path
     nested: list[str] = []
     try:
-        for other in Site.objects.exclude(id=site.id).select_related("root_page"):
+        for other in get_all_sites_readonly(request=request):
+            if other.id == site.id:
+                continue
             other_root = getattr(other, "root_page", None)
             other_path = getattr(other_root, "path", None) if other_root else None
             if other_path and other_path.startswith(root_path) and len(other_path) > len(root_path):
@@ -289,10 +299,10 @@ def get_detail_navigation_and_recommendations(
             return {**empty, "series": series, "prev_page": series_prev, "next_page": series_next}
 
         # 保留原有推荐范围；无完整系列时也保留原有的两条有界上下篇查询。
-        for nested_root in _get_nested_site_root_paths(site):
+        for nested_root in _get_nested_site_root_paths(site, request=request):
             base_qs = base_qs.exclude(root_path__startswith=nested_root)
 
-        eligible_docs = apply_public_eligibility_filter(base_qs)
+        eligible_docs = apply_public_eligibility_filter(base_qs, site=site, request=request)
 
         # 当前页必须命中与自身 live_revision_id 严格一致的合格投影，不回退到旧投影或草稿
         current_doc = (

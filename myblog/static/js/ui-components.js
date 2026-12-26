@@ -955,12 +955,31 @@
         var header = document.querySelector(".site-header");
         if (!header || header.dataset.scrollBound === "1") return;
         header.dataset.scrollBound = "1";
+        var lastScrolled = null;
+        var rafPending = false;
         var syncScroll = function () {
             var y = window.scrollY !== undefined ? window.scrollY : (window.pageYOffset || 0);
-            header.classList.toggle("is-scrolled", y > 8);
+            var nextScrolled = y > 8;
+            if (nextScrolled !== lastScrolled) {
+                lastScrolled = nextScrolled;
+                header.classList.toggle("is-scrolled", nextScrolled);
+            }
+        };
+        var scheduleSyncScroll = function () {
+            if (rafPending) return;
+            rafPending = true;
+            if (typeof window.requestAnimationFrame === "function") {
+                window.requestAnimationFrame(function () {
+                    rafPending = false;
+                    syncScroll();
+                });
+            } else {
+                rafPending = false;
+                syncScroll();
+            }
         };
         syncScroll();
-        window.addEventListener("scroll", syncScroll, { passive: true });
+        window.addEventListener("scroll", scheduleSyncScroll, { passive: true });
     }
 
     function mountSelects(root) {
@@ -1071,21 +1090,71 @@
         });
     }
 
-    function getCsrfToken() {
-        var match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
-        return match ? decodeURIComponent(match[1]) : "";
-    }
+    function mountAuthorCardTabs(root) {
+        var cards = (root || document).querySelectorAll("[data-author-tabs]");
+        cards.forEach(function (card) {
+            if (card.dataset.authorTabsBound === "1") return;
+            var tablist = card.querySelector('[role="tablist"]');
+            var tabs = Array.prototype.slice.call(card.querySelectorAll("[data-author-tab]"));
+            var panels = Array.prototype.slice.call(card.querySelectorAll("[data-author-panel]"));
+            if (!tablist || !tabs.length || !panels.length) return;
+            card.dataset.authorTabsBound = "1";
 
-    function initHtmxCsrf() {
-        document.body.addEventListener("htmx:configRequest", function (evt) {
-            var token = getCsrfToken();
-            if (token && evt.detail && evt.detail.headers) {
-                evt.detail.headers["X-CSRFToken"] = token;
+            function activateTab(tabKey, moveFocus) {
+                var activeBtn = null;
+                tabs.forEach(function (btn) {
+                    var isActive = btn.getAttribute("data-author-tab") === tabKey;
+                    btn.classList.toggle("is-active", isActive);
+                    btn.setAttribute("aria-selected", isActive ? "true" : "false");
+                    btn.tabIndex = isActive ? 0 : -1;
+                    if (isActive) activeBtn = btn;
+                });
+                panels.forEach(function (panel) {
+                    panel.hidden = panel.getAttribute("data-author-panel") !== tabKey;
+                });
+                if (moveFocus && activeBtn && typeof activeBtn.focus === "function") {
+                    activeBtn.focus();
+                }
             }
-        });
-        document.body.addEventListener("htmx:afterSwap", function (evt) {
-            mountAll(evt.detail ? evt.detail.target : document);
-            syncThemeUI(getThemeApi().getState());
+
+            tabs.forEach(function (btn) {
+                btn.addEventListener("click", function () {
+                    var key = btn.getAttribute("data-author-tab");
+                    if (key) activateTab(key, false);
+                });
+            });
+
+            tablist.addEventListener("keydown", function (evt) {
+                var currentIdx = tabs.indexOf(document.activeElement);
+                if (currentIdx === -1) {
+                    currentIdx = tabs.findIndex(function (b) { return b.getAttribute("aria-selected") === "true"; });
+                }
+                if (currentIdx === -1) currentIdx = 0;
+
+                var nextIdx = -1;
+                if (evt.key === "ArrowRight" || evt.key === "ArrowDown") {
+                    nextIdx = (currentIdx + 1) % tabs.length;
+                } else if (evt.key === "ArrowLeft" || evt.key === "ArrowUp") {
+                    nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+                } else if (evt.key === "Home") {
+                    nextIdx = 0;
+                } else if (evt.key === "End") {
+                    nextIdx = tabs.length - 1;
+                } else if (evt.key === "Enter" || evt.key === " ") {
+                    var focusedKey = tabs[currentIdx] && tabs[currentIdx].getAttribute("data-author-tab");
+                    if (focusedKey) {
+                        evt.preventDefault();
+                        activateTab(focusedKey, false);
+                    }
+                    return;
+                }
+
+                if (nextIdx !== -1) {
+                    evt.preventDefault();
+                    var nextKey = tabs[nextIdx].getAttribute("data-author-tab");
+                    if (nextKey) activateTab(nextKey, true);
+                }
+            });
         });
     }
 
@@ -1096,6 +1165,7 @@
         mountDates(scope);
         mountCarousels(scope);
         mountCollapsibleIntros(scope);
+        mountAuthorCardTabs(scope);
     }
 
     function mountCollapsibleIntros(root) {
@@ -1153,12 +1223,58 @@
         },
     };
 
+    function initCommentsLazyLoader() {
+        var section = document.getElementById("comments-section");
+        if (!section) return;
+        var scriptSrc = section.getAttribute("data-comments-widget-src");
+        if (!scriptSrc) return;
+        var loaded = false;
+        var observer = null;
+        function isCommentsHash(hash) {
+            return hash === "#comments-section" || /^#comment-\d+$/.test(String(hash || ""));
+        }
+        function loadWidget() {
+            if (loaded) return;
+            loaded = true;
+            if (observer) {
+                observer.disconnect();
+                observer = null;
+            }
+            var script = document.createElement("script");
+            script.src = scriptSrc;
+            script.async = true;
+            document.body.appendChild(script);
+        }
+        if (isCommentsHash(window.location.hash) || typeof window.IntersectionObserver !== "function") {
+            loadWidget();
+            return;
+        }
+        observer = new window.IntersectionObserver(
+            function (entries) {
+                for (var i = 0; i < entries.length; i += 1) {
+                    if (entries[i].isIntersecting) {
+                        loadWidget();
+                        break;
+                    }
+                }
+            },
+            { rootMargin: "480px 0px" }
+        );
+        observer.observe(section);
+        window.addEventListener("hashchange", function () {
+            if (!loaded && isCommentsHash(window.location.hash)) {
+                loadWidget();
+            }
+        });
+        section.addEventListener("focusin", loadWidget, { once: true });
+    }
+
     document.addEventListener("DOMContentLoaded", function () {
         initThemeController();
         initSiteDirectoryDrawer();
         initQuickSearchPalette();
         initHeaderScrollState();
-        initHtmxCsrf();
+        initCommentsLazyLoader();
         mountAll(document);
     });
 })();

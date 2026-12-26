@@ -76,6 +76,7 @@ class InteractiveHTMLFixture:
         self.store = self.enterContext(patch('external_content.store.MongoContentStore')).return_value
         self.store.save_field_version.side_effect = self._save_version
         self.store.get_field_version.side_effect = self._read_version
+        self.store.get_field_versions_batch.side_effect = self._read_versions_batch
         self.versions = {}
         users = get_user_model().objects
         self.admin = users.create_superuser(username='trial-admin', password='unused')
@@ -92,6 +93,12 @@ class InteractiveHTMLFixture:
 
     def _read_version(self, *, version_id, **kwargs):
         return SimpleNamespace(payload=self.versions[version_id])
+
+    def _read_versions_batch(self, pointers):
+        return {
+            pointer.field_name: self._read_version(version_id=pointer.version_id)
+            for pointer in pointers
+        }
 
     def _new_page(self, **kwargs):
         return BlogPage(title='演示草稿', owner=self.admin, live=False, **{'slug': 'draft', **kwargs})

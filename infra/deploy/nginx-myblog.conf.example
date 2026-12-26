@@ -22,6 +22,23 @@ server {
 
     client_max_body_size 320m;
 
+    # 文本与静态资产压缩（二进制音视频与 /internal-rustfs/ 下方显式关闭）
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 5;
+    gzip_types
+        text/plain
+        text/css
+        text/xml
+        application/json
+        application/javascript
+        application/xml
+        application/rss+xml
+        application/atom+xml
+        application/wasm
+        image/svg+xml;
+
     # collectstatic 收集后的生产静态文件（ManifestStaticFilesStorage）
     location /static/ {
         alias /mnt/f/openclaw/workspace/wagtail/myblog/staticfiles/;
@@ -67,6 +84,9 @@ server {
         proxy_set_header If-Range $http_if_range;
         proxy_buffering off;
         proxy_request_buffering off;
+        gzip off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
         add_header X-Content-Type-Options "nosniff" always;
         proxy_hide_header x-amz-request-id;
         proxy_hide_header x-amz-id-2;

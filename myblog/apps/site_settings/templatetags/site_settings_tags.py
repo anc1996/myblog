@@ -86,7 +86,7 @@ def get_public_nav_items(context, nav_setting):
     if target_ids:
         pages_qs = Page.objects.filter(id__in=target_ids, live=True).exclude(live_revision=None)
         candidates = list(pages_qs.values_list("id", "path"))
-        blocked_ids = get_public_blocked_page_ids(candidates)
+        blocked_ids = get_public_blocked_page_ids(candidates, request=request)
         for p in pages_qs:
             if p.id not in blocked_ids and getattr(p, "alias_of_id", None) is None:
                 url = p.get_url(request) if request else p.url
@@ -280,7 +280,12 @@ def get_seo_meta(context) -> dict:
             site = None
     if site is None:
         try:
-            site = Site.objects.filter(is_default_site=True).first()
+            from content_lifecycle.public_access import get_all_sites_readonly
+
+            site = next(
+                (s for s in get_all_sites_readonly(request=request) if getattr(s, "is_default_site", False)),
+                None,
+            )
         except Exception:
             site = None
 

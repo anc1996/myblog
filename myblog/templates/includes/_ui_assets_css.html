@@ -1,5 +1,11 @@
 {% load static %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/noto-serif-sc/index.css' %}">
+{% if load_ui_select %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/tomselect/tom-select.default.min.css' %}">
+{% endif %}
+{% if load_ui_date %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/flatpickr/flatpickr.min.css' %}">
+{% endif %}
+{% if needs_carousel %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/splide/splide.min.css' %}">
+{% endif %}

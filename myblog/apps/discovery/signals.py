@@ -13,7 +13,7 @@ from django.db import transaction
 from django.dispatch import receiver
 from django.db.models.signals import post_save, post_delete, m2m_changed
 from wagtail.signals import page_published, page_unpublished, post_page_move, page_slug_changed
-from wagtail.models import PageViewRestriction, Site
+from wagtail.models import Page, PageViewRestriction, Site
 from taggit.models import Tag
 from discovery.projection import (
     project_page_to_discovery,
@@ -22,6 +22,7 @@ from discovery.projection import (
     unpublish_page_discovery,
 )
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchDocument
+from content_lifecycle.public_access import bump_public_access_epoch
 
 
 def _sync_restriction_affected_archives(restriction_instance) -> None:
@@ -50,6 +51,14 @@ def _sync_restriction_affected_archives(restriction_instance) -> None:
 logger = logging.getLogger(__name__)
 
 
+def _try_bump_public_access_epoch() -> None:
+    """缓存失效失败不能阻断 Wagtail 生命周期写入；下次请求仍走 fail-closed 查询。"""
+    try:
+        bump_public_access_epoch()
+    except Exception as exc:
+        logger.warning("Failed to bump public access epoch: %s", exc)
+
+
 @receiver(page_published)
 def on_page_published(sender, instance, **kwargs):
     """页面正式上线：强制原子登记 Outbox 任务并尝试同步投影，投影异常时回滚内部 savepoint 并保留 pending 待办。"""
@@ -57,6 +66,7 @@ def on_page_published(sender, instance, **kwargs):
 
     page_id = getattr(instance, "id", None)
     rev_id = getattr(instance, "live_revision_id", None)
+    _try_bump_public_access_epoch()
     event = OutboxEvent.objects.create(
         event_type="page.published",
         page_id=page_id,
@@ -87,6 +97,7 @@ def on_page_unpublished(sender, instance, **kwargs):
     from external_content.models import OutboxEvent
 
     page_id = getattr(instance, "id", None)
+    _try_bump_public_access_epoch()
     try:
         unpublish_page_discovery(instance.id)
     except Exception as exc:
@@ -105,6 +116,7 @@ def on_page_unpublished(sender, instance, **kwargs):
 @receiver(post_page_move)
 def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=None, **kwargs):
     """同步移动前后父页下受影响的兄弟分支，不重新投影正文。"""
+    _try_bump_public_access_epoch()
     source_id = getattr(parent_page_before, "pk", None)
     destination_id = getattr(parent_page_after, "pk", None)
     try:
@@ -120,6 +132,7 @@ def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=N
 @receiver(page_slug_changed)
 def on_page_slug_changed(sender, instance, **kwargs):
     """页面 slug 发生变更：同步子树 URL 与元数据 (B-02)"""
+    _try_bump_public_access_epoch()
     try:
         sync_subtree_tree_metadata(instance)
     except Exception as exc:
@@ -130,6 +143,7 @@ def on_page_slug_changed(sender, instance, **kwargs):
 def on_view_restriction_changed(sender, instance, **kwargs):
     """页面访问权限增删：递增 epoch 触发前台缓存失效"""
     try:
+        _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
         _sync_restriction_affected_archives(instance)
     except Exception as exc:
@@ -141,6 +155,7 @@ def on_view_restriction_groups_changed(sender, instance, action, **kwargs):
     """页面权限组关联变动：递增 epoch"""
     if action in ("post_add", "post_remove", "post_clear"):
         try:
+            _try_bump_public_access_epoch()
             ContentDiscoveryEpoch.increment_epoch()
             _sync_restriction_affected_archives(instance)
         except Exception as exc:
@@ -161,6 +176,7 @@ def on_search_doc_deleted(sender, instance, **kwargs):
 def on_site_changed(sender, instance, **kwargs):
     """站点域名与根页面变更：递增 epoch"""
     try:
+        _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
     except Exception as exc:
         logger.exception("Failed to increment epoch on Site mutation: %s", exc)
@@ -193,6 +209,28 @@ try:
             logger.exception("Failed to increment epoch on LegacyAuthorAttribution mutation: %s", exc)
 except Exception:
     pass
+
+
+@receiver(post_delete)
+def on_page_deleted(sender, instance, **kwargs):
+    """物理删除（包括别名清理）后使公开资格缓存失效。"""
+    if not isinstance(instance, Page):
+        return
+    try:
+        _try_bump_public_access_epoch()
+    except Exception as exc:
+        logger.exception("Failed to bump public access epoch on page delete: %s", exc)
+
+
+@receiver(post_save)
+def on_alias_page_created(sender, instance, created=False, **kwargs):
+    """别名创建没有独立的 Wagtail signal，用 Page post_save 覆盖这一事务边界。"""
+    if not created or not isinstance(instance, Page) or getattr(instance, "alias_of_id", None) is None:
+        return
+    try:
+        _try_bump_public_access_epoch()
+    except Exception as exc:
+        logger.exception("Failed to bump public access epoch on alias create: %s", exc)
 
 _REGISTERED_EPOCH_DIM_MODELS: set[type] = set()
 

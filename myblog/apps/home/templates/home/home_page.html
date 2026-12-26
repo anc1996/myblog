@@ -6,6 +6,8 @@
 {% block title %}{% if page.seo_title %}{{ page.seo_title }}{% else %}{{ page.title }} - 首页与综合技术门户{% endif %}{% endblock %}
 {% block analytics_meta %}{% analytics_page_meta page %}{% endblock %}
 
+{% block ui_assets_css %}{% if needs_carousel or featured_carousel_items|length >= 4 %}{% include "includes/_ui_assets_css.html" with needs_carousel=True %}{% else %}{% include "includes/_ui_assets_css.html" %}{% endif %}{% endblock %}
+
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'blog/css/article.css' %}?v=20261126a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/pages/home.css' %}?v=20261215a">
@@ -23,6 +25,7 @@
             alt="{% if page.masthead_title %}{{ page.masthead_title }}{% elif current_site and current_site.site_name %}{{ current_site.site_name }}{% else %}{{ page.title }}{% endif %}"
             class="home-masthead-bg-img {{ masthead_presentation.focal_class }}"
             loading="eager"
+            fetchpriority="high"
         >
         <div class="home-masthead-scrim" aria-hidden="true"></div>
         {% endif %}
@@ -56,6 +59,7 @@
                 alt="{% if page.masthead_title %}{{ page.masthead_title }}{% elif current_site and current_site.site_name %}{{ current_site.site_name }}{% else %}{{ page.title }}{% endif %}"
                 class="home-masthead-side-img {{ masthead_presentation.focal_class }}"
                 loading="eager"
+                fetchpriority="high"
             >
         </div>
         {% endif %}
@@ -356,3 +360,5 @@
     </div>
 </div>
 {% endblock content %}
+
+{% block ui_assets_js %}{% if needs_carousel or featured_carousel_items|length >= 4 %}{% include "includes/_ui_assets_js.html" with needs_carousel=True %}{% else %}{% include "includes/_ui_assets_js.html" %}{% endif %}{% endblock %}

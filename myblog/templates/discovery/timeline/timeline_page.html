@@ -3,6 +3,8 @@
 
 {% block title %}年月时间线归档 - {{ current_site.site_name|default:"myblog" }}{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/pages/timeline.css' %}?v=20261127a">
 {% endblock %}
@@ -41,3 +43,5 @@
 {% block extra_js %}
 <script src="{% static 'discovery/js/timeline_controller.js' %}?v=20261128a" defer></script>
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

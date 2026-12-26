@@ -435,6 +435,16 @@ def enforce_copied_page_ownership(request, page, new_page):
             updates["has_unpublished_changes"] = True
         if updates:
             Page.objects.filter(pk=new_page.pk).update(**updates)
+    if getattr(new_page, "alias_of_id", None) is not None:
+        from content_lifecycle.public_access import bump_public_access_epoch
+        bump_public_access_epoch()
+
+
+@hooks.register("after_convert_alias_page")
+def bump_public_access_after_alias_convert(request, page):
+    """别名转为独立页面后立即使公开资格缓存失效。"""
+    from content_lifecycle.public_access import bump_public_access_epoch
+    bump_public_access_epoch()
 
 
 @hooks.register("before_bulk_action", order=-1)

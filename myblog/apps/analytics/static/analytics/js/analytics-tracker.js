@@ -403,8 +403,20 @@
         for (var i = 0; i < interactionEvents.length; i++) {
             window.addEventListener(interactionEvents[i], onUserActivity, { passive: true });
         }
-        window.addEventListener("scroll", updateScrollProgress, { passive: true });
-        window.addEventListener("resize", updateScrollProgress, { passive: true });
+        var scrollRafId = 0;
+        function scheduleScrollProgress() {
+            if (scrollRafId) return;
+            if (typeof window.requestAnimationFrame === "function") {
+                scrollRafId = window.requestAnimationFrame(function () {
+                    scrollRafId = 0;
+                    updateScrollProgress();
+                });
+            } else {
+                updateScrollProgress();
+            }
+        }
+        window.addEventListener("scroll", scheduleScrollProgress, { passive: true });
+        window.addEventListener("resize", scheduleScrollProgress, { passive: true });
 
         // 监听正文末端锚点可见性
         if (hasMarkers && typeof window.IntersectionObserver === "function") {

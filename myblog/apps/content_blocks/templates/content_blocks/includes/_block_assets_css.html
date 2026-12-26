@@ -1,12 +1,33 @@
 {% load static %}
+<link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/structured-blocks.css' %}?v=20261215a">
+{% if not asset_capabilities or asset_capabilities.has_table %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/table.css' %}?v=20261215b">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_mermaid %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/mermaid-block.css' %}?v=20261124a">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_math %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/math.css' %}">
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/katex/katex.min.css' %}">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_code or asset_capabilities.has_code_runner %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/code-highlighting.css' %}?v=20261124a">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_embed %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/embed-block.css' %}?v=20261124a">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_images %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/content-images.css' %}?v=20261215b">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_images or asset_capabilities.has_mermaid or asset_capabilities.has_stage_viewer %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/stage-viewer.css' %}?v=20261127a">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_media %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/media-blocks.css' %}?v=20261124a">
-<link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/structured-blocks.css' %}?v=20261215a">
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_code_runner %}
 <link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/code-runner.css' %}?v=20261209a">
+{% endif %}
+{% if asset_capabilities and asset_capabilities.has_interactive_html %}
+<link rel="stylesheet" type="text/css" href="{% static 'content_blocks/css/interactive-html.css' %}?v=20261208a">
+{% endif %}

@@ -32,6 +32,16 @@
     var DEFAULT_SANDBOX_JS = "/code-runner/sandbox/js/";
     var DEFAULT_SANDBOX_PY = "/code-runner/sandbox/py/";
     var DEFAULT_ACE_BASE = "/static/vendor/ace/";
+    var currentScriptEl = document.currentScript;
+
+    function discoverDefaultAceBase() {
+        var el =
+            (currentScriptEl && currentScriptEl.getAttribute && currentScriptEl.getAttribute("data-ace-base-url"))
+                ? currentScriptEl
+                : document.querySelector("script[data-ace-base-url]");
+        var fromScript = el && el.getAttribute("data-ace-base-url");
+        return normalizeBaseUrl(fromScript, DEFAULT_ACE_BASE);
+    }
 
     var HTML_PREVIEW_CSP =
         '<meta http-equiv="Content-Security-Policy" content="' +
@@ -93,7 +103,7 @@
     }
 
     function loadAce(aceBaseUrl) {
-        var base = normalizeBaseUrl(aceBaseUrl, DEFAULT_ACE_BASE);
+        var base = normalizeBaseUrl(aceBaseUrl, discoverDefaultAceBase());
         if (window.ace && typeof window.ace.edit === "function") {
             configureAcePaths(window.ace, base);
             return Promise.resolve(window.ace);

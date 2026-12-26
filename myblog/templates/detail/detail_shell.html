@@ -5,11 +5,18 @@
 {% block analytics_meta %}{% analytics_page_meta page %}{% endblock %}
 
 {% block extra_css %}
+{% if asset_capabilities %}
+{% include "content_blocks/includes/_block_assets_css.html" with asset_capabilities=asset_capabilities %}
+{% elif detail.asset_capabilities %}
+{% include "content_blocks/includes/_block_assets_css.html" with asset_capabilities=detail.asset_capabilities %}
+{% else %}
 {% include "content_blocks/includes/_block_assets_css.html" %}
+{% endif %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261215a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261217a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216b">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
+{% if page.supports_comments is not None %}{% if page.supports_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}{% elif page.allow_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}
 {% block detail_extra_css %}{% endblock %}
 {% endblock %}
 
@@ -269,7 +276,7 @@
         {% block detail_header_shell %}
         <div class="{% if page.featured_image %}detail-hero-banner{% else %}detail-header-plain{% endif %}">
             {% if page.featured_image %}
-            <img class="detail-hero-bg" src="/media-gateway/image/{{ page.featured_image.public_id }}/" alt="{{ page.title }}" loading="eager" itemprop="image">
+            <img class="detail-hero-bg" src="/media-gateway/image/{{ page.featured_image.public_id }}/" alt="{{ page.title }}" loading="eager" fetchpriority="high" itemprop="image">
             <div class="detail-hero-scrim" aria-hidden="true"></div>
             {% endif %}
             <header class="detail-header{% if page.featured_image %} detail-hero-header{% endif %}">
@@ -448,8 +455,14 @@
 {% endblock %}
 
 {% block extra_js %}
+{% if asset_capabilities %}
+{% include "content_blocks/includes/_block_assets_js.html" with asset_capabilities=asset_capabilities %}
+{% elif detail.asset_capabilities %}
+{% include "content_blocks/includes/_block_assets_js.html" with asset_capabilities=detail.asset_capabilities %}
+{% else %}
 {% include "content_blocks/includes/_block_assets_js.html" %}
-<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261215b" defer></script>
+{% endif %}
+<script type="text/javascript" src="{% static 'js/detail-toc.js' %}?v=20261218a" defer></script>
 <script type="text/javascript" src="{% static 'js/detail-read-store.js' %}?v=20261217a" defer></script>
 {% if detail.has_series %}
 <script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261217a" defer></script>

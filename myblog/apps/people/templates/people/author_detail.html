@@ -5,11 +5,13 @@
 {% block title %}{{ person.name }} - 作者专栏{% endblock %}
 {% block analytics_meta %}{% analytics_entry_meta entry_kind="author_detail" entry_key=person.slug %}{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block extra_css %}
 <link rel="canonical" href="{{ request.scheme }}://{{ request.get_host }}{{ canonical_url }}">
 <link rel="alternate" type="application/rss+xml" title="{{ person.name }} RSS 订阅" href="{{ rss_url }}">
 <link rel="alternate" type="application/atom+xml" title="{{ person.name }} Atom 订阅" href="{{ atom_url }}">
-<link rel="stylesheet" type="text/css" href="{% static 'css/pages/search.css' %}?v=20261126a">
+<link rel="stylesheet" type="text/css" href="{% static 'css/pages/search.css' %}?v=20261215a">
 <link rel="stylesheet" type="text/css" href="{% static 'people/css/author_directory.css' %}?v=20261128a">
 {% endblock %}
 
@@ -148,3 +150,5 @@
 {% block extra_js %}
 <script src="{% static 'people/js/author_controller.js' %}?v=20261128a" defer></script>
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

@@ -6,7 +6,17 @@
 (function () {
     "use strict";
 
+    var DEFAULT_KATEX_URL = "/static/vendor/katex/katex.min.js";
+    var currentScriptEl = document.currentScript;
     var katexLoadingPromise = null;
+
+    function discoverKatexUrl() {
+        var el =
+            (currentScriptEl && currentScriptEl.getAttribute && currentScriptEl.getAttribute("data-katex-url"))
+                ? currentScriptEl
+                : document.querySelector("script[data-katex-url]");
+        return (el && el.getAttribute("data-katex-url")) || DEFAULT_KATEX_URL;
+    }
 
     function loadKatexScript() {
         if (window.katex) return Promise.resolve(window.katex);
@@ -14,7 +24,7 @@
 
         katexLoadingPromise = new Promise(function (resolve, reject) {
             var script = document.createElement("script");
-            script.src = "/static/vendor/katex/katex.min.js";
+            script.src = discoverKatexUrl();
             script.async = true;
             script.onload = function () {
                 resolve(window.katex);

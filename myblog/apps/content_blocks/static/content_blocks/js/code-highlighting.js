@@ -9,8 +9,22 @@
 (function (window, document) {
     "use strict";
 
-    var CORE_URL = "/static/vendor/highlightjs/highlight.min.js";
-    var LANGUAGE_BASE_URL = "/static/vendor/highlightjs/languages/";
+    var DEFAULT_CORE_URL = "/static/vendor/highlightjs/highlight.min.js";
+    var DEFAULT_LANGUAGE_BASE_URL = "/static/vendor/highlightjs/languages/";
+    var currentScriptEl = document.currentScript;
+
+    function discoverHljsUrls() {
+        var el =
+            (currentScriptEl && currentScriptEl.getAttribute && (currentScriptEl.getAttribute("data-hljs-core-url") || currentScriptEl.getAttribute("data-hljs-lang-base-url")))
+                ? currentScriptEl
+                : document.querySelector("script[data-hljs-core-url], script[data-hljs-lang-base-url]");
+        var coreUrl = (el && el.getAttribute("data-hljs-core-url")) || DEFAULT_CORE_URL;
+        var langBase = (el && el.getAttribute("data-hljs-lang-base-url")) || DEFAULT_LANGUAGE_BASE_URL;
+        if (langBase && !langBase.endsWith("/")) {
+            langBase += "/";
+        }
+        return { coreUrl: coreUrl, langBase: langBase };
+    }
     var COLLAPSE_AFTER_LINES = 14;
 
     var CODE_SELECTOR = [
@@ -82,7 +96,7 @@
 
         coreLoadPromise = new Promise(function (resolve, reject) {
             var script = document.createElement("script");
-            script.src = CORE_URL;
+            script.src = discoverHljsUrls().coreUrl;
             script.async = true;
             script.onload = function () {
                 if (window.hljs) {
@@ -107,7 +121,7 @@
 
         var promise = new Promise(function (resolve) {
             var script = document.createElement("script");
-            script.src = LANGUAGE_BASE_URL + encodeURIComponent(language) + ".min.js";
+            script.src = discoverHljsUrls().langBase + encodeURIComponent(language) + ".min.js";
             script.async = true;
             script.onload = resolve;
             script.onerror = function () {

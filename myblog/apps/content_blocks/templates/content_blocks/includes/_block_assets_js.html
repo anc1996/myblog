@@ -1,19 +1,54 @@
 {% load static %}
+{% if not asset_capabilities or asset_capabilities.has_code or asset_capabilities.has_code_runner %}
 <script type="text/javascript" src="{% static 'content_blocks/js/code-copy.js' %}?v=20261123b" defer></script>
-<script type="text/javascript" src="{% static 'content_blocks/js/code-highlighting.js' %}?v=20261125a" defer></script>
-<script type="text/javascript" src="{% static 'content_blocks/js/math-render.js' %}" defer></script>
-<script type="text/javascript" src="{% static 'content_blocks/js/mermaid-renderer.js' %}?v=20261124a" defer></script>
 <script
     type="text/javascript"
-    src="{% static 'content_blocks/js/stage-viewer.js' %}?v=20261127b"
+    src="{% static 'content_blocks/js/code-highlighting.js' %}?v=20261218a"
+    data-hljs-core-url="{% static 'vendor/highlightjs/highlight.min.js' %}"
+    data-hljs-lang-base-url="{% static 'vendor/highlightjs/languages/' %}"
+    defer
+></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_math %}
+<script
+    type="text/javascript"
+    src="{% static 'content_blocks/js/math-render.js' %}?v=20261218a"
+    data-katex-url="{% static 'vendor/katex/katex.min.js' %}"
+    defer
+></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_mermaid %}
+<script
+    type="text/javascript"
+    src="{% static 'content_blocks/js/mermaid-renderer.js' %}?v=20261218a"
+    data-mermaid-url="{% static 'vendor/mermaid/mermaid.min.js' %}"
+    defer
+></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_images or asset_capabilities.has_mermaid or asset_capabilities.has_stage_viewer %}
+<script
+    type="text/javascript"
+    src="{% static 'content_blocks/js/stage-viewer.js' %}?v=20261218a"
     data-panzoom-url="{% static 'vendor/panzoom/panzoom.min.js' %}"
     defer
 ></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_mermaid %}
 <script type="text/javascript" src="{% static 'content_blocks/js/mermaid-block.js' %}?v=20261127a" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_table %}
 <script type="text/javascript" src="{% static 'content_blocks/js/table-block.js' %}" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_embed %}
 <script type="text/javascript" src="{% static 'content_blocks/js/embed-render.js' %}" defer></script>
-<script type="text/javascript" src="{% static 'content_blocks/js/content-images.js' %}?v=20261215b" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_images %}
+<script type="text/javascript" src="{% static 'content_blocks/js/content-images.js' %}?v=20261218a" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_markdown or asset_capabilities.has_blockquote_collapse %}
 <script type="text/javascript" src="{% static 'content_blocks/js/blockquote-collapse.js' %}?v=20261215b" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_media %}
 <script
     type="text/javascript"
     src="{% static 'content_blocks/js/media-player.js' %}"
@@ -23,5 +58,16 @@
     data-videojs-global-css-url="{% static 'vendor/videojs/global.css' %}"
     defer
 ></script>
-<script type="text/javascript" src="{% static 'content_blocks/js/code-runner-engine.js' %}?v=20261209a" defer></script>
+{% endif %}
+{% if not asset_capabilities or asset_capabilities.has_code_runner %}
+<script
+    type="text/javascript"
+    src="{% static 'content_blocks/js/code-runner-engine.js' %}?v=20261218a"
+    data-ace-base-url="{% static 'vendor/ace/' %}"
+    defer
+></script>
 <script type="text/javascript" src="{% static 'content_blocks/js/code-runner-ui.js' %}?v=20261215a" defer></script>
+{% endif %}
+{% if asset_capabilities and asset_capabilities.has_interactive_html %}
+<script type="text/javascript" src="{% static 'content_blocks/js/interactive-html.js' %}?v=20261218a" defer></script>
+{% endif %}

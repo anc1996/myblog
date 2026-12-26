@@ -314,7 +314,8 @@ class StreamingRangeAndSubtitleGatewayTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp["Content-Type"], "text/vtt; charset=utf-8")
         self.assertEqual(resp["X-Content-Type-Options"], "nosniff")
-        self.assertIn("WEBVTT", resp.content.decode("utf-8"))
+        streamed = b"".join(resp.streaming_content)
+        self.assertIn("WEBVTT", streamed.decode("utf-8"))
 
         # 数据库 CheckConstraint 拦截同时填 video 和 audio
         with self.assertRaises(IntegrityError), transaction.atomic():

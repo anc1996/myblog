@@ -434,8 +434,20 @@
                 splitMedia.addEventListener("change", onViewportChange);
             } else if (splitMedia && typeof splitMedia.addListener === "function") {
                 splitMedia.addListener(onViewportChange);
+            } else {
+                var resizeRafId = 0;
+                window.addEventListener("resize", function () {
+                    if (resizeRafId) return;
+                    if (typeof window.requestAnimationFrame === "function") {
+                        resizeRafId = window.requestAnimationFrame(function () {
+                            resizeRafId = 0;
+                            onViewportChange();
+                        });
+                    } else {
+                        onViewportChange();
+                    }
+                }, { passive: true });
             }
-            window.addEventListener("resize", onViewportChange);
         }
 
         if (wrapBtn && sourceScroll) {

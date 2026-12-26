@@ -3,6 +3,8 @@
 
 {% block title %}{% if page.seo_title %}{{ page.seo_title }}{% else %}{{ page.title }}{% endif %} - 下级内容列表{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block content %}
 <div class="listing-shell detail-children-shell">
     {# 面包屑导航（首页 / ancestors / 当前页标题） #}
@@ -23,5 +25,10 @@
         {% include "discovery/listing/_listing_results.html" %}
     </section>
 </div>
-<script src="{% static 'discovery/js/listing_controller.js' %}?v=20261217a"></script>
+{% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
+{% block extra_js %}
+{% include "discovery/listing/_listing_scripts.html" %}
 {% endblock %}

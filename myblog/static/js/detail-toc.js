@@ -1426,7 +1426,11 @@
                 }
             }
 
+            var lastActiveId = null;
+
             function setActiveLink(activeId) {
+                if (activeId === lastActiveId) return;
+                lastActiveId = activeId;
                 tocLinks.forEach(function (link) {
                     var match = activeId && link.getAttribute("href") === "#" + activeId;
                     link.classList.toggle("is-active", !!match);

@@ -172,6 +172,10 @@ MONGO_SETTINGS = {
     "PASSWORD": _database_env.get("MONGO_PASSWORD", ""),
     "AUTH_SOURCE": _database_env.get("MONGO_AUTH_SOURCE", "admin"),
     "DATABASE": _database_env.get("MONGO_NAME", "myblog_dev"),
+    # Mongo 读路径超时必须有界，避免正文水合长期占住 Django worker。
+    "CONNECT_TIMEOUT_MS": int(_database_env.get("MONGO_CONNECT_TIMEOUT_MS", 3000)),
+    "SOCKET_TIMEOUT_MS": int(_database_env.get("MONGO_SOCKET_TIMEOUT_MS", 5000)),
+    "WAIT_QUEUE_TIMEOUT_MS": int(_database_env.get("MONGO_WAIT_QUEUE_TIMEOUT_MS", 3000)),
 }
 
 # ==============================================================================

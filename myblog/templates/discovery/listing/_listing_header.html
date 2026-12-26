@@ -2,7 +2,7 @@
 <header class="listing-page-header listing-header listing-header--{{ hp.layout }}{% if hp.has_visible_cover %} has-cover{% endif %}" data-header-layout="{{ hp.layout }}">
   {% if hp.layout == "visual_banner" and hp.cover_url %}
   <div class="listing-header-cover listing-page-cover">
-    <img src="{{ hp.cover_url }}" alt="{{ hp.cover_alt|default:page.title }}" class="listing-header-cover-img {{ hp.focal_class }}" loading="lazy">
+    <img src="{{ hp.cover_url }}" alt="{{ hp.cover_alt|default:page.title }}" class="listing-header-cover-img {{ hp.focal_class }}" loading="eager" fetchpriority="high">
   </div>
   {% endif %}
 
@@ -51,7 +51,7 @@
 
     {% if hp.layout == "editorial_split" and hp.cover_url %}
     <div class="listing-header-cover listing-page-cover">
-      <img src="{{ hp.cover_url }}" alt="{{ hp.cover_alt|default:page.title }}" class="listing-header-cover-img {{ hp.focal_class }}" loading="lazy">
+      <img src="{{ hp.cover_url }}" alt="{{ hp.cover_alt|default:page.title }}" class="listing-header-cover-img {{ hp.focal_class }}" loading="eager" fetchpriority="high">
     </div>
     {% endif %}
   </div>

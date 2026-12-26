@@ -6,6 +6,8 @@
 {% block title %}全站搜索与导览{% endblock %}
 {% block analytics_meta %}{% analytics_entry_meta entry_kind="search" entry_key="site_search" search_query=analytics_search_query search_total=analytics_search_total search_scoped=analytics_search_scoped %}{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/pages/search.css' %}?v=20261215a">
 {% endblock %}
@@ -211,3 +213,5 @@
 {% block extra_js %}
 <script src="{% static 'search/js/search_controller.js' %}?v=20261215b" defer></script>
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

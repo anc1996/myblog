@@ -1,6 +1,6 @@
 {% if detail.author_card %}
 {% with ac=detail.author_card %}
-<section class="detail-side-card detail-author-card" aria-label="作者名片" x-data="{ tab: 'articles' }">
+<section class="detail-side-card detail-author-card" aria-label="作者名片" data-author-tabs>
     <div class="author-card-head">
         {% if ac.url %}
         <a href="{{ ac.url }}" class="author-card-avatar-wrap" aria-label="前往 {{ ac.name }} 的作者专栏">
@@ -83,24 +83,28 @@
             <button
                 type="button"
                 role="tab"
+                id="author-tab-articles"
                 class="author-tab-btn is-active"
-                :class="{ 'is-active': tab === 'articles' }"
-                :aria-selected="tab === 'articles'"
-                @click="tab = 'articles'"
+                aria-selected="true"
+                aria-controls="author-panel-articles"
+                tabindex="0"
+                data-author-tab="articles"
             >{{ ac.articles_tab_label|default:"作者好文" }}</button>
             {% if ac.show_comments_tab %}
             <button
                 type="button"
                 role="tab"
+                id="author-tab-comments"
                 class="author-tab-btn"
-                :class="{ 'is-active': tab === 'comments' }"
-                :aria-selected="tab === 'comments'"
-                @click="tab = 'comments'"
+                aria-selected="false"
+                aria-controls="author-panel-comments"
+                tabindex="-1"
+                data-author-tab="comments"
             >作者发言</button>
             {% endif %}
         </div>
 
-        <div class="author-tab-panel" role="tabpanel" :hidden="tab !== 'articles'">
+        <div id="author-panel-articles" class="author-tab-panel" role="tabpanel" aria-labelledby="author-tab-articles" data-author-panel="articles">
             {% if ac.recent_articles %}
             <ul class="author-mini-list">
                 {% for art in ac.recent_articles %}
@@ -118,7 +122,7 @@
         </div>
 
         {% if ac.show_comments_tab %}
-        <div class="author-tab-panel" role="tabpanel" hidden :hidden="tab !== 'comments'">
+        <div id="author-panel-comments" class="author-tab-panel" role="tabpanel" aria-labelledby="author-tab-comments" data-author-panel="comments" hidden>
             {% if ac.recent_comments %}
             <ul class="author-mini-list">
                 {% for cm in ac.recent_comments %}

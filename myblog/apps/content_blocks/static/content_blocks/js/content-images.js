@@ -356,14 +356,17 @@
             return svg;
         }
 
-        function applyAndSync(announce) {
+        function applyAndSync(announce, cachedMetrics) {
             if (!active || !ui) return;
             var fig = active.fig;
             var img = active.img;
             var st = getState(fig);
-            var proseW = getProseWidth(fig);
-            var minW = Math.min(220, Math.max(120, Math.round(proseW * 0.45)));
+            // Phase 1: 布局读取（尽量复用拖拽启动时缓存的容器宽度，避免每帧 getComputedStyle）
+            var proseW = (cachedMetrics && cachedMetrics.proseW) ? cachedMetrics.proseW : getProseWidth(fig);
+            var minW = (cachedMetrics && cachedMetrics.minW) ? cachedMetrics.minW : Math.min(220, Math.max(120, Math.round(proseW * 0.45)));
+            var edgeInset = (touchMq && touchMq.matches) ? 0 : 12;
 
+            // Phase 2: 写入图片宽度样式
             if (!st.saved) {
                 st.origW = img.style.width || "";
                 st.origMaxW = img.style.maxWidth || "";
@@ -387,17 +390,23 @@
                 }
             }
 
-            var renderedW = Math.max(1, Math.round(img.getBoundingClientRect().width));
-            var pct = clamp(Math.round((renderedW / proseW) * 100), 1, 100);
-            var imgH = img.offsetHeight || Math.round(img.getBoundingClientRect().height);
-            var imgW = img.offsetWidth || renderedW;
+            // Phase 3: 集中一次几何读取，杜绝读写交错强制重排
+            var imgRect = img.getBoundingClientRect();
+            var renderedW = Math.max(1, Math.round(imgRect.width));
+            var imgH = Math.round(imgRect.height);
+            var imgW = renderedW;
             var imgL = img.offsetLeft;
-            var edgeInset = (touchMq && touchMq.matches) ? 0 : 12;
-            var handleTop = Math.round(img.offsetTop + imgH / 2) + "px";
-            var handleHeight = Math.round(clamp(imgH * 0.65, Math.min(44, imgH || 44), 96)) + "px";
+            var imgT = img.offsetTop;
 
-            ui.left.style.left = Math.round(imgL - edgeInset) + "px";
-            ui.right.style.left = Math.round(imgL + imgW - 24 + edgeInset) + "px";
+            // Phase 4: 集中写入把手定位与状态栏 UI
+            var pct = clamp(Math.round((renderedW / proseW) * 100), 1, 100);
+            var handleTop = Math.round(imgT + imgH / 2) + "px";
+            var handleHeight = Math.round(clamp(imgH * 0.65, Math.min(44, imgH || 44), 96)) + "px";
+            var leftPx = Math.round(imgL - edgeInset) + "px";
+            var rightPx = Math.round(imgL + imgW - 24 + edgeInset) + "px";
+
+            ui.left.style.left = leftPx;
+            ui.right.style.left = rightPx;
             [ui.left, ui.right].forEach(function (h) {
                 h.style.top = handleTop;
                 h.style.height = handleHeight;
@@ -432,13 +441,13 @@
             }
         }
 
-        function setPx(px, announce) {
+        function setPx(px, announce, cachedMetrics) {
             if (!active) return;
             var st = getState(active.fig);
             st.mode = "px";
             st.px = px;
             st.pct = null;
-            applyAndSync(announce);
+            applyAndSync(announce, cachedMetrics);
         }
 
         function setPreset(val, announce) {
@@ -480,6 +489,9 @@
 
         function deactivate() {
             clearHideTimer();
+            if (drag && drag.rafId && typeof window.cancelAnimationFrame === "function") {
+                window.cancelAnimationFrame(drag.rafId);
+            }
             if (!active) return;
             active.fig.classList.remove("cb-inline-resize-active", "is-resizing");
             active = null;
@@ -510,11 +522,24 @@
                 if (e && handle.hasPointerCapture && handle.hasPointerCapture(e.pointerId)) {
                     try { handle.releasePointerCapture(e.pointerId); } catch (_err) {}
                 }
+                var finishedDrag = drag;
+                if (finishedDrag.rafId && typeof window.cancelAnimationFrame === "function") {
+                    window.cancelAnimationFrame(finishedDrag.rafId);
+                    finishedDrag.rafId = 0;
+                }
                 drag = null;
                 handle.classList.remove("is-active");
                 if (active) active.fig.classList.remove("is-resizing");
                 inlineSuppressLightboxUntil = nowMs() + 300;
-                applyAndSync(true);
+                if (finishedDrag.hasPendingMove) {
+                    setPx(
+                        finishedDrag.startW + (side === "right" ? 2 : -2) * (finishedDrag.pendingX - finishedDrag.startX),
+                        true,
+                        finishedDrag.metrics
+                    );
+                } else {
+                    applyAndSync(true);
+                }
             }
 
             handle.addEventListener("pointerdown", function (e) {
@@ -522,7 +547,18 @@
                 e.preventDefault();
                 e.stopPropagation();
                 clearHideTimer();
-                drag = { handle: handle, pointerId: e.pointerId, startX: e.clientX, startW: active.img.getBoundingClientRect().width };
+                var proseW = getProseWidth(active.fig);
+                var minW = Math.min(220, Math.max(120, Math.round(proseW * 0.45)));
+                drag = {
+                    handle: handle,
+                    pointerId: e.pointerId,
+                    startX: e.clientX,
+                    startW: active.img.getBoundingClientRect().width,
+                    pendingX: e.clientX,
+                    hasPendingMove: false,
+                    rafId: 0,
+                    metrics: { proseW: proseW, minW: minW }
+                };
                 inlineSuppressLightboxUntil = nowMs() + 5000;
                 if (handle.setPointerCapture) {
                     try { handle.setPointerCapture(e.pointerId); } catch (_err) {}
@@ -534,8 +570,26 @@
             handle.addEventListener("pointermove", function (e) {
                 if (!drag || drag.handle !== handle || e.pointerId !== drag.pointerId) return;
                 e.preventDefault();
-                // 居中缩放时单侧拖移 dx 对应总宽变化 ±2*dx，确保把手与指针贴合
-                setPx(drag.startW + (side === "right" ? 2 : -2) * (e.clientX - drag.startX), false);
+                drag.pendingX = e.clientX;
+                drag.hasPendingMove = true;
+                if (drag.rafId) return;
+                var activeDrag = drag;
+                var flushDrag = function () {
+                    if (drag !== activeDrag) return;
+                    activeDrag.rafId = 0;
+                    activeDrag.hasPendingMove = false;
+                    // 居中缩放时单侧拖移 dx 对应总宽变化 ±2*dx，确保把手与指针贴合
+                    setPx(
+                        activeDrag.startW + (side === "right" ? 2 : -2) * (activeDrag.pendingX - activeDrag.startX),
+                        false,
+                        activeDrag.metrics
+                    );
+                };
+                if (typeof window.requestAnimationFrame === "function") {
+                    activeDrag.rafId = window.requestAnimationFrame(flushDrag);
+                } else {
+                    flushDrag();
+                }
             });
 
             handle.addEventListener("pointerup", endDrag);

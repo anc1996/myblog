@@ -698,8 +698,11 @@ def get_author_detail_data(request, person: Person) -> tuple[dict[str, Any], int
             seek_direction=seek_direction,
             count_mode="exact",
             use_keyset=True,
-            facets=["types"] if not raw_q else [],
-            compute_facets_flag=not bool(raw_q),
+            # 关键词查询也在同一候选集上计算类型分桶；ContentQuery 在应用当前
+            # type_keys 分页前生成 facets，因此一次执行即可同时得到当前 Tab
+            # 的分页结果与全部 Tab 的精确计数。
+            facets=["types"],
+            compute_facets_flag=True,
         )
         try:
             result = ContentQuery.execute(main_spec, access_context)
@@ -713,55 +716,21 @@ def get_author_detail_data(request, person: Person) -> tuple[dict[str, Any], int
             http_status = 400
             error_message = "无效的分页游标参数，请重置或返回第 1 页重试。"
 
-        if not raw_q:
-            if result is not None and "types" in (result.facets or {}):
-                for item in result.facets["types"]:
-                    tab_counts[item["key"]] = int(item["count"] or 0)
-                all_tab_count = sum(tab_counts.get(tk, 0) for tk in author_type_keys)
-            else:
-                all_tab_count = card_total_count
+        if result is not None and "types" in (result.facets or {}):
+            for item in result.facets["types"]:
+                tab_counts[item["key"]] = int(item["count"] or 0)
+            all_tab_count = sum(tab_counts.get(tk, 0) for tk in author_type_keys)
         else:
-            # 关键词检索时，A/B/C 门槛依赖各自候选集，对每个类型 Tab 精确计算实际会命中的条数
-            all_spec = QuerySpec(
-                q=raw_q,
-                search_fields="title" if title_only else "all",
-                site_id=site_id,
-                type_keys=author_type_keys,
-                author_slugs=[person.slug],
-                author_role=effective_role,
-                date_from=parsed_df,
-                date_to=effective_date_to,
-                sort=effective_sort,
-                secondary=secondary,
-                page_size=1,
-                count_mode="exact",
-                compute_facets_flag=False,
+            all_tab_count = result.total_count if result is not None else card_total_count
+        if result is not None and selected_type_pub != "all":
+            # The selected type is filtered after the cross-type facet aggregate,
+            # so its exact count comes from the same query result.
+            selected_type_key = next(
+                (tk for tk, pub_slug, _ in ordered_types if pub_slug == selected_type_pub),
+                None,
             )
-            all_tab_count = (
-                result.total_count
-                if (result is not None and selected_type_pub == "all")
-                else ContentQuery.execute(all_spec, access_context).total_count
-            )
-            for tk, pub_slug, _ in ordered_types:
-                if result is not None and selected_type_pub == pub_slug:
-                    tab_counts[tk] = result.total_count
-                else:
-                    t_spec = QuerySpec(
-                        q=raw_q,
-                        search_fields="title" if title_only else "all",
-                        site_id=site_id,
-                        type_keys=[tk],
-                        author_slugs=[person.slug],
-                        author_role=effective_role,
-                        date_from=parsed_df,
-                        date_to=effective_date_to,
-                        sort=effective_sort,
-                        secondary=secondary,
-                        page_size=1,
-                        count_mode="exact",
-                        compute_facets_flag=False,
-                    )
-                    tab_counts[tk] = ContentQuery.execute(t_spec, access_context).total_count
+            if selected_type_key is not None:
+                tab_counts[selected_type_key] = result.total_count
 
         if result is not None and result.items:
             page_ids = [it.page_id for it in result.items]

@@ -12,6 +12,8 @@
 {% endblock %}
 {% block analytics_meta %}{% if mode == "detail" and data.tag %}{% analytics_page_meta page entry_key=data.tag.slug %}{% elif current_tag %}{% analytics_page_meta page entry_key=current_tag.slug %}{% else %}{% analytics_page_meta page %}{% endif %}{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block extra_css %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/pages/tags.css' %}?v=20261127a">
 {% endblock %}
@@ -50,3 +52,5 @@
 {% block extra_js %}
 <script src="{% static 'taxonomy/js/tag_controller.js' %}?v=20261128a" defer></script>
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

@@ -223,13 +223,33 @@ class BaseTemplateAndThemeScriptTests(TestCase):
         # 首屏单源脚本必须在样式表之前，且不得存在旧空文件 myblog.js
         pos_boot = html.find("window.__myblogTheme")
         pos_tokens = html.find("css/themes/tokens.css")
-        pos_vendor = html.find("vendor/tomselect/tom-select.default.min.css")
+        pos_vendor_font = html.find("vendor/noto-serif-sc/index.css")
         pos_myblog = html.find("css/myblog.css")
         self.assertNotEqual(pos_boot, -1)
         self.assertLess(pos_boot, pos_tokens)
-        self.assertLess(pos_tokens, pos_vendor)
-        self.assertLess(pos_vendor, pos_myblog)
+        self.assertLess(pos_tokens, pos_vendor_font)
+        self.assertLess(pos_vendor_font, pos_myblog)
         self.assertNotIn("js/myblog.js", html)
+        # 首页未启用轮播/筛选表单时，不应加载重型第三方资产及已剥离的 HTMX / Alpine
+        self.assertNotIn("vendor/htmx/htmx.min.js", html)
+        self.assertNotIn("vendor/alpinejs/alpine.min.js", html)
+        self.assertNotIn("vendor/tomselect/tom-select.default.min.css", html)
+        self.assertNotIn("vendor/flatpickr/flatpickr.min.css", html)
+        self.assertNotIn("vendor/splide/splide.min.css", html)
+
+        # 筛选页面按需加载 Tom Select / Flatpickr 时，仍须严格位于 tokens.css 与 myblog.css 之间
+        search_resp = self.client.get("/search/")
+        self.assertEqual(search_resp.status_code, 200)
+        search_html = search_resp.content.decode("utf-8")
+        s_tokens = search_html.find("css/themes/tokens.css")
+        s_tomselect = search_html.find("vendor/tomselect/tom-select.default.min.css")
+        s_flatpickr = search_html.find("vendor/flatpickr/flatpickr.min.css")
+        s_myblog = search_html.find("css/myblog.css")
+        self.assertNotEqual(s_tomselect, -1)
+        self.assertNotEqual(s_flatpickr, -1)
+        self.assertLess(s_tokens, s_tomselect)
+        self.assertLess(s_tomselect, s_myblog)
+        self.assertLess(s_flatpickr, s_myblog)
 
         # 三态菜单与兼容 data-theme-toggle
         self.assertIn("data-theme-toggle", html)
@@ -274,7 +294,8 @@ class BaseTemplateAndThemeScriptTests(TestCase):
         self.assertIn('matchMedia("(prefers-color-scheme: dark)")', js_text)
         self.assertIn('addEventListener("storage"', js_text)
         self.assertIn('addEventListener("pageshow"', js_text)
-        self.assertIn("htmx:afterSwap", js_text)
+        self.assertNotIn("htmx:afterSwap", js_text)
+        self.assertIn("mountAuthorCardTabs", js_text)
         self.assertIn("myblog:theme:change", js_text)
 
 

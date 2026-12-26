@@ -601,13 +601,18 @@ def serve_subtitle_asset(request, public_id: UUID):
     try:
         if is_head:
             response = HttpResponse(status=200, content_type="text/vtt; charset=utf-8")
-            if track.byte_size:
-                response["Content-Length"] = str(track.byte_size)
+            # HEAD 绝不打开对象存储文件，直接使用数据库登记的字节数。
+            response["Content-Length"] = str(int(track.byte_size or 0))
         else:
-            with get_subtitle_storage().open(track.storage_key, "rb") as fh:
-                payload = fh.read()
-            response = HttpResponse(payload, status=200, content_type="text/vtt; charset=utf-8")
-            response["Content-Length"] = str(len(payload))
+            # FileResponse 接管并在响应关闭时释放句柄；不能在这里 read() 全量载入内存。
+            file_obj = get_subtitle_storage().open(track.storage_key, "rb")
+            try:
+                response = FileResponse(file_obj, status=200, content_type="text/vtt; charset=utf-8")
+                if track.byte_size:
+                    response["Content-Length"] = str(int(track.byte_size))
+            except Exception:
+                file_obj.close()
+                raise
     except Exception:
         logger.warning("Failed to read subtitle track %s (%s)", public_id, track.storage_key, exc_info=True)
         return _no_store(HttpResponseNotFound("404 Not Found: Unable to read subtitle from storage"))

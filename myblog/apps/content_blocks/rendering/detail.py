@@ -11,11 +11,14 @@
 from __future__ import annotations
 
 import html
+import hashlib
+import json
 import re
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import unquote
 
+from django.core.cache import cache
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import mark_safe
@@ -536,6 +539,162 @@ def _build_column_reading(nav_data: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
+_ASSET_CAPABILITY_KEYS = (
+    "has_markdown",
+    "has_code",
+    "has_code_runner",
+    "has_math",
+    "has_mermaid",
+    "has_table",
+    "has_images",
+    "has_media",
+    "has_embed",
+    "has_interactive_html",
+    "has_blockquote_collapse",
+    "has_stage_viewer",
+)
+
+
+def _flatten_block_text(value: Any) -> str:
+    """只提取块数据中的文本用于能力扫描，不调用渲染器，也不执行外部 IO。"""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return "\n".join(_flatten_block_text(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return "\n".join(_flatten_block_text(item) for item in value)
+    return str(value)
+
+
+def _compute_asset_capabilities(stream_val: list[Any]) -> dict[str, bool]:
+    """扫描块类型与 Markdown 内容，不能只依赖顶层 block 名。"""
+    result = {key: False for key in _ASSET_CAPABILITY_KEYS}
+    markdown_text_parts: list[str] = []
+    for bound_block in stream_val:
+        block_type = str(getattr(bound_block, "block_type", "") or "").strip().lower()
+        value = getattr(bound_block, "value", None)
+        text = _flatten_block_text(value)
+        if block_type == "markdown":
+            result["has_markdown"] = True
+            markdown_text_parts.append(text)
+        elif block_type == "code":
+            result["has_code"] = True
+            if isinstance(value, dict) and str(value.get("mode") or "").lower() == "runner":
+                result["has_code_runner"] = True
+        elif block_type == "mermaid":
+            result["has_mermaid"] = True
+        elif block_type == "table":
+            result["has_table"] = True
+        elif block_type in {"image", "images", "gallery"}:
+            result["has_images"] = True
+        elif block_type == "media_text":
+            result["has_media"] = True
+            result["has_images"] = True
+        elif block_type == "step":
+            if isinstance(value, dict):
+                if value.get("code_snippet"):
+                    result["has_code"] = True
+                if value.get("image"):
+                    result["has_images"] = True
+        elif block_type in {"audio", "video", "document", "media", "attachment_list"}:
+            result["has_media"] = True
+        elif block_type in {"embed", "oembed"}:
+            result["has_embed"] = True
+        elif block_type == "interactive_html":
+            result["has_interactive_html"] = True
+        if "stage_viewer" in block_type or "stage-viewer" in block_type:
+            result["has_stage_viewer"] = True
+        if block_type in {"rich_text", "blockquote", "quote"} and "<blockquote" in text.lower():
+            result["has_blockquote_collapse"] = True
+        if block_type != "markdown" and text:
+            markdown_text_parts.append(text)
+
+    markdown_text = "\n".join(markdown_text_parts)
+    if (
+        re.search(r"(?m)^\s*(?:```|~~~)(?!\s*mermaid(?:\s|$))", markdown_text, re.IGNORECASE)
+        or re.search(r"<(?:pre|code)\b", markdown_text, re.IGNORECASE)
+    ):
+        result["has_code"] = True
+    if re.search(r"(?:```|~~~)[ \t]*(?:mermaid)(?:\s|$)", markdown_text, re.IGNORECASE):
+        result["has_mermaid"] = True
+    if re.search(r"(?<!\\)(?:\$\$?[^$\n]+\$\$?|\\\(|\\\[)", markdown_text):
+        result["has_math"] = True
+    if re.search(r"(?m)^\s*\|.+\|\s*$", markdown_text):
+        result["has_table"] = True
+    if (
+        re.search(r"!\[[^\]]*\]\([^)]+\)", markdown_text)
+        or re.search(r"!\[[^\]]*\]\[[^\]]*\]", markdown_text)
+        or re.search(r"<img\b", markdown_text, re.IGNORECASE)
+        or re.search(r"""embedtype\s*=\s*["']image["']""", markdown_text, re.IGNORECASE)
+        or "asset://image/" in markdown_text.lower()
+    ):
+        result["has_images"] = True
+    if re.search(r"(?m)^\s*>\s+", markdown_text) or "<blockquote" in markdown_text.lower():
+        result["has_blockquote_collapse"] = True
+    if re.search(r"<(?:iframe|embed|object)\b", markdown_text, re.IGNORECASE):
+        result["has_embed"] = True
+    return result
+
+
+def _detail_render_cache_key(
+    page: Any,
+    request: Any,
+    site: Any,
+    *,
+    asset_capabilities: dict[str, bool],
+    body_field: str = "body",
+) -> str | None:
+    """仅为匿名、公开且不含私有/动态资源的正文生成共享缓存键。"""
+    if (
+        not getattr(page, "live", False)
+        or getattr(page, "alias_of_id", None) is not None
+        or request is None
+        or bool(getattr(getattr(request, "user", None), "is_authenticated", False))
+        or asset_capabilities.get("has_images")
+        or asset_capabilities.get("has_media")
+        or asset_capabilities.get("has_embed")
+        or asset_capabilities.get("has_interactive_html")
+    ):
+        return None
+    try:
+        from content_lifecycle.public_access import get_public_access_cache_token
+
+        public_token = get_public_access_cache_token(request=request)
+        if public_token is None:
+            return None
+
+        revision = getattr(page, "live_revision", None)
+        content = getattr(revision, "content", {}) if revision is not None else {}
+        if isinstance(content, str):
+            content = json.loads(content)
+        mongo_versions = sorted(
+            str(item.get("version_id"))
+            for item in (content.get("_external_field_pointers", []) if isinstance(content, dict) else [])
+            if isinstance(item, dict) and item.get("version_id")
+        )
+        theme = str(request.GET.get("theme") or request.COOKIES.get("theme") or "")
+        mode = str(request.GET.get("mode") or request.COOKIES.get("mode") or "")
+        raw = "|".join(
+            (
+                page.__class__.__module__ + "." + page.__class__.__name__,
+                str(page.id),
+                str(getattr(page, "live_revision_id", "") or ""),
+                str(body_field),
+                ",".join(mongo_versions),
+                str(getattr(site, "id", "") or ""),
+                public_token,
+                "detail-render-v4",
+                theme,
+                mode,
+            )
+        )
+        return "myblog:detail-render:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    except Exception:
+        return None
+
+
 def build_detail_presentation(page: Any, request: Any = None, *, body_field: str = "body") -> dict[str, Any]:
     """
     单次遍历并渲染页面主体 StreamField，输出：
@@ -573,72 +732,116 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         request is not None
         and (getattr(request, "is_preview", False) or getattr(request, "in_preview_panel", False))
     )
+    resolver = getattr(request, "resolver_match", None)
+    resolver_kwargs = getattr(resolver, "kwargs", {}) if resolver is not None else {}
+    is_history_revision = bool(
+        getattr(request, "target_revision_id", None)
+        or resolver_kwargs.get("revision_id")
+        or resolver_kwargs.get("revision")
+    )
     block_context = {
         "request": request,
         "page": page,
         "is_preview": is_preview,
     }
+    try:
+        asset_capabilities: dict[str, bool] | None = (
+            None if (is_preview or is_history_revision) else _compute_asset_capabilities(stream_val)
+        )
+    except Exception:
+        asset_capabilities = None
+
+    from discovery.detail_navigation import resolve_site_readonly
+
+    breadcrumb_site = resolve_site_readonly(request, page)
+    body_cache_key = (
+        _detail_render_cache_key(
+            page,
+            request,
+            breadcrumb_site,
+            asset_capabilities=asset_capabilities,
+            body_field=body_field,
+        )
+        if asset_capabilities is not None
+        else None
+    )
+    cached_body = cache.get(body_cache_key) if body_cache_key else None
+    if isinstance(cached_body, dict) and "html" in cached_body and "toc_items" in cached_body:
+        rendered_blocks = [str(cached_body["html"])]
+        toc_items = list(cached_body["toc_items"])
 
     from media_library.storage import has_private_media_prefix
 
-    image_ids = set()
-    loaded_private_images = {}
-    for bound_block in stream_val:
-        block = getattr(bound_block, "block", None)
-        kind = getattr(block, "type_name", None)
-        if kind in {"markdown", "table"}:
-            image_ids.update(
-                ref.asset_id for ref in block.extract_media_refs(bound_block.value)
-                if ref.asset_type == "image"
+    render_failed = False
+    if not rendered_blocks:
+        image_ids = set()
+        loaded_private_images = {}
+        for bound_block in stream_val:
+            block = getattr(bound_block, "block", None)
+            kind = getattr(block, "type_name", None)
+            if kind in {"markdown", "table"}:
+                image_ids.update(
+                    ref.asset_id for ref in block.extract_media_refs(bound_block.value)
+                    if ref.asset_type == "image"
+                )
+            elif kind in {"image", "media_text", "step"} and bound_block.value:
+                image = bound_block.value.get("image")
+                if is_loaded_image(image) and has_private_media_prefix(image.file.name):
+                    loaded_private_images[image.public_id] = image
+        block_context["image_dimensions"] = load_image_dimensions(
+            image_ids, context={**block_context, "_loaded_dimension_images": loaded_private_images},
+        )
+
+        for idx, bound_block in enumerate(stream_val):
+            block_type = str(getattr(bound_block, "block_type", "") or "unknown")
+            raw_id = str(getattr(bound_block, "id", "") or f"b{idx}")
+            safe_block_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_id) or f"b{idx}"
+
+            try:
+                raw_block_html = str(bound_block.render(context=block_context))
+            except Exception:
+                render_failed = True
+                raw_block_html = ""
+
+            step_anchor = ""
+            is_step = block_type == "step"
+            if is_step:
+                val = getattr(bound_block, "value", None) or {}
+                step_num = str(val.get("step_number") or (idx + 1)).strip()
+                step_title = str(val.get("title") or "").strip()
+                step_anchor = _unique_anchor(f"step-{step_num}", used_ids)
+                if step_title:
+                    toc_items.append({
+                        "id": step_anchor,
+                        "text": f"第 {step_num} 步: {step_title}" if step_num else step_title,
+                        "level": 2,
+                        "is_step": True,
+                    })
+
+            rewriter = _SinglePassTocHTMLRewriter(
+                safe_block_id=safe_block_id,
+                used_ids=used_ids,
+                is_step_block=is_step,
+                step_anchor=step_anchor,
             )
-        elif kind in {"image", "media_text", "step"} and bound_block.value:
-            image = bound_block.value.get("image")
-            if is_loaded_image(image) and has_private_media_prefix(image.file.name):
-                loaded_private_images[image.public_id] = image
-    block_context["image_dimensions"] = load_image_dimensions(
-        image_ids, context={**block_context, "_loaded_dimension_images": loaded_private_images},
-    )
+            rewriter.feed(raw_block_html)
+            rewriter.close()
+            rewritten_html = rewriter.render()
+            toc_items.extend(rewriter.toc_items)
 
-    for idx, bound_block in enumerate(stream_val):
-        block_type = str(getattr(bound_block, "block_type", "") or "unknown")
-        raw_id = str(getattr(bound_block, "id", "") or f"b{idx}")
-        safe_block_id = re.sub(r"[^a-zA-Z0-9_-]", "", raw_id) or f"b{idx}"
-
-        try:
-            raw_block_html = str(bound_block.render(context=block_context))
-        except Exception:
-            raw_block_html = ""
-
-        step_anchor = ""
-        is_step = block_type == "step"
-        if is_step:
-            val = getattr(bound_block, "value", None) or {}
-            step_num = str(val.get("step_number") or (idx + 1)).strip()
-            step_title = str(val.get("title") or "").strip()
-            step_anchor = _unique_anchor(f"step-{step_num}", used_ids)
-            if step_title:
-                toc_items.append({
-                    "id": step_anchor,
-                    "text": f"第 {step_num} 步: {step_title}" if step_num else step_title,
-                    "level": 2,
-                    "is_step": True,
-                })
-
-        rewriter = _SinglePassTocHTMLRewriter(
-            safe_block_id=safe_block_id,
-            used_ids=used_ids,
-            is_step_block=is_step,
-            step_anchor=step_anchor,
-        )
-        rewriter.feed(raw_block_html)
-        rewriter.close()
-        rewritten_html = rewriter.render()
-        toc_items.extend(rewriter.toc_items)
-
-        rendered_blocks.append(
-            f'<div class="cb-block-root" data-cb-block="{html.escape(block_type, quote=True)}" '
-            f'data-cb-block-id="{html.escape(safe_block_id, quote=True)}">{rewritten_html}</div>'
-        )
+            rendered_blocks.append(
+                f'<div class="cb-block-root" data-cb-block="{html.escape(block_type, quote=True)}" '
+                f'data-cb-block-id="{html.escape(safe_block_id, quote=True)}">{rewritten_html}</div>'
+            )
+        if render_failed:
+            asset_capabilities = None
+            body_cache_key = None
+        if body_cache_key:
+            cache.set(
+                body_cache_key,
+                {"html": "".join(rendered_blocks), "toc_items": toc_items},
+                timeout=300,
+            )
 
     if toc_items:
         min_level = min(item["level"] for item in toc_items)
@@ -646,9 +849,6 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
             item["indent_level"] = max(0, min(3, item["level"] - min_level))
     toc_tree = _build_toc_tree(toc_items)
 
-    from discovery.detail_navigation import resolve_site_readonly
-
-    breadcrumb_site = resolve_site_readonly(request, page)
     breadcrumb_root = getattr(breadcrumb_site, "root_page", None) if breadcrumb_site is not None else None
     breadcrumb_root_id = getattr(breadcrumb_site, "root_page_id", None) if breadcrumb_site is not None else None
     min_breadcrumb_depth = int(getattr(breadcrumb_root, "depth", 2) or 2) if breadcrumb_root is not None else 2
@@ -728,7 +928,10 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
                 page_path = getattr(page, "path", "") or ""
                 in_nested_site = bool(
                     page_path
-                    and any(page_path.startswith(np) for np in _get_nested_site_root_paths(breadcrumb_site))
+                    and any(
+                        page_path.startswith(np)
+                        for np in _get_nested_site_root_paths(breadcrumb_site, request=request)
+                    )
                 )
                 ancestor_and_self_ids = (
                     [page.id, *page.get_ancestors().values_list("id", flat=True)]
@@ -813,4 +1016,5 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "direct_child_count": direct_child_count,
         "direct_child_count_label": direct_child_count_label,
         "children_listing_url": children_listing_url,
+        "asset_capabilities": asset_capabilities,
     }

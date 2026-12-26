@@ -33,7 +33,7 @@ from discovery.registry import get_adapter_by_public_type_slug, get_type_adapter
 from content_lifecycle.access import AccessContext, AccessMode
 from content_lifecycle.public_access import (
     filter_public_page_queryset,
-    get_public_blocked_path_prefixes,
+    get_public_access_cache_token,
     resolve_public_site_for_request,
 )
 from .limiter import ratelimit_api
@@ -85,7 +85,7 @@ def search_api(request):
     expand = request.GET.get("expand", "auto").strip()
 
     # 当前全站 Epoch 代次
-    current_epoch = ContentDiscoveryEpoch.get_current_epoch()
+    current_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly()
     site = resolve_public_site_for_request(request)
     if site is None:
         return _cors_json_response(
@@ -113,44 +113,30 @@ def search_api(request):
         calc_offset = (page_num - 1) * page_size
         cursor = _encode_cursor(current_epoch, calc_offset)
 
-    # 1. 尝试读取 Redis Epoch 缓存
-    # 将当前站点的实时公开权限指纹纳入缓存键，确保即便信号异常未能自增 epoch，
-    # 任意页面的限制/回收/下架也会立刻反映到总数、分面、归档与分页结果中。
-    from django.contrib.postgres.aggregates import StringAgg
-    from django.db.models import CharField, Value
-    from django.db.models.functions import Cast, Coalesce, Concat, MD5
-    from wagtail.models import Page as WagtailPage
-
-    blocked_prefixes = get_public_blocked_path_prefixes(site=site)
-    public_qs = filter_public_page_queryset(
-        WagtailPage.objects.all(),
-        site=site,
-        request=request,
+    # 1. 先用只读 epoch 构造缓存键，再尝试 Redis。
+    # 公开资格变化由同一事务内的 public_access epoch 失效；命中前不再执行
+    # StringAgg、阻断前缀枚举或全量 Page 成员签名查询。
+    public_access_token = get_public_access_cache_token(request=request)
+    params_sorted = sorted(
+        (key, value)
+        for key in request.GET
+        for value in request.GET.getlist(key)
     )
-    members_digest = public_qs.aggregate(
-        sig=MD5(
-            Coalesce(
-                StringAgg(
-                    Concat(
-                        Cast("id", CharField()),
-                        Value(":"),
-                        Coalesce(Cast("live_revision_id", CharField()), Value("")),
-                    ),
-                    delimiter=Value(","),
-                    order_by="id",
-                    output_field=CharField(),
-                ),
-                Value(""),
-            )
-        )
-    )["sig"] or ""
-    security_sig = hashlib.md5(
-        ("|".join(blocked_prefixes) + f":{members_digest}").encode("utf-8")
-    ).hexdigest()[:12]
-    params_sorted = sorted(request.GET.items())
-    param_hash = hashlib.md5(json.dumps(params_sorted).encode("utf-8")).hexdigest()
-    cache_key = f"api:search:v3:s{site.id}:{current_epoch}:{security_sig}:{param_hash}"
-    cached_payload = cache.get(cache_key)
+    param_hash = hashlib.md5(
+        json.dumps(params_sorted, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    cache_key = (
+        f"api:search:v5:s{site.id}:ce{current_epoch}:{public_access_token}:{param_hash}"
+        if public_access_token is not None
+        else None
+    )
+    cached_payload = None
+    if cache_key is not None:
+        try:
+            cached_payload = cache.get(cache_key)
+        except Exception:
+            logger.warning("Redis read failed in search_api; bypassing cache", exc_info=True)
+            cache_key = None
 
     if cached_payload is not None:
         return _cors_json_response(
@@ -216,7 +202,11 @@ def search_api(request):
     }
 
     # 写入 Redis 缓存（缓存 300 秒；若后台发布/回收自增 epoch，直接从命名空间瞬时失效）
-    cache.set(cache_key, response_payload, timeout=300)
+    if cache_key is not None:
+        try:
+            cache.set(cache_key, response_payload, timeout=300)
+        except Exception:
+            logger.warning("Redis write failed in search_api; serving uncached response", exc_info=True)
 
     return _cors_json_response(
         response_payload,
@@ -258,11 +248,7 @@ def _serve_adapter_detail_api(
             extra_headers={"Cache-Control": "no-store"},
         )
 
-    current_epoch = (
-        ContentDiscoveryEpoch.get_current_epoch_readonly()
-        if readonly_epoch
-        else ContentDiscoveryEpoch.get_current_epoch()
-    )
+    current_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly()
     candidates = list(
         filter_public_page_queryset(
             model_cls.objects.filter(slug=slug),
@@ -319,11 +305,37 @@ def _serve_adapter_list_api(
         )
 
     page_num, page_size = _parse_page_params(request)
-    current_epoch = (
-        ContentDiscoveryEpoch.get_current_epoch_readonly()
-        if readonly_epoch
-        else ContentDiscoveryEpoch.get_current_epoch()
+    current_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly()
+    public_access_token = get_public_access_cache_token(request=request)
+    normalized_params = []
+    for key in sorted(request.GET.keys()):
+        values = [str(value).strip() for value in request.GET.getlist(key)]
+        normalized_params.append((key, tuple(values)))
+    params_hash = hashlib.md5(
+        json.dumps(normalized_params, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    effective_cache_key = (
+        f"{cache_key}:s{site.id}:ce{current_epoch}:{public_access_token}:{params_hash}"
+        if public_access_token is not None
+        else None
     )
+    cached_payload = None
+    if effective_cache_key is not None:
+        try:
+            cached_payload = cache.get(effective_cache_key)
+        except Exception:
+            logger.warning("Redis read failed in _serve_adapter_list_api; bypassing cache", exc_info=True)
+            effective_cache_key = None
+    if cached_payload is not None:
+        return _cors_json_response(
+            cached_payload,
+            extra_headers={
+                "X-Cache": "HIT",
+                "X-Epoch": str(current_epoch),
+                "Cache-Control": "private, no-store",
+            },
+        )
+
     if hasattr(adapter, "get_api_list_queryset"):
         qs = adapter.get_api_list_queryset(model_cls, request)
     else:
@@ -365,9 +377,14 @@ def _serve_adapter_list_api(
             "items": items,
         }
 
+    if effective_cache_key is not None:
+        try:
+            cache.set(effective_cache_key, payload, timeout=cache_timeout)
+        except Exception:
+            logger.warning("Redis write failed in _serve_adapter_list_api; serving uncached response", exc_info=True)
     return _cors_json_response(
         payload,
-        extra_headers={"X-Cache": "BYPASS", "X-Epoch": str(current_epoch), "Cache-Control": "no-store"},
+        extra_headers={"X-Cache": "MISS", "X-Epoch": str(current_epoch), "Cache-Control": "private, no-store"},
     )
 
 
@@ -393,9 +410,7 @@ def post_list_api(request):
     GET /api/v1/posts/
     """
     page_num, page_size = _parse_page_params(request)
-    tag_slug = request.GET.get("tag", "").strip()
-    current_epoch = ContentDiscoveryEpoch.get_current_epoch()
-    cache_key = f"api:posts_list:{current_epoch}:p{page_num}_s{page_size}_t{tag_slug}"
+    cache_key = f"api:posts_list:v3:p{page_num}_s{page_size}"
     return _serve_adapter_list_api(request, type_key="blog_page", cache_key=cache_key, cache_timeout=180, envelope="items")
 
 
@@ -406,10 +421,7 @@ def guides_list_api(request):
     GET /api/v1/guides/
     """
     page_num, page_size = _parse_page_params(request)
-    topic_slug = request.GET.get("topic", "").strip()
-    difficulty = request.GET.get("difficulty", "").strip()
-    current_epoch = ContentDiscoveryEpoch.get_current_epoch()
-    cache_key = f"api:guides_list:{current_epoch}:p{page_num}_s{page_size}_t{topic_slug}_d{difficulty}"
+    cache_key = f"api:guides_list:v3:p{page_num}_s{page_size}"
     return _serve_adapter_list_api(request, type_key="guide", cache_key=cache_key, cache_timeout=180, envelope="items")
 
 
@@ -530,7 +542,12 @@ def archive_calendar_api(request):
         return cond_resp
 
     cache_key = f"myblog:archcal:v1:s{site_id or 0}:e{epoch}:g{active_gen}:d{site_today.isoformat()}:m{month_key}:t{type_slug or 'all'}"
-    cached_data = cache.get(cache_key)
+    cached_data = None
+    try:
+        cached_data = cache.get(cache_key)
+    except Exception:
+        logger.warning("Redis read failed in archive_calendar_api; bypassing cache", exc_info=True)
+        cache_key = None
     if cached_data is not None:
         resp = _cors_json_response(
             {"status": "success", "epoch": epoch, "data": cached_data},
@@ -546,8 +563,11 @@ def archive_calendar_api(request):
         type_slug=type_slug,
         base_url="/timeline/",
     )
-    if not is_stale:
-        cache.set(cache_key, cal_data, timeout=120)
+    if not is_stale and cache_key is not None:
+        try:
+            cache.set(cache_key, cal_data, timeout=120)
+        except Exception:
+            logger.warning("Redis write failed in archive_calendar_api; serving uncached response", exc_info=True)
 
     resp = _cors_json_response(
         {"status": "success", "epoch": epoch, "data": cal_data},

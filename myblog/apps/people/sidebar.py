@@ -195,9 +195,9 @@ def build_author_sidebar_card(page: Any, request: Any = None) -> dict[str, Any] 
             authored_on__lte=site_today,
             root_path__startswith=site_root_path,
         )
-        for nested_root in _get_nested_site_root_paths(site):
+        for nested_root in _get_nested_site_root_paths(site, request=request):
             base_docs = base_docs.exclude(root_path__startswith=nested_root)
-        eligible_docs = apply_public_eligibility_filter(base_docs)
+        eligible_docs = apply_public_eligibility_filter(base_docs, site=site, request=request)
 
         # 1. 解析当前正式版本署名（优先 PublishedSearchAuthor，若暂缺则按 live_revision 回退）
         current_doc_id = (

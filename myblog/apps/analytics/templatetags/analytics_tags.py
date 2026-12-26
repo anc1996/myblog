@@ -63,31 +63,24 @@ def _is_preview_request(request: Any, page: Any = None) -> bool:
 
 
 def _resolve_site_readonly(request: Any, page: Any = None):
-    from wagtail.models import Site
+    from discovery.detail_navigation import resolve_site_readonly
 
-    req_site = None
-    if request is not None:
-        try:
-            req_site = Site.find_for_request(request)
-        except Exception:
-            req_site = None
+    return resolve_site_readonly(request, page)
 
-    if page is not None and hasattr(page, "get_site"):
-        try:
-            page_site = page.get_site()
-        except Exception:
-            page_site = None
-        if req_site is not None and page_site is not None and req_site.id != page_site.id:
-            return None
-        if req_site is None:
-            req_site = page_site
 
-    if req_site is None:
-        try:
-            req_site = Site.objects.filter(is_default_site=True).first()
-        except Exception:
-            req_site = None
-    return req_site
+def _get_analytics_settings_cached(request: Any, site: Any):
+    """同一 HTTP 请求内复用站点 AnalyticsSettings 只读实例，避免 3 个模板标签重复查库。"""
+    site_id = getattr(site, "id", None)
+    if request is not None and site_id:
+        req_cache = getattr(request, "_myblog_analytics_settings_cache", None)
+        if isinstance(req_cache, dict) and site_id in req_cache:
+            return req_cache[site_id]
+    obj = AnalyticsSettings.get_for_site_readonly(site)
+    if request is not None and site_id:
+        if not isinstance(getattr(request, "_myblog_analytics_settings_cache", None), dict):
+            request._myblog_analytics_settings_cache = {}
+        request._myblog_analytics_settings_cache[site_id] = obj
+    return obj
 
 
 @register.simple_tag(takes_context=True)
@@ -126,7 +119,7 @@ def analytics_page_meta(context, page: Any, entry_key: str = "") -> str:
     try:
         from content_lifecycle.public_access import get_public_blocked_page_ids
 
-        if page_id in get_public_blocked_page_ids([(page_id, page_path)]):
+        if page_id in get_public_blocked_page_ids([(page_id, page_path)], request=request):
             return ""
     except DatabaseError:
         return ""
@@ -138,7 +131,7 @@ def analytics_page_meta(context, page: Any, entry_key: str = "") -> str:
     if site is None:
         return ""
 
-    ana_settings = AnalyticsSettings.get_for_site_readonly(site)
+    ana_settings = _get_analytics_settings_cached(request, site)
     if not ana_settings.collection_enabled:
         return ""
 
@@ -193,7 +186,7 @@ def analytics_rating_widget(context, page: Any) -> str:
     try:
         from content_lifecycle.public_access import get_public_blocked_page_ids
 
-        if page_id in get_public_blocked_page_ids([(page_id, page_path)]):
+        if page_id in get_public_blocked_page_ids([(page_id, page_path)], request=request):
             return ""
     except DatabaseError:
         return ""
@@ -205,7 +198,7 @@ def analytics_rating_widget(context, page: Any) -> str:
     if site is None:
         return ""
 
-    ana_settings = AnalyticsSettings.get_for_site_readonly(site)
+    ana_settings = _get_analytics_settings_cached(request, site)
     if not getattr(ana_settings, "rating_enabled", False):
         return ""
 
@@ -325,7 +318,7 @@ def analytics_public_stats(context, page: Any) -> str:
     try:
         from content_lifecycle.public_access import get_public_blocked_page_ids
 
-        if page_id in get_public_blocked_page_ids([(page_id, page_path)]):
+        if page_id in get_public_blocked_page_ids([(page_id, page_path)], request=request):
             return ""
     except DatabaseError:
         return ""
@@ -336,7 +329,7 @@ def analytics_public_stats(context, page: Any) -> str:
     if site is None:
         return ""
 
-    ana_settings = AnalyticsSettings.get_for_site_readonly(site)
+    ana_settings = _get_analytics_settings_cached(request, site)
     if not ana_settings.public_pv_display_enabled:
         return ""
 

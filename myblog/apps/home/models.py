@@ -178,23 +178,18 @@ class HomePage(Page):
         root_depth = site_root.depth
 
         def _select_public_pages(qs, limit: int):
-            """有界分批拉取并通过 get_public_blocked_page_ids 过滤祖先受限/回收页，杜绝全表扫描。"""
-            selected_ids: list[int] = []
-            batch_size = 30
-            for step in range(3):
-                offset = step * batch_size
-                rows = list(qs.values_list("id", "path")[offset : offset + batch_size])
-                if not rows:
-                    break
-                blocked = get_public_blocked_page_ids(rows)
-                for pid, _ in rows:
-                    if pid not in blocked:
-                        selected_ids.append(pid)
-                        if len(selected_ids) >= limit:
-                            return selected_ids
-                if len(rows) < batch_size:
-                    break
-            return selected_ids
+            """在 SQL 中复用统一公开过滤，只取有界 ID，避免每批次重复核验祖先链。"""
+            from content_lifecycle.public_access import filter_public_page_queryset
+
+            return list(
+                filter_public_page_queryset(
+                    qs,
+                    site=site,
+                    request=request,
+                )
+                .order_by("-authored_on", "-id")
+                .values_list("id", flat=True)[:limit]
+            )
 
         # 0. 解析站点标签大厅（单请求共享复用，不跨站）
         tag_index_obj = resolve_tag_index_page(request, page=self, site=site)
@@ -227,7 +222,7 @@ class HomePage(Page):
                 .order_by("-authored_on", "-id")
             )
             if site is not None:
-                for np in _get_nested_site_root_paths(site):
+                for np in _get_nested_site_root_paths(site, request=request):
                     latest_qs = latest_qs.exclude(path__startswith=np)
             latest_ids = _select_public_pages(latest_qs, 6)
             article_qs = article_model.objects.filter(id__in=latest_ids).select_related("featured_image").prefetch_related("tags")
@@ -318,11 +313,8 @@ class HomePage(Page):
         context["portfolio_index_url"] = primary_urls.get("portfolio_index", "")
 
         # 4. 当前站点热门技术标签 (前 15 个活跃公开标签，过滤跨站与祖先受限/回收/未上线文档)
-        doc_recycled_subq = RecycleEntry.objects.filter(
-            page_id=OuterRef("page_id"),
-            status__in=("recycled", "restoring"),
-        )
-        doc_restricted_subq = PageViewRestriction.objects.filter(page_id=OuterRef("page_id"))
+        from discovery.eligibility import apply_public_eligibility_filter
+
         eligible_docs = (
             PublishedSearchDocument.objects.filter(
                 is_live=True,
@@ -331,64 +323,30 @@ class HomePage(Page):
                 root_path__startswith=root_path,
                 depth__gt=root_depth,
             )
-            .filter(~Exists(doc_recycled_subq) & ~Exists(doc_restricted_subq))
         )
         if site is not None:
-            for np in _get_nested_site_root_paths(site):
+            for np in _get_nested_site_root_paths(site, request=request):
                 eligible_docs = eligible_docs.exclude(root_path__startswith=np)
 
-        # 在 SQL 层面剔除受限/回收/未上线分支祖先路径，防止祖先隐私穿透到标签统计
-        bad_paths: set[str] = set()
-        restricted_pids = list(PageViewRestriction.objects.values_list("page_id", flat=True)[:200])
-        if restricted_pids:
-            bad_paths.update(
-                Page.objects.filter(id__in=restricted_pids, path__startswith=root_path).values_list("path", flat=True)
-            )
-        recycled_pids = list(
-            RecycleEntry.objects.filter(status__in=("recycled", "restoring")).values_list("page_id", flat=True)[:200]
-        )
-        if recycled_pids:
-            bad_paths.update(
-                Page.objects.filter(id__in=recycled_pids, path__startswith=root_path).values_list("path", flat=True)
-            )
-        unlive_branch_paths = list(
-            Page.objects.filter(
-                path__startswith=root_path,
-                depth__gt=root_depth,
-                numchild__gt=0,
-                live=False,
-            ).values_list("path", flat=True)[:200]
-        )
-        bad_paths.update(unlive_branch_paths)
-        for bp in bad_paths:
-            if bp:
-                eligible_docs = eligible_docs.exclude(root_path__startswith=bp)
+        # 复用统一公开资格过滤（含去重阻断前缀、别名链与 live_revision_id 核验），消除 5 次额外路径枚举
+        eligible_docs = apply_public_eligibility_filter(eligible_docs, site=site, request=request)
 
         tag_counts = (
             PublishedSearchTag.objects.filter(document__in=eligible_docs)
             .values("tag_name", "tag_slug")
             .annotate(count=Count("document_id", distinct=True))
             .filter(count__gte=1)
-            .order_by("-count", "tag_name")[:30]
+            .order_by("-count", "tag_name")[:15]
         )
         verified_tags: list[dict] = []
         for tc in list(tag_counts):
-            sample_docs = list(
-                PublishedSearchTag.objects.filter(tag_slug=tc["tag_slug"], document__in=eligible_docs)
-                .values_list("document__page_id", "document__root_path")[:20]
+            tc_item = dict(tc)
+            tc_item["url"] = build_tag_detail_url(
+                tag_index_obj,
+                tc_item.get("tag_slug"),
+                base_url=tag_index_url,
+                request=request,
             )
-            if sample_docs:
-                blocked = get_public_blocked_page_ids(sample_docs)
-                if any(pid not in blocked for pid, _ in sample_docs):
-                    tc_item = dict(tc)
-                    tc_item["url"] = build_tag_detail_url(
-                        tag_index_obj,
-                        tc_item.get("tag_slug"),
-                        base_url=tag_index_url,
-                        request=request,
-                    )
-                    verified_tags.append(tc_item)
-                    if len(verified_tags) >= 15:
-                        break
+            verified_tags.append(tc_item)
         context["popular_tags"] = verified_tags
         return context

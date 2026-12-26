@@ -68,7 +68,11 @@ def _without_public_blockers(pages: QuerySet) -> QuerySet:
 
 
 def apply_public_eligibility_filter(
-    candidates: QuerySet, *, site: Site | None = None, direct_parent_path: str | None = None
+    candidates: QuerySet,
+    *,
+    site: Site | None = None,
+    direct_parent_path: str | None = None,
+    request=None,
 ) -> QuerySet:
     """
     对 PublishedSearchDocument 候选集施加严格的公开资格过滤。
@@ -111,7 +115,7 @@ def apply_public_eligibility_filter(
 
     # 2. 统一复用 content_lifecycle.public_access 的去重阻断前缀（受限/回收/未发布祖先）
     qs = qs.filter(Exists(valid_page_exists))
-    for bad_prefix in get_public_blocked_path_prefixes(site=site):
+    for bad_prefix in get_public_blocked_path_prefixes(site=site, request=request):
         qs = qs.exclude(root_path__startswith=bad_prefix)
 
     return qs

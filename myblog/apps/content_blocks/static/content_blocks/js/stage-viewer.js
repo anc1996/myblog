@@ -12,10 +12,14 @@
 
     var panzoomPromise = null;
     var cachedPanzoomUrl = "";
+    var currentScriptEl = document.currentScript;
 
     function discoverPanzoomUrl() {
         if (cachedPanzoomUrl) return cachedPanzoomUrl;
-        var scriptEl = document.querySelector("script[data-panzoom-url]");
+        var scriptEl =
+            (currentScriptEl && currentScriptEl.getAttribute && currentScriptEl.getAttribute("data-panzoom-url"))
+                ? currentScriptEl
+                : document.querySelector("script[data-panzoom-url]");
         if (scriptEl) {
             cachedPanzoomUrl = scriptEl.getAttribute("data-panzoom-url") || "";
         }

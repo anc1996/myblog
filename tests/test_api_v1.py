@@ -84,8 +84,8 @@ class ApiV1Tests(TestCase):
     def test_post_list_api(self):
         res = self.client.get("/api/v1/posts/?page=1&page_size=5")
         self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.headers.get("X-Cache"), "BYPASS")
-        self.assertEqual(res.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(res.headers.get("X-Cache"), "MISS")
+        self.assertEqual(res.headers.get("Cache-Control"), "private, no-store")
         data = res.json()
         self.assertEqual(data["status"], "success")
         self.assertIn("current_page", data)
@@ -133,5 +133,5 @@ class ApiV1Tests(TestCase):
 
         res_list = self.client.get("/api/v1/posts/")
         self.assertEqual(res_list.status_code, 200)
-        self.assertEqual(res_list.headers.get("X-Cache"), "BYPASS")
-        self.assertEqual(res_list.headers.get("Cache-Control"), "no-store")
+        self.assertEqual(res_list.headers.get("X-Cache"), "MISS")
+        self.assertEqual(res_list.headers.get("Cache-Control"), "private, no-store")

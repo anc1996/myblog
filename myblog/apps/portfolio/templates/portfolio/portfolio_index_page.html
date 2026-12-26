@@ -4,6 +4,8 @@
 {% block title %}{{ page.title }}{% endblock %}
 {% block analytics_meta %}{% analytics_page_meta page %}{% endblock %}
 
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
+
 {% block content %}
 <div class="listing-shell portfolio-index-container">
     {# 面包屑导航 #}
@@ -31,3 +33,5 @@
 {% block extra_js %}
 {% include "discovery/listing/_listing_scripts.html" %}
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

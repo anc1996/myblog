@@ -1,7 +1,6 @@
 {% load static comment_tags %}
 {% get_page_comment_policy page as comment_policy %}
 {% if comment_policy.supported %}
-<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">
 <section class="site-comments-widget" id="comments-section" aria-label="读者评论区"
          data-page-id="{{ page.id|default:'' }}"
          data-allow-comments="{{ comment_policy.allow_comments|yesno:'true,false' }}"
@@ -21,6 +20,9 @@
          data-edit-url-tpl="{% url 'api_v1:edit_comment' 0 %}"
          data-react-url-tpl="{% url 'api_v1:react_comment' 0 %}"
          data-delete-url-tpl="{% url 'api_v1:delete_comment' 0 %}"
+         {% if not comment_policy.is_preview %}
+         data-comments-widget-src="{% static 'comments/js/comments_widget.js' %}?v=20261226a"
+         {% endif %}
          {% endif %}>
   <div class="comments-header">
     <h3 class="comments-title">{% include "includes/_ui_icon.html" with name="message-square" %}<span>读者交流与讨论</span></h3>
@@ -131,7 +133,4 @@
     </div>
   {% endif %}
 </section>
-{% if not comment_policy.is_preview and comment_policy.has_id %}
-<script src="{% static 'comments/js/comments_widget.js' %}?v=20261215a" defer></script>
-{% endif %}
 {% endif %}

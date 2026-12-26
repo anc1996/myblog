@@ -12,6 +12,15 @@
 
     var MAX_SOURCE_CHARS = 50000;
     var VENDOR_MERMAID_URL = "/static/vendor/mermaid/mermaid.min.js";
+    var currentScriptEl = document.currentScript;
+
+    function discoverMermaidUrl() {
+        var el =
+            (currentScriptEl && currentScriptEl.getAttribute && currentScriptEl.getAttribute("data-mermaid-url"))
+                ? currentScriptEl
+                : document.querySelector("script[data-mermaid-url]");
+        return (el && el.getAttribute("data-mermaid-url")) || VENDOR_MERMAID_URL;
+    }
     var ALLOWED_THEMES = { "follow-site": true, default: true, dark: true, forest: true, neutral: true };
     var FORBIDDEN_TAGS = {
         script: true,
@@ -103,7 +112,7 @@
         loadPromise = new Promise(function (resolve, reject) {
             var prevMermaid = window.mermaid;
             var script = document.createElement("script");
-            script.src = VENDOR_MERMAID_URL;
+            script.src = discoverMermaidUrl();
             script.async = true;
             script.onload = function () {
                 if (window.mermaid && typeof window.mermaid.render === "function") {

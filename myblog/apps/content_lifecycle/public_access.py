@@ -14,14 +14,80 @@ content_lifecycle.public_access
 """
 
 import logging
+import hashlib
 from typing import Any, Iterable
-from django.db import DatabaseError
+from threading import RLock
+from uuid import uuid4
+from django.apps import apps
+from django.db import DatabaseError, transaction
 from django.db.models import Q, QuerySet
+from django.core.cache import cache
 from django.http.request import split_domain_port
 from wagtail.models import Page, PageViewRestriction, Site
 from content_lifecycle.models import RecycleEntry
 
 logger = logging.getLogger(__name__)
+_PUBLIC_ACCESS_CACHE_TIMEOUT = 60
+_PUBLIC_ACCESS_NONCE_KEY = "myblog:public-access:nonce"
+_PUBLIC_ACCESS_MEMORY_LOCK = RLock()
+_PUBLIC_ACCESS_FALLBACK_EPOCH = 0
+_SENTINEL_MISSING = object()
+_CONCRETE_CUSTOM_BASE_SUBCLASSES: tuple[type, ...] | None = None
+
+
+def _get_concrete_custom_base_subclasses() -> tuple[type, ...]:
+    """缓存所有非抽象 CustomBasePage 具体子类，避免每次公开核验递归扫描 __subclasses__()。"""
+    global _CONCRETE_CUSTOM_BASE_SUBCLASSES
+    if _CONCRETE_CUSTOM_BASE_SUBCLASSES is not None:
+        return _CONCRETE_CUSTOM_BASE_SUBCLASSES
+    with _PUBLIC_ACCESS_MEMORY_LOCK:
+        if _CONCRETE_CUSTOM_BASE_SUBCLASSES is not None:
+            return _CONCRETE_CUSTOM_BASE_SUBCLASSES
+        from content_lifecycle.models import CustomBasePage
+
+        def _walk(cls):
+            subs = set(cls.__subclasses__())
+            for s in list(subs):
+                subs.update(_walk(s))
+            return subs
+
+        found = tuple(
+            subcls
+            for subcls in _walk(CustomBasePage)
+            if not getattr(subcls._meta, "abstract", False)
+            and not getattr(subcls._meta, "proxy", False)
+        )
+        if apps.ready:
+            _CONCRETE_CUSTOM_BASE_SUBCLASSES = found
+        return found
+
+
+def get_all_sites_readonly(request: Any = None) -> list[Site]:
+    """单请求内复用 Site + root_page 列表，避免反复查询 wagtailcore_site 与 wagtailcore_page。"""
+    if request is not None:
+        cached = getattr(request, "_myblog_all_sites_cache", None)
+        if cached is not None:
+            return cached
+    sites = list(Site.objects.select_related("root_page").all())
+    if request is not None:
+        request._myblog_all_sites_cache = sites
+    return sites
+
+
+def match_page_site_from_sites(page_path: str | None, sites: Iterable[Site]) -> Site | None:
+    """按最长 root_page.path 前缀匹配页面所属 Site（与 Wagtail Page.get_site() 语义一致，零额外 SQL）。"""
+    if not page_path:
+        return None
+    best_site: Site | None = None
+    best_len = -1
+    path_str = str(page_path)
+    for s in sites:
+        rp = getattr(s, "root_page", None)
+        rpath = getattr(rp, "path", None) if rp is not None else None
+        if rpath and path_str.startswith(rpath) and len(rpath) > best_len:
+            best_site = s
+            best_len = len(rpath)
+    return best_site
 
 
 def _minimize_prefixes(paths: Iterable[str]) -> tuple[str, ...]:
@@ -34,14 +100,16 @@ def _minimize_prefixes(paths: Iterable[str]) -> tuple[str, ...]:
     return tuple(kept)
 
 
-def _get_nested_site_root_paths_strict(site: Site) -> list[str]:
+def _get_nested_site_root_paths_strict(site: Site, *, request: Any = None) -> list[str]:
     """严格查找挂载在当前站点根路径下的嵌套子站点根路径（失败时上抛，绝不静默降级）。"""
     root_page = getattr(site, "root_page", None)
     root_path = getattr(root_page, "path", None) if root_page is not None else None
     if not root_path:
         return []
     nested: list[str] = []
-    for other in Site.objects.exclude(id=site.id).select_related("root_page"):
+    for other in get_all_sites_readonly(request=request):
+        if other.id == site.id:
+            continue
         other_root = getattr(other, "root_page", None)
         other_path = getattr(other_root, "path", None) if other_root is not None else None
         if other_path and other_path.startswith(root_path) and len(other_path) > len(root_path):
@@ -140,7 +208,83 @@ def _scope_paths_for_site(raw_paths: Iterable[str], site_root_path: str | None) 
     return scoped
 
 
-def get_public_blocked_path_prefixes(*, site: Site | None = None) -> tuple[str, ...]:
+def get_current_public_access_epoch() -> int:
+    """读取公开资格专用 epoch；只读请求绝不因缓存读取创建数据库行。"""
+    from discovery.models import ContentDiscoveryEpoch
+
+    with _PUBLIC_ACCESS_MEMORY_LOCK:
+        fallback = _PUBLIC_ACCESS_FALLBACK_EPOCH
+    return ContentDiscoveryEpoch.get_current_epoch_readonly(name="public_access") + fallback
+
+
+def get_public_access_cache_token(request: Any = None) -> str | None:
+    """
+    返回跨进程共享的公开资格缓存令牌（DB epoch + 进程内代次 + Redis 随机 nonce）。
+    Redis 不可用时返回 None，调用方必须跳过跨请求缓存并回退到实时数据库核验（fail-closed）。
+    """
+    with _PUBLIC_ACCESS_MEMORY_LOCK:
+        fallback = _PUBLIC_ACCESS_FALLBACK_EPOCH
+    if request is not None:
+        cached_pair = getattr(request, "_myblog_public_access_token", _SENTINEL_MISSING)
+        if cached_pair is not _SENTINEL_MISSING and isinstance(cached_pair, tuple) and cached_pair[0] == fallback:
+            return cached_pair[1]
+    from discovery.models import ContentDiscoveryEpoch
+
+    db_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly(name="public_access")
+    try:
+        nonce = cache.get(_PUBLIC_ACCESS_NONCE_KEY)
+        if not nonce:
+            fresh_nonce = uuid4().hex
+            cache.add(_PUBLIC_ACCESS_NONCE_KEY, fresh_nonce, timeout=None)
+            nonce = cache.get(_PUBLIC_ACCESS_NONCE_KEY) or fresh_nonce
+        token = f"e{int(db_epoch)}:f{int(fallback)}:n{nonce}"
+    except Exception:
+        token = None
+    if request is not None:
+        request._myblog_public_access_token = (fallback, token)
+    return token
+
+
+def _rotate_public_access_redis_nonce() -> None:
+    """在事务提交后轮换跨进程 Redis 随机令牌，避免未提交事务提前让其他 worker 缓存旧状态。"""
+    try:
+        cache.set(_PUBLIC_ACCESS_NONCE_KEY, uuid4().hex, timeout=None)
+    except Exception:
+        logger.error("Failed to rotate public access Redis nonce on commit", exc_info=True)
+
+
+def bump_public_access_epoch() -> int:
+    """
+    递增公开资格 epoch：
+    - 立即递增进程内 fallback 代次（当前进程内未提交事务/测试回滚立即可见）；
+    - 在 transaction.on_commit 之后再轮换跨进程 Redis nonce（杜绝跨 worker 未提交脏缓存竞争）；
+    - 同步递增 PostgreSQL ContentDiscoveryEpoch(name="public_access")。
+    """
+    from discovery.models import ContentDiscoveryEpoch
+
+    global _PUBLIC_ACCESS_FALLBACK_EPOCH
+    with _PUBLIC_ACCESS_MEMORY_LOCK:
+        _PUBLIC_ACCESS_FALLBACK_EPOCH += 1
+        fallback = _PUBLIC_ACCESS_FALLBACK_EPOCH
+    transaction.on_commit(_rotate_public_access_redis_nonce)
+    try:
+        return ContentDiscoveryEpoch.increment_epoch(name="public_access") + fallback
+    except Exception:
+        logger.error("Failed to increment public_access DB epoch; relying on fallback & on_commit nonce rotation", exc_info=True)
+        return ContentDiscoveryEpoch.get_current_epoch_readonly(name="public_access") + fallback
+
+
+def _public_access_cache_key(site: Site | None, root_path: str | None, token: str) -> str:
+    site_id = int(getattr(site, "id", 0) or 0)
+    digest = hashlib.sha256(str(root_path or "").encode("utf-8")).hexdigest()[:16]
+    return f"myblog:public-access:v3:s{site_id}:r{digest}:{token}"
+
+
+def get_public_blocked_path_prefixes(
+    *,
+    site: Site | None = None,
+    request: Any = None,
+) -> tuple[str, ...]:
     """
     返回当前应从公开集合中剔除的全部 Treebeard 路径前缀（已做前缀去重）：
     1. PageViewRestriction（覆盖站点自身/祖先与站点子树）；
@@ -153,15 +297,58 @@ def get_public_blocked_path_prefixes(*, site: Site | None = None) -> tuple[str, 
         root_page = getattr(site, "root_page", None)
         site_root_path = getattr(root_page, "path", None) if root_page is not None else None
 
+    token = get_public_access_cache_token(request=request)
+    cache_key = _public_access_cache_key(site, site_root_path, token) if token is not None else None
+    if request is not None:
+        request_cache = getattr(request, "_public_access_prefix_cache", None)
+        req_key = cache_key or f"req:s{int(getattr(site, 'id', 0) or 0)}:{site_root_path or ''}"
+        if isinstance(request_cache, dict) and req_key in request_cache:
+            return request_cache[req_key]
+    else:
+        req_key = None
+    cached = None
+    if cache_key is not None:
+        try:
+            cached = cache.get(cache_key)
+        except Exception:
+            logger.warning("Redis read failed for public_access prefixes; falling back to DB", exc_info=True)
+            cached = None
+            cache_key = None
+    if cached is not None:
+        result = tuple(str(item) for item in cached)
+        if request is not None:
+            if not isinstance(getattr(request, "_public_access_prefix_cache", None), dict):
+                request._public_access_prefix_cache = {}
+            request._public_access_prefix_cache[req_key] = result
+        return result
+
     restricted_paths = [
         p for p in PageViewRestriction.objects.values_list("page__path", flat=True) if p
     ]
-    recycled_page_ids = RecycleEntry.objects.filter(
-        status__in=["recycled", "restoring"]
-    ).values("page_id")
+    recycled_union_parts = [
+        RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True),
+        *(
+            subcls.objects.filter(is_recycled=True).values_list("page_ptr_id", flat=True)
+            for subcls in _get_concrete_custom_base_subclasses()
+        ),
+    ]
+    try:
+        with transaction.atomic():
+            recycled_page_ids = set(recycled_union_parts[0].union(*recycled_union_parts[1:]))
+    except DatabaseError:
+        # savepoint 已回滚；逐表安全降级核验，确保缺失 RecycleEntry 时子类 is_recycled=True 仍被阻断
+        logger.warning("public_access recycled prefix UNION failed; falling back to per-table checks", exc_info=True)
+        recycled_page_ids = set(
+            RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
+        )
+        for subcls in _get_concrete_custom_base_subclasses():
+            with transaction.atomic():
+                recycled_page_ids.update(
+                    subcls.objects.filter(is_recycled=True).values_list("page_ptr_id", flat=True)
+                )
     recycled_paths = [
         p for p in Page.objects.filter(pk__in=recycled_page_ids).values_list("path", flat=True) if p
-    ]
+    ] if recycled_page_ids else []
     unlive_paths = [
         p for p in Page.objects.filter(depth__gte=2, live=False, numchild__gt=0).values_list("path", flat=True) if p
     ]
@@ -195,13 +382,24 @@ def get_public_blocked_path_prefixes(*, site: Site | None = None) -> tuple[str, 
         blocked_set,
         site_root_path,
     )
-    return _minimize_prefixes(scoped)
+    result = _minimize_prefixes(scoped)
+    if cache_key is not None:
+        try:
+            cache.set(cache_key, result, timeout=_PUBLIC_ACCESS_CACHE_TIMEOUT)
+        except Exception:
+            logger.warning("Redis write failed for public_access prefixes", exc_info=True)
+    if request is not None:
+        if not isinstance(getattr(request, "_public_access_prefix_cache", None), dict):
+            request._public_access_prefix_cache = {}
+        request._public_access_prefix_cache[req_key] = result
+    return result
 
 
 def get_public_blocked_page_ids(
     candidate_records: Iterable[tuple[int, str]],
     *,
     site: Site | None = None,
+    request: Any = None,
 ) -> set[int]:
     """
     批量核验候选页面的公开访问资格，筛选出所有不合格的页面 ID（阻断黑名单）。
@@ -227,6 +425,15 @@ def get_public_blocked_page_ids(
         return set()
 
     raw_ids = [int(pid) for pid, _ in candidate_records if pid is not None]
+    req_cache_key = None
+    if request is not None and raw_ids:
+        req_cache = getattr(request, "_public_access_blocked_ids_cache", None)
+        site_id_key = int(getattr(site, "id", 0) or 0)
+        with _PUBLIC_ACCESS_MEMORY_LOCK:
+            fb_ver = _PUBLIC_ACCESS_FALLBACK_EPOCH
+        req_cache_key = (site_id_key, fb_ver, tuple(sorted(set(raw_ids))))
+        if isinstance(req_cache, dict) and req_cache_key in req_cache:
+            return set(req_cache[req_cache_key])
     db_paths = dict(Page.objects.filter(id__in=raw_ids).values_list("id", "path")) if raw_ids else {}
 
     candidate_map: dict[int, str] = {}
@@ -240,7 +447,7 @@ def get_public_blocked_page_ids(
         site_root_path = getattr(root_page, "path", None) if root_page is not None else None
         if not site_root_path:
             return {int(pid) for pid, _ in candidate_records if pid is not None}
-        nested_paths = _get_nested_site_root_paths_strict(site)
+        nested_paths = _get_nested_site_root_paths_strict(site, request=request)
 
     for pid, path in candidate_records:
         if pid is None:
@@ -335,39 +542,40 @@ def get_public_blocked_page_ids(
         pending_alias_pairs = new_pending
         frontier_alias_ids = next_frontier - seen_source_ids
 
-    # 4. 检查 PageViewRestriction（页面密码/登录限制）
-    restricted_node_ids = set(
-        PageViewRestriction.objects.filter(page_id__in=all_node_ids).values_list("page_id", flat=True)
-    )
-
-    # 5. 检查 RecycleEntry（回收站表记录状态处于回收或正在恢复）
-    recycled_node_ids = set(
+    # 4-6. 单次 SQL UNION 合并检查 PageViewRestriction、RecycleEntry 及全部具体子类 is_recycled=True
+    union_parts = [
+        PageViewRestriction.objects.filter(page_id__in=all_node_ids).values_list("page_id", flat=True),
         RecycleEntry.objects.filter(
             page_id__in=all_node_ids,
             status__in=["recycled", "restoring"],
-        ).values_list("page_id", flat=True)
-    )
-
-    # 6. 检查具体子类模型表的 is_recycled=True 字段
-    from content_lifecycle.models import CustomBasePage
-
-    def _get_all_subclasses(cls):
-        subs = set(cls.__subclasses__())
-        for s in list(subs):
-            subs.update(_get_all_subclasses(s))
-        return subs
-
-    for subcls in _get_all_subclasses(CustomBasePage):
-        try:
-            flagged = set(
-                subcls.objects.filter(page_ptr_id__in=all_node_ids, is_recycled=True).values_list("page_ptr_id", flat=True)
-            )
-            recycled_node_ids.update(flagged)
-        except Exception:
-            pass
+        ).values_list("page_id", flat=True),
+        *(
+            subcls.objects.filter(page_ptr_id__in=all_node_ids, is_recycled=True).values_list("page_ptr_id", flat=True)
+            for subcls in _get_concrete_custom_base_subclasses()
+        ),
+    ]
+    try:
+        with transaction.atomic():
+            db_bad_node_ids = set(union_parts[0].union(*union_parts[1:]))
+    except DatabaseError:
+        # savepoint 已回滚；逐表安全降级核验，任何异常均按 fail-closed 上抛，绝不静默放行
+        logger.warning("public_access UNION query failed; falling back to per-table checks", exc_info=True)
+        db_bad_node_ids = set(
+            PageViewRestriction.objects.filter(page_id__in=all_node_ids).values_list("page_id", flat=True)
+        ) | set(
+            RecycleEntry.objects.filter(
+                page_id__in=all_node_ids,
+                status__in=["recycled", "restoring"],
+            ).values_list("page_id", flat=True)
+        )
+        for subcls in _get_concrete_custom_base_subclasses():
+            with transaction.atomic():
+                db_bad_node_ids.update(
+                    subcls.objects.filter(page_ptr_id__in=all_node_ids, is_recycled=True).values_list("page_ptr_id", flat=True)
+                )
 
     # 汇总所有不合规节点的集合
-    bad_node_ids = restricted_node_ids | recycled_node_ids | unlive_node_ids
+    bad_node_ids = db_bad_node_ids | unlive_node_ids
 
     # 7. 路径前缀穿透匹配：受限祖先的路径会连锁阻断其下属所有子孙页面
     bad_paths: set[str] = set()
@@ -398,6 +606,10 @@ def get_public_blocked_page_ids(
                 blocked_page_ids.add(cand_id)
                 break
 
+    if request is not None and req_cache_key is not None:
+        if not isinstance(getattr(request, "_public_access_blocked_ids_cache", None), dict):
+            request._public_access_blocked_ids_cache = {}
+        request._public_access_blocked_ids_cache[req_cache_key] = frozenset(blocked_page_ids)
     return blocked_page_ids
 
 
@@ -428,10 +640,10 @@ def filter_public_page_queryset(
     if "is_recycled" in model_field_names:
         qs = qs.filter(is_recycled=False)
 
-    for nested_path in _get_nested_site_root_paths_strict(resolved_site):
+    for nested_path in _get_nested_site_root_paths_strict(resolved_site, request=request):
         qs = qs.exclude(path__startswith=nested_path)
 
-    for bad_prefix in get_public_blocked_path_prefixes(site=resolved_site):
+    for bad_prefix in get_public_blocked_path_prefixes(site=resolved_site, request=request):
         qs = qs.exclude(path__startswith=bad_prefix)
 
     return qs
@@ -462,6 +674,6 @@ def filter_public_pages(
 
     if not candidate_records:
         return []
-    blocked_ids = get_public_blocked_page_ids(candidate_records, site=resolved_site)
+    blocked_ids = get_public_blocked_page_ids(candidate_records, site=resolved_site, request=request)
     allowed_ids = {pid for pid, _ in candidate_records if pid not in blocked_ids}
     return [p for p in raw_list if int(p.id) in allowed_ids]

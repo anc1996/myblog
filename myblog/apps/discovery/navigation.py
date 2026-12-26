@@ -101,13 +101,13 @@ def resolve_tag_index_page(request: Any = None, page: Any = None, site: Site | N
             .descendant_of(resolved_site.root_page, inclusive=True)
             .order_by("path")
         )
-        for np in _get_nested_site_root_paths(resolved_site):
+        for np in _get_nested_site_root_paths(resolved_site, request=request):
             qs = qs.exclude(path__startswith=np)
 
         candidates = list(qs.values_list("id", "path"))
         found = None
         if candidates:
-            blocked_ids = get_public_blocked_page_ids(candidates)
+            blocked_ids = get_public_blocked_page_ids(candidates, request=request)
             for candidate in qs:
                 if candidate.id in blocked_ids:
                     continue
@@ -201,7 +201,7 @@ def get_site_directory_tree(
         if not ct_to_type_key:
             return []
 
-        nested_paths = _get_nested_site_root_paths(resolved_site)
+        nested_paths = _get_nested_site_root_paths(resolved_site, request=request)
         qs = Page.objects.filter(
             path__startswith=root_path,
             depth__gt=root_depth,
@@ -227,7 +227,7 @@ def get_site_directory_tree(
         if not rows:
             tree: list[dict[str, Any]] = []
         else:
-            blocked_ids = get_public_blocked_page_ids([(r["id"], r["path"]) for r in rows])
+            blocked_ids = get_public_blocked_page_ids([(r["id"], r["path"]) for r in rows], request=request)
             # 重排为 Treebeard 物化路径顺序以便自顶向下挂树
             rows.sort(key=lambda r: r["path"])
 

@@ -191,6 +191,8 @@ class RecycleService:
             )
 
             try:
+                from content_lifecycle.public_access import bump_public_access_epoch
+                bump_public_access_epoch()
                 from discovery.models import ContentDiscoveryEpoch
                 ContentDiscoveryEpoch.increment_epoch()
             except Exception:
@@ -542,6 +544,8 @@ class RecycleService:
             batch.save(update_fields=["status"])
 
             try:
+                from content_lifecycle.public_access import bump_public_access_epoch
+                bump_public_access_epoch()
                 from discovery.models import ContentDiscoveryEpoch
                 ContentDiscoveryEpoch.increment_epoch()
             except Exception:
@@ -636,6 +640,13 @@ class RecycleService:
             RecycleBatch.objects.filter(root_page_id__in=purged_ids, status="recycled").update(status="purged")
 
             if purged_ids:
+                try:
+                    from content_lifecycle.public_access import bump_public_access_epoch
+                    bump_public_access_epoch()
+                    from discovery.models import ContentDiscoveryEpoch
+                    ContentDiscoveryEpoch.increment_epoch()
+                except Exception:
+                    pass
                 from analytics.settlement import on_pages_purged
                 transaction.on_commit(lambda ids=list(purged_ids): on_pages_purged(ids))
 

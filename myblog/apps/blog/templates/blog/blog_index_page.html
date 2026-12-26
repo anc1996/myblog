@@ -3,9 +3,7 @@
 
 {% block analytics_meta %}{% analytics_page_meta page %}{% endblock %}
 
-{% block extra_css %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261124a">
-{% endblock %}
+{% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
 
 {% block content %}
 <div class="listing-shell">
@@ -34,3 +32,5 @@
 {% block extra_js %}
 {% include "discovery/listing/_listing_scripts.html" %}
 {% endblock %}
+
+{% block ui_assets_js %}{% include "includes/_ui_assets_js.html" with load_ui_select=True load_ui_date=True %}{% endblock %}

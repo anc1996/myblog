@@ -169,8 +169,8 @@
 
         {# Global stylesheets: Tokens -> Vendor -> Site CSS -> Page Extra CSS #}
         <link rel="stylesheet" type="text/css" href="{% static 'css/themes/tokens.css' %}?v=20261208a">
-        {% include "includes/_ui_assets_css.html" %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261217a">
+        {% block ui_assets_css %}{% include "includes/_ui_assets_css.html" %}{% endblock %}
+        <link rel="stylesheet" type="text/css" href="{% static 'css/myblog.css' %}?v=20261217a">
 
         {% block extra_css %}
         {# Override this in templates to add extra stylesheets #}
@@ -478,8 +478,8 @@
         </div>
 
         {# Global javascript #}
-        <script type="text/javascript" src="{% static 'analytics/js/analytics-tracker.js' %}?v=20261123b" defer></script>
-        {% include "includes/_ui_assets_js.html" %}
+        <script type="text/javascript" src="{% static 'analytics/js/analytics-tracker.js' %}?v=20261218a" defer></script>
+        {% block ui_assets_js %}{% include "includes/_ui_assets_js.html" %}{% endblock %}
 
         {% block extra_js %}
         {# Override this in templates to add extra javascript #}

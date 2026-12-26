@@ -7,7 +7,7 @@ model_reasoning_effort = "medium"
 
 [agents]
 max_threads = 5
-default_subagent_model = "gemini-4-hydrogen"
+default_subagent_model = "gemini-helium"
 
 [agents.pm]
 description = "需求收集、需求分析与定级、框架对比和可验证验收标准（gpt-6.2-sol / medium）"
@@ -26,13 +26,13 @@ description = "前端设计与代码实现（gemini-4-neon / high）"
 config_file = "agents/neon.toml"
 
 [agents.gemini]
-description = "只读检索、测试辅助、日志整理与文档辅助（gemini-4-hydrogen / medium）"
+description = "只读检索、测试辅助、日志整理与文档辅助（gemini-helium / medium）"
 config_file = "agents/gemini.toml"
 
 [agents.runner]
-description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-4-hydrogen / low）"
+description = "批量自动化测试套件执行、日志探针与高频数据验证（gemini-helium / low）"
 config_file = "agents/runner.toml"
 
 [agents.reviewer]
-description = "高风险实现后的代码与补丁独立审查（gemini-4-neon / medium，默认只读）"
+description = "高风险实现后的代码与补丁独立审查（gemini-helium / high，默认只读）"
 config_file = "agents/reviewer.toml"

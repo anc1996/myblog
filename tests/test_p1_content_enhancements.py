@@ -359,6 +359,93 @@ img_path = "asset://image/{dummy_code_id}"
             "content_blocks/js/content-images.js",
         ]:
             self.assertIn(needle, js_html)
+        for data_attr in [
+            "data-hljs-core-url=",
+            "data-hljs-lang-base-url=",
+            "data-katex-url=",
+            "data-mermaid-url=",
+            "data-panzoom-url=",
+            "data-ace-base-url=",
+        ]:
+            self.assertIn(data_attr, js_html)
+
+    def test_block_assets_respect_asset_capabilities_pruning_and_none_superset(self):
+        """传入 asset_capabilities 字典时按需输出积木资产，为 None 或省略时退回全量安全超集"""
+        from django.template.loader import render_to_string
+
+        empty_caps = {
+            "has_markdown": False,
+            "has_code": False,
+            "has_code_runner": False,
+            "has_math": False,
+            "has_mermaid": False,
+            "has_table": False,
+            "has_images": False,
+            "has_media": False,
+            "has_embed": False,
+            "has_interactive_html": False,
+            "has_blockquote_collapse": False,
+            "has_stage_viewer": False,
+        }
+        pruned_css = render_to_string(
+            "content_blocks/includes/_block_assets_css.html",
+            {"asset_capabilities": empty_caps},
+        )
+        pruned_js = render_to_string(
+            "content_blocks/includes/_block_assets_js.html",
+            {"asset_capabilities": empty_caps},
+        )
+        self.assertIn("content_blocks/css/structured-blocks.css", pruned_css)
+        for omitted_css in (
+            "vendor/katex/katex.min.css",
+            "content_blocks/css/code-highlighting.css",
+            "content_blocks/css/mermaid-block.css",
+            "content_blocks/css/stage-viewer.css",
+            "content_blocks/css/code-runner.css",
+        ):
+            self.assertNotIn(omitted_css, pruned_css)
+        for omitted_js in (
+            "content_blocks/js/code-highlighting.js",
+            "content_blocks/js/math-render.js",
+            "content_blocks/js/mermaid-renderer.js",
+            "content_blocks/js/stage-viewer.js",
+            "content_blocks/js/content-images.js",
+            "content_blocks/js/blockquote-collapse.js",
+            "content_blocks/js/code-runner-engine.js",
+        ):
+            self.assertNotIn(omitted_js, pruned_js)
+
+        selective_caps = dict(empty_caps, has_code_runner=True, has_images=True)
+        sel_css = render_to_string(
+            "content_blocks/includes/_block_assets_css.html",
+            {"asset_capabilities": selective_caps},
+        )
+        sel_js = render_to_string(
+            "content_blocks/includes/_block_assets_js.html",
+            {"asset_capabilities": selective_caps},
+        )
+        self.assertIn("content_blocks/css/code-highlighting.css", sel_css)
+        self.assertIn("content_blocks/css/code-runner.css", sel_css)
+        self.assertIn("content_blocks/css/content-images.css", sel_css)
+        self.assertIn("content_blocks/css/stage-viewer.css", sel_css)
+        self.assertNotIn("vendor/katex/katex.min.css", sel_css)
+        self.assertIn("content_blocks/js/code-highlighting.js", sel_js)
+        self.assertIn("content_blocks/js/code-runner-engine.js", sel_js)
+        self.assertIn("content_blocks/js/stage-viewer.js", sel_js)
+        self.assertIn("content_blocks/js/content-images.js", sel_js)
+        self.assertNotIn("content_blocks/js/math-render.js", sel_js)
+
+        none_css = render_to_string(
+            "content_blocks/includes/_block_assets_css.html",
+            {"asset_capabilities": None},
+        )
+        none_js = render_to_string(
+            "content_blocks/includes/_block_assets_js.html",
+            {"asset_capabilities": None},
+        )
+        self.assertIn("vendor/katex/katex.min.css", none_css)
+        self.assertIn("content_blocks/js/code-runner-engine.js", none_js)
+        self.assertIn("content_blocks/js/blockquote-collapse.js", none_js)
 
     def test_markdown_complex_html_table_math_code_and_resized_images(self):
         """验证 Markdown 内嵌复杂 HTML 表格（合并单元格+公式+代码高亮+可控尺寸插图）与 XSS 防护"""

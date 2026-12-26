@@ -11,8 +11,9 @@ MongoDB 不可变正文版本存储层 (MongoContentStore)。
 import hashlib
 import json
 import logging
+from threading import Lock
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterable
 from uuid import UUID
 from pymongo import MongoClient, ASCENDING
 from pymongo.errors import DuplicateKeyError
@@ -40,6 +41,8 @@ class MongoContentStore:
 
     _shared_client = None
     _ensured_dbs = set()
+    _client_lock = Lock()
+    _index_lock = Lock()
 
     def __init__(self, db_client=None, db_name=None):
         self._custom_client = db_client
@@ -62,23 +65,29 @@ class MongoContentStore:
                 client = self._custom_client
             else:
                 if MongoContentStore._shared_client is None:
-                    cfg = getattr(settings, "MONGO_SETTINGS", {})
-                    MongoContentStore._shared_client = MongoClient(
-                        cfg.get("HOST", "127.0.0.1"),
-                        cfg.get("PORT", 27017),
-                        username=cfg.get("USER", "root"),
-                        password=cfg.get("PASSWORD", ""),
-                        authSource=cfg.get("AUTH_SOURCE", "admin"),
-                        serverSelectionTimeoutMS=3000,
-                    )
+                    with MongoContentStore._client_lock:
+                        if MongoContentStore._shared_client is None:
+                            cfg = getattr(settings, "MONGO_SETTINGS", {})
+                            MongoContentStore._shared_client = MongoClient(
+                                cfg.get("HOST", "127.0.0.1"),
+                                cfg.get("PORT", 27017),
+                                username=cfg.get("USER", "root"),
+                                password=cfg.get("PASSWORD", ""),
+                                authSource=cfg.get("AUTH_SOURCE", "admin"),
+                                serverSelectionTimeoutMS=3000,
+                                connectTimeoutMS=int(cfg.get("CONNECT_TIMEOUT_MS", 3000)),
+                                socketTimeoutMS=int(cfg.get("SOCKET_TIMEOUT_MS", 5000)),
+                                waitQueueTimeoutMS=int(cfg.get("WAIT_QUEUE_TIMEOUT_MS", 3000)),
+                            )
                 client = MongoContentStore._shared_client
 
             cfg = getattr(settings, "MONGO_SETTINGS", {})
             db_name = self._db_name or cfg.get("DATABASE", "myblog_dev")
             self._db = client[db_name]
             if db_name not in MongoContentStore._ensured_dbs:
-                self._ensure_indexes()
-                MongoContentStore._ensured_dbs.add(db_name)
+                with MongoContentStore._index_lock:
+                    if db_name not in MongoContentStore._ensured_dbs and self._ensure_indexes():
+                        MongoContentStore._ensured_dbs.add(db_name)
         return self._db
 
     def _ensure_indexes(self):
@@ -94,8 +103,10 @@ class MongoContentStore:
                 sparse=True,
             )
             col.create_index([("created_at", ASCENDING)])
+            return True
         except Exception as exc:
             logger.warning("Failed to ensure MongoDB indexes: %s", exc)
+            return False
 
     def save_field_version(
         self,
@@ -219,6 +230,75 @@ class MongoContentStore:
             operation_id=record.get("operation_id", ""),
             extra_metadata=record.get("extra_metadata", {}),
         )
+
+    def get_field_versions_batch(
+        self,
+        pointers: Iterable[Any],
+    ) -> dict[str, FieldVersionPayload]:
+        """
+        一次 MongoDB round-trip 读取多个精确字段版本。
+
+        每个查询分支都包含 document_uuid、field_name、version_id 三个复合键；
+        返回前再次逐字段核对 version_id 和 content_hash，任何缺失或不匹配都
+        fail-closed，不允许拼接部分正文继续渲染。
+        """
+        pointer_list = list(pointers or ())
+        if not pointer_list:
+            return {}
+
+        db = self._get_db()
+        col = db["content_field_versions"]
+        clauses = [
+            {
+                "document_uuid": str(pointer.document_uuid),
+                "field_name": str(pointer.field_name),
+                "version_id": str(pointer.version_id),
+            }
+            for pointer in pointer_list
+        ]
+        records = list(col.find({"$or": clauses}))
+        by_key = {
+            (
+                str(record.get("document_uuid", "")),
+                str(record.get("field_name", "")),
+                str(record.get("version_id", "")),
+            ): record
+            for record in records
+        }
+
+        result: dict[str, FieldVersionPayload] = {}
+        for pointer in pointer_list:
+            key = (
+                str(pointer.document_uuid),
+                str(pointer.field_name),
+                str(pointer.version_id),
+            )
+            record = by_key.get(key)
+            if record is None:
+                raise VersionNotFoundError(
+                    "Field version not found: "
+                    f"document={pointer.document_uuid}, field={pointer.field_name}, "
+                    f"version={pointer.version_id}"
+                )
+            if pointer.content_hash and record.get("content_hash") != pointer.content_hash:
+                raise ContentHashMismatchError(
+                    f"Content hash mismatch for version {pointer.version_id}: "
+                    f"expected {pointer.content_hash}, got {record.get('content_hash')}"
+                )
+            result[pointer.field_name] = FieldVersionPayload(
+                version_id=record["version_id"],
+                document_uuid=UUID(record["document_uuid"]),
+                model_label=record["model_label"],
+                field_name=record["field_name"],
+                schema_version=record["schema_version"],
+                block_schema_versions=record.get("block_schema_versions", {}),
+                content_hash=record["content_hash"],
+                payload=record["payload"],
+                created_at=record["created_at"],
+                operation_id=record.get("operation_id", ""),
+                extra_metadata=record.get("extra_metadata", {}),
+            )
+        return result
 
     def purge_document_versions(self, document_uuid: UUID | str) -> int:
         """

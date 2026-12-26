@@ -524,6 +524,8 @@ class BlogPage(CustomBasePage):
             try:
                 store = MongoContentStore()
                 seen_fields = set()
+                batch_pointers = []
+                from external_content.contracts import FieldVersionPointer
                 for item in pointers_list:
                     doc_uuid = UUID(item["document_uuid"])
                     field_name = item["field_name"]
@@ -535,13 +537,19 @@ class BlogPage(CustomBasePage):
                     ):
                         raise InteractiveHTMLUnavailable("外置版本指针不属于当前页面或存在重复字段。")
                     seen_fields.add(field_name)
-
-                    res = store.get_field_version(
-                        document_uuid=doc_uuid,
-                        field_name=field_name,
-                        version_id=version_id,
-                        expected_hash=expected_hash,
+                    batch_pointers.append(
+                        FieldVersionPointer(
+                            document_uuid=doc_uuid,
+                            field_name=field_name,
+                            version_id=version_id,
+                            schema_version=int(item.get("schema_version") or 1),
+                            content_hash=expected_hash,
+                        )
                     )
+                payloads = store.get_field_versions_batch(batch_pointers)
+                for item in pointers_list:
+                    field_name = item["field_name"]
+                    res = payloads[field_name]
                     if field_name in {"intro", "body"}:
                         if not isinstance(res.payload, list):
                             raise InteractiveHTMLUnavailable("无法核对试导草稿的外置正文。")
