@@ -27,6 +27,7 @@ from wagtail.admin.widgets import Button
 from wagtail.models import Page, Site
 
 from myblog.admin_page_links import page_content_links, page_listing_return_url, safe_admin_next_url
+from common.http import parse_bool_flag
 
 from analytics.curation import (
     ConcurrencyConflictError,
@@ -80,9 +81,7 @@ def _parse_int_param(raw: str | None, default: int | None = None) -> int | None:
 
 
 def _parse_bool_param(raw: str | None, default: bool = True) -> bool:
-    if raw is None or not str(raw).strip():
-        return default
-    return str(raw).strip().lower() not in {"0", "false", "no", "off"}
+    return parse_bool_flag(raw, default=default)
 
 
 def _parse_optional_dt(raw: str | None) -> datetime | None:

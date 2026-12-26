@@ -39,10 +39,20 @@ from analytics.tokens import (
     ANALYTICS_COOKIE_NAME,
     verify_visit_token,
 )
+from common.http import no_store_json
 
 logger = logging.getLogger(__name__)
 
 _MAX_PAYLOAD_BYTES = 64 * 1024
+
+
+def _no_store_json(data: dict[str, Any], status: int = 200) -> JsonResponse:
+    return no_store_json(
+        data,
+        status=status,
+        extra_headers={"Cache-Control": "private, no-store"},
+        ensure_ascii=False,
+    )
 
 
 def _parse_json_payload(request) -> dict[str, Any] | None:
@@ -56,12 +66,6 @@ def _parse_json_payload(request) -> dict[str, Any] | None:
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
-
-
-def _no_store_json(data: dict[str, Any], status: int = 200) -> JsonResponse:
-    resp = JsonResponse(data, status=status, json_dumps_params={"ensure_ascii": False})
-    resp["Cache-Control"] = "private, no-store"
-    return resp
 
 
 def _is_same_origin(request) -> bool:

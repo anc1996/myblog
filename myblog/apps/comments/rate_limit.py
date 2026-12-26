@@ -14,7 +14,6 @@ comments.rate_limit
 4. Fail-Closed 熔断：写操作在 Redis 故障时直接返回 503，防止风控失效被刷爆。
 """
 
-import ipaddress
 import re
 import time
 import logging
@@ -24,6 +23,7 @@ from django.core.cache import cache
 from comments.access import get_comment_user_tier
 from comments.sanitizer import has_external_or_http_links
 from identity.challenges import ChallengeServiceUnavailable
+from common.http import get_client_ip
 
 logger = logging.getLogger(__name__)
 
@@ -83,28 +83,6 @@ def _get_redis_client(*, write: bool = True):
 def _resolve_prefix() -> str:
     prefix = getattr(settings, "REDIS_KEY_PREFIX", "") or settings.CACHES.get("default", {}).get("KEY_PREFIX", "myblog")
     return str(prefix or "myblog").strip().rstrip(":") or "myblog"
-
-
-def get_client_ip(request) -> str:
-    """
-    安全解析客户端 IP（防止 X-Forwarded-For 左端伪造绕过）：
-    仅当直接来源为受信反向代理时解析 X-Forwarded-For，且从右向左跳过受信代理 IP，
-    取第一个合法的非代理客户端 IP。
-    """
-    trusted_proxies = set(getattr(settings, "TRUSTED_PROXIES", ["127.0.0.1", "192.168.20.5"]))
-    remote_addr = (request.META.get("REMOTE_ADDR") or "127.0.0.1").strip()
-    if remote_addr in trusted_proxies:
-        x_forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-        if x_forwarded:
-            candidates = [part.strip() for part in x_forwarded.split(",") if part.strip()]
-            for candidate in reversed(candidates):
-                if candidate in trusted_proxies:
-                    continue
-                try:
-                    return str(ipaddress.ip_address(candidate))
-                except ValueError:
-                    continue
-    return remote_addr
 
 
 def _resolve_rate_limits(tier: str, action: str) -> tuple[int, int, int]:

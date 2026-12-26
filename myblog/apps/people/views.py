@@ -16,20 +16,14 @@ from django.utils.html import escape
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET
 
+from common.http import no_store_json
+from discovery.listing_response import is_fragment_request as _is_fragment_request
 from people.services import (
     get_author_detail_data,
     get_author_directory_data,
     get_author_lookup_data,
     resolve_author_for_detail,
 )
-
-
-def _is_fragment_request(request) -> bool:
-    return bool(
-        request.headers.get("X-Listing-Response") == "fragment-v1"
-        or request.headers.get("X-Requested-With") == "XMLHttpRequest"
-        or request.GET.get("format") == "partial"
-    )
 
 
 def _check_lookup_rate_limit(request) -> bool:
@@ -68,14 +62,16 @@ def author_directory_view(request):
             ctx,
             request=request,
         )
-        resp = JsonResponse({
-            "html": html,
-            "canonical_url": ctx["canonical_url"],
-            "full_url": ctx["full_url"],
-            "total_count": ctx["filtered_count"],
-            "cursor_reset": False,
-        })
-        resp["Cache-Control"] = "no-store"
+        resp = no_store_json(
+            {
+                "html": html,
+                "canonical_url": ctx["canonical_url"],
+                "full_url": ctx["full_url"],
+                "total_count": ctx["filtered_count"],
+                "cursor_reset": False,
+            },
+            ensure_ascii=True,
+        )
     else:
         resp = TemplateResponse(request, "people/author_directory.html", ctx)
 
@@ -94,9 +90,7 @@ def author_lookup_view(request):
             status=429,
         )
     data = get_author_lookup_data(request, limit=20)
-    resp = JsonResponse(data, status=200)
-    resp["Cache-Control"] = "no-store"
-    return resp
+    return no_store_json(data, status=200, ensure_ascii=True)
 
 
 @require_GET
@@ -122,7 +116,11 @@ def author_detail_view(request, slug: str):
         }
         if is_ajax:
             html = render_to_string("people/partials/_author_missing_inner.html", missing_ctx, request=request)
-            resp = JsonResponse({"html": html, "mode": "missing", "canonical_url": reverse("people:author_directory")}, status=404)
+            resp = no_store_json(
+                {"html": html, "mode": "missing", "canonical_url": reverse("people:author_directory")},
+                status=404,
+                ensure_ascii=True,
+            )
         else:
             resp = TemplateResponse(request, "people/author_missing.html", missing_ctx, status=404)
         resp["Vary"] = "X-Listing-Response"
@@ -136,17 +134,18 @@ def author_detail_view(request, slug: str):
     if is_ajax:
         if http_status == 400 and "items" not in ctx:
             safe_err = escape(ctx.get("error_message", "参数错误"))
-            resp = JsonResponse(
+            resp = no_store_json(
                 {
                     "html": f'<div class="ui-alert ui-alert-warning" role="alert"><div class="ui-alert-body">{safe_err}</div></div>',
                     "error_message": ctx.get("error_message", "参数错误"),
                     "canonical_url": ctx["canonical_url"],
                 },
                 status=400,
+                ensure_ascii=True,
             )
         else:
             html = render_to_string("people/partials/_author_results.html", ctx, request=request)
-            resp = JsonResponse(
+            resp = no_store_json(
                 {
                     "html": html,
                     "canonical_url": ctx["canonical_url"],
@@ -159,8 +158,8 @@ def author_detail_view(request, slug: str):
                     "active_filters": ctx["active_filters"],
                 },
                 status=http_status,
+                ensure_ascii=True,
             )
-        resp["Cache-Control"] = "no-store"
     else:
         if http_status == 400 and "items" not in ctx:
             resp = TemplateResponse(request, "people/author_detail.html", ctx, status=400)

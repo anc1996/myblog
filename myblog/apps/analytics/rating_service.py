@@ -16,7 +16,6 @@ from __future__ import annotations
 
 from datetime import timedelta
 import hashlib
-import ipaddress
 import json
 import logging
 import time
@@ -39,6 +38,7 @@ from analytics.models import (
 )
 from analytics.tokens import network_hmac, verify_reading_proof
 from content_lifecycle.public_access import get_public_blocked_page_ids
+from common.http import get_client_ip as _get_client_ip
 from people.attribution import (
     extract_raw_author_refs_from_page,
     extract_raw_author_refs_from_revision_content,
@@ -145,24 +145,6 @@ def _get_redis_client(*, write: bool = True):
 def _resolve_prefix() -> str:
     prefix = getattr(settings, "REDIS_KEY_PREFIX", "") or settings.CACHES.get("default", {}).get("KEY_PREFIX", "myblog")
     return str(prefix or "myblog").strip().rstrip(":") or "myblog"
-
-
-def _get_client_ip(request) -> str:
-    """仅在直接来源属于受信代理时从右向左解析 X-Forwarded-For，防止伪造源 IP。"""
-    trusted_proxies = set(getattr(settings, "TRUSTED_PROXIES", ["127.0.0.1", "192.168.20.5"]))
-    remote_addr = (request.META.get("REMOTE_ADDR") or "127.0.0.1").strip()
-    if remote_addr in trusted_proxies:
-        x_forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-        if x_forwarded:
-            candidates = [part.strip() for part in x_forwarded.split(",") if part.strip()]
-            for candidate in reversed(candidates):
-                if candidate in trusted_proxies:
-                    continue
-                try:
-                    return str(ipaddress.ip_address(candidate))
-                except ValueError:
-                    continue
-    return remote_addr
 
 
 def check_rating_rate_limit(

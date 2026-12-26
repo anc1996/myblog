@@ -14,16 +14,17 @@ from captcha.service import (
 )
 from identity.challenges import ChallengeServiceUnavailable, ChallengeVerificationError
 from identity.credentials import RateLimitExceeded
+from common.http import no_store_json
 
 
 def _no_store_json(data: dict, status: int = 200, extra_headers: dict | None = None) -> JsonResponse:
-    resp = JsonResponse(data, status=status, json_dumps_params={"ensure_ascii": False})
-    resp["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-    resp["Pragma"] = "no-cache"
+    headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+    }
     if extra_headers:
-        for k, v in extra_headers.items():
-            resp[k] = v
-    return resp
+        headers.update(extra_headers)
+    return no_store_json(data, status=status, extra_headers=headers, ensure_ascii=False)
 
 
 @never_cache

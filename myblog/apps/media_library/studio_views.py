@@ -61,6 +61,7 @@ from media_library.subtitles import (
     get_subtitle_max_upload_bytes,
     set_default_subtitle_track,
 )
+from common.http import no_store_json
 
 _MIB = 1024 * 1024
 _GIB = 1024 * 1024 * 1024
@@ -68,9 +69,12 @@ _PAGE_SIZE = 24
 
 
 def _no_store_json(payload: dict[str, Any], status: int = 200) -> JsonResponse:
-    resp = JsonResponse(payload, status=status)
-    resp["Cache-Control"] = "private, no-store"
-    return resp
+    return no_store_json(
+        payload,
+        status=status,
+        extra_headers={"Cache-Control": "private, no-store"},
+        ensure_ascii=True,
+    )
 
 
 def _format_duration_label(seconds: int | None) -> str:

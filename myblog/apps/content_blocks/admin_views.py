@@ -38,6 +38,7 @@ from content_blocks.blocks.interactive_html import (
     interactive_html_public_enabled,
     is_interactive_html_superuser,
 )
+from common.http import no_store_json
 from media_library.access import check_media_access
 from media_library.models import VisibilityChoices
 
@@ -49,15 +50,16 @@ def _error_json(code: str, message: str, status: int, details=None) -> JsonRespo
     payload = {"ok": False, "error": {"code": code, "message": message}}
     if details:
         payload["error"]["details"] = details
-    resp = JsonResponse(payload, status=status)
-    resp["Cache-Control"] = "no-store, private"
-    return resp
+    return _no_store_json(payload, status=status)
 
 
 def _no_store_json(payload: dict, status: int = 200) -> JsonResponse:
-    resp = JsonResponse(payload, status=status)
-    resp["Cache-Control"] = "no-store, private"
-    return resp
+    return no_store_json(
+        payload,
+        status=status,
+        extra_headers={"Cache-Control": "no-store, private"},
+        ensure_ascii=True,
+    )
 
 
 def _resolve_upload_collection(user, model_cls=None):

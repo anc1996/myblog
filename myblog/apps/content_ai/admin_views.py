@@ -45,6 +45,7 @@ from .vision import (
     authorize_library_image_annotation,
     authorize_page_block_image_access,
 )
+from common.http import parse_bool_flag
 from .writing import (
     OUTLINE_STYLES,
     REWRITE_ACTIONS,
@@ -75,20 +76,7 @@ def _parse_int_param(raw: Any) -> int | None:
 
 
 def _parse_bool_flag(raw: Any, *, default: bool = False) -> bool:
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, (int, float)):
-        return bool(raw)
-    text = str(raw).strip().lower()
-    if not text:
-        return default
-    if text in {"1", "true", "yes", "on"}:
-        return True
-    if text in {"0", "false", "no", "off"}:
-        return False
-    return default
+    return parse_bool_flag(raw, default=default)
 
 
 def _serialize_runtime_status(runtime_cfg) -> dict[str, Any]:

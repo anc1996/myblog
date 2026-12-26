@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover - 仅当环境未安装 httpcore 时回�
     _HTTPCORE_SYNC_BACKEND_BASE = object
 
 from .errors import LLMProviderError
+from common.http import parse_bool_flag
 
 _CURRENT_REQUEST_SCHEME: ContextVar[str | None] = ContextVar("content_ai_current_request_scheme", default=None)
 DEFAULT_STREAM_CHUNK_SIZE = 16384
@@ -52,9 +53,7 @@ _PERMANENTLY_BLOCKED_NETS = (
 
 
 def _parse_bool_flag(raw: Any) -> bool:
-    if isinstance(raw, bool):
-        return raw
-    return str(raw or "").strip().lower() in {"1", "true", "yes", "on"}
+    return parse_bool_flag(raw, default=False)
 
 
 def _resolve_allow_private_endpoints(override: bool | None) -> bool:

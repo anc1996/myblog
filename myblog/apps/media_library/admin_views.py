@@ -45,12 +45,16 @@ from media_library.subtitles import (
     get_subtitle_max_upload_bytes,
     set_default_subtitle_track,
 )
+from common.http import no_store_json
 
 
 def _no_store_json(payload: dict, status: int = 200) -> JsonResponse:
-    resp = JsonResponse(payload, status=status)
-    resp["Cache-Control"] = "no-store, private"
-    return resp
+    return no_store_json(
+        payload,
+        status=status,
+        extra_headers={"Cache-Control": "no-store, private"},
+        ensure_ascii=True,
+    )
 
 
 @require_admin_access
