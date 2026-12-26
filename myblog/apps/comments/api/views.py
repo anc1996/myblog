@@ -96,8 +96,10 @@ def _rate_limit_error_response(retry_after: int, err_code: str) -> JsonResponse:
 @require_http_methods(["GET"])
 def comments_csrf_api(request):
     """为匿名可缓存详情页按需签发评论 CSRF token（响应禁止任何共享缓存）。"""
-    response = _cors_json_response({"csrf_token": get_token(request)}, no_store=True)
+    response = JsonResponse({"csrf_token": get_token(request)}, json_dumps_params={"ensure_ascii": False})
     response["Cache-Control"] = "private, no-store"
+    response["Pragma"] = "no-cache"
+    response["Vary"] = "Cookie"
     return response
 
 

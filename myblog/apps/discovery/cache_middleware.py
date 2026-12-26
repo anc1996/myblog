@@ -29,7 +29,9 @@ _RENDERER_VERSION = "p3a-v1"
 _PAGE_CACHE_NONCE_KEY = "myblog:html:v1:nonce"
 _PAGE_CACHE_LOCK = Lock()
 _PAGE_CACHE_LOCAL_GEN = 1
-_PAGE_CACHE_CONTEXT: dict[str, tuple[int, str, int]] = {}
+_PAGE_CACHE_CONTEXT_TTL_S = 10.0
+# raw_host -> (local_gen, fetched_at_monotonic, site_id, access_token, content_epoch)
+_PAGE_CACHE_CONTEXT: dict[str, tuple[int, float, int, str, int]] = {}
 _LOCK_LEASE_MS = 5000
 _LOCK_RETRY_COUNT = 3
 _LOCK_RETRY_SLEEP_S = 0.04
@@ -43,6 +45,7 @@ _BYPASS_PATH_PREFIXES = (
     "/media-gateway/",
     "/avatar-gateway/",
     "/code-runner/",
+    "/documents/",
     "/reading/",
     "/comments/",
     "/_util/",
@@ -182,10 +185,19 @@ def _build_cache_key(request) -> str | None:
     if not redis_nonce:
         return None
     raw_host = (request.get_host() or "").strip().lower()
+    now_mono = time.monotonic()
     with _PAGE_CACHE_LOCK:
         local_gen = _PAGE_CACHE_LOCAL_GEN
-        context = _PAGE_CACHE_CONTEXT.get(raw_host)
-    if context is None:
+        cached_ctx = _PAGE_CACHE_CONTEXT.get(raw_host)
+        if (
+            cached_ctx is not None
+            and cached_ctx[0] == local_gen
+            and (now_mono - cached_ctx[1]) < _PAGE_CACHE_CONTEXT_TTL_S
+        ):
+            site_id, access_token, content_epoch = cached_ctx[2], cached_ctx[3], cached_ctx[4]
+        else:
+            site_id = None
+    if site_id is None:
         site = resolve_public_site_for_request(request)
         if site is None:
             return None
@@ -193,15 +205,21 @@ def _build_cache_key(request) -> str | None:
         if not access_token:
             return None
         content_epoch = ContentDiscoveryEpoch.get_current_epoch_readonly()
-        context = (int(site.id), str(access_token), int(content_epoch))
+        site_id = int(site.id)
+        access_token = str(access_token)
+        content_epoch = int(content_epoch)
+        fetched_at = time.monotonic()
         with _PAGE_CACHE_LOCK:
-            _PAGE_CACHE_CONTEXT[raw_host] = context
-    site_id, access_token, content_epoch = context
+            # 仅在代次未变化时写回，避免并发失效后回填陈旧上下文
+            if _PAGE_CACHE_LOCAL_GEN == local_gen:
+                _PAGE_CACHE_CONTEXT[raw_host] = (local_gen, fetched_at, site_id, access_token, content_epoch)
     host_key = quote(raw_host, safe="")
-    path_key = quote(request.path or "/", safe="")
+    # 对路径做定长哈希，避免超长中文百分号编码路径触发 Django CacheKeyWarning (>250 字节)
+    path_key = hashlib.sha256((request.path or "/").encode("utf-8")).hexdigest()[:32]
+    scheme = (getattr(request, "scheme", "http") or "http").strip().lower()
     query_hash = _normalized_query_hash(request)
     return (
-        f"myblog:html:v1:h{host_key}:s{site_id}:p{path_key}:"
+        f"myblog:html:v1:sc{scheme}:h{host_key}:s{site_id}:p{path_key}:"
         f"a{access_token}:e{content_epoch}:n{redis_nonce}:g{local_gen}:"
         f"q{query_hash}:r{_RENDERER_VERSION}"
     )
@@ -245,6 +263,10 @@ def _response_from_cached(payload: dict, *, method: str) -> HttpResponse:
         resp[header_name] = header_val
     resp["X-Page-Cache"] = "HIT"
     resp["X-Anon-Cacheable"] = "1"
+    expires_at = payload.get("expires_at")
+    if isinstance(expires_at, (int, float)):
+        remaining = max(0, int(expires_at - time.time()))
+        resp["X-Accel-Expires"] = str(remaining)
     return resp
 
 
@@ -309,6 +331,7 @@ class AnonymousPageCacheMiddleware:
                     "body": response.content,
                     "content_type": response.get("Content-Type", "text/html; charset=utf-8"),
                     "headers": keep_headers,
+                    "expires_at": time.time() + ttl,
                 }
                 try:
                     cache.set(cache_key, payload, timeout=ttl)

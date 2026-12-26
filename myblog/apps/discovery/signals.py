@@ -75,7 +75,6 @@ def on_page_published(sender, instance, **kwargs):
     page_id = getattr(instance, "id", None)
     rev_id = getattr(instance, "live_revision_id", None)
     _try_bump_public_access_epoch()
-    _try_schedule_nginx_purge("page_published")
     event = OutboxEvent.objects.create(
         event_type="page.published",
         page_id=page_id,
@@ -107,7 +106,6 @@ def on_page_unpublished(sender, instance, **kwargs):
 
     page_id = getattr(instance, "id", None)
     _try_bump_public_access_epoch()
-    _try_schedule_nginx_purge("page_unpublished")
     try:
         unpublish_page_discovery(instance.id)
     except Exception as exc:
@@ -127,7 +125,6 @@ def on_page_unpublished(sender, instance, **kwargs):
 def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=None, **kwargs):
     """同步移动前后父页下受影响的兄弟分支，不重新投影正文。"""
     _try_bump_public_access_epoch()
-    _try_schedule_nginx_purge("page_moved")
     source_id = getattr(parent_page_before, "pk", None)
     destination_id = getattr(parent_page_after, "pk", None)
     try:
@@ -144,7 +141,6 @@ def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=N
 def on_page_slug_changed(sender, instance, **kwargs):
     """页面 slug 发生变更：同步子树 URL 与元数据 (B-02)"""
     _try_bump_public_access_epoch()
-    _try_schedule_nginx_purge("page_slug_changed")
     try:
         sync_subtree_tree_metadata(instance)
     except Exception as exc:
@@ -157,7 +153,6 @@ def on_view_restriction_changed(sender, instance, **kwargs):
     try:
         _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
-        _try_schedule_nginx_purge("page_view_restriction_changed")
         _sync_restriction_affected_archives(instance)
     except Exception as exc:
         logger.exception("Failed to increment epoch on PageViewRestriction mutation: %s", exc)
@@ -170,7 +165,6 @@ def on_view_restriction_groups_changed(sender, instance, action, **kwargs):
         try:
             _try_bump_public_access_epoch()
             ContentDiscoveryEpoch.increment_epoch()
-            _try_schedule_nginx_purge("page_view_restriction_groups_changed")
             _sync_restriction_affected_archives(instance)
         except Exception as exc:
             logger.exception("Failed to increment epoch on PageViewRestriction groups change: %s", exc)
@@ -192,7 +186,6 @@ def on_site_changed(sender, instance, **kwargs):
     try:
         _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
-        _try_schedule_nginx_purge("site_changed")
     except Exception as exc:
         logger.exception("Failed to increment epoch on Site mutation: %s", exc)
 
@@ -236,7 +229,6 @@ def on_page_deleted(sender, instance, **kwargs):
         return
     try:
         _try_bump_public_access_epoch()
-        _try_schedule_nginx_purge("page_deleted")
     except Exception as exc:
         logger.exception("Failed to bump public access epoch on page delete: %s", exc)
 
@@ -248,9 +240,25 @@ def on_alias_page_created(sender, instance, created=False, **kwargs):
         return
     try:
         _try_bump_public_access_epoch()
-        _try_schedule_nginx_purge("alias_page_created")
     except Exception as exc:
         logger.exception("Failed to bump public access epoch on alias create: %s", exc)
+
+
+# 监听评论全局/单页开关变更，驱动匿名整页微缓存即时失效
+try:
+    from comments.models import CommunitySettings, PageCommentSettings
+
+    @receiver([post_save, post_delete], sender=CommunitySettings)
+    @receiver([post_save, post_delete], sender=PageCommentSettings)
+    def on_comment_settings_changed(sender, instance, **kwargs):
+        try:
+            from discovery.cache_middleware import bump_page_cache_nonce
+            bump_page_cache_nonce()
+            _try_schedule_nginx_purge("comment_settings_changed")
+        except Exception as exc:
+            logger.warning("Failed to invalidate page cache on comment settings change: %s", exc)
+except Exception:
+    pass
 
 _REGISTERED_EPOCH_DIM_MODELS: set[type] = set()
 

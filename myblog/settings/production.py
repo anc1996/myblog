@@ -91,6 +91,13 @@ SILENCED_SYSTEM_CHECKS = [*globals().get("SILENCED_SYSTEM_CHECKS", []), "securit
 # 默认关闭（由 Django 网关走受控 Range/FileResponse）；仅在完成内部 S3 SigV4 签名代理并实测（第 5 步）后显式设为 1 开启
 USE_X_ACCEL_REDIRECT = _parse_bool(_prod_env("USE_X_ACCEL_REDIRECT"), False)
 
+# Phase 3 匿名整页微缓存与受控 Nginx purge 开关（支持写入 .env.production，进程环境优先）
+MYBLOG_ANON_PAGE_CACHE_ENABLED = _parse_bool(_prod_env("MYBLOG_ANON_PAGE_CACHE_ENABLED"), False)
+MYBLOG_ANON_PAGE_CACHE_TTL = int(_prod_env("MYBLOG_ANON_PAGE_CACHE_TTL", "60") or "60")
+MYBLOG_NGINX_PURGE_URL = _prod_env("MYBLOG_NGINX_PURGE_URL")
+MYBLOG_NGINX_PURGE_TOKEN = _prod_env("MYBLOG_NGINX_PURGE_TOKEN")
+MYBLOG_NGINX_PURGE_TIMEOUT = float(_prod_env("MYBLOG_NGINX_PURGE_TIMEOUT", "1.5") or "1.5")
+
 # PostgreSQL 持久连接与健康检查
 _conn_max_age = int(_prod_env("POSTGRES_CONN_MAX_AGE", "60"))
 _default_db_cfg = {**DATABASES["default"], "CONN_MAX_AGE": _conn_max_age}

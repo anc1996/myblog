@@ -147,13 +147,12 @@ server {
 
         # Phase 3C：仅缓存 Django 明确标记可缓存（X-Anon-Cacheable: 1）的匿名 200 HTML
         proxy_cache myblog_anon;
-        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_key "$scheme$http_host$request_uri";
         proxy_cache_lock on;
         proxy_cache_lock_timeout 5s;
         proxy_cache_valid 200 60s;
         proxy_cache_bypass $myblog_cache_bypass;
         proxy_no_cache $myblog_cache_bypass $myblog_no_cache_hdr $upstream_http_set_cookie;
-        proxy_cache_use_stale error timeout updating http_500 http_502 http_503;
         # Nginx 默认尊重上游 X-Accel-Expires；不要配置 proxy_ignore_headers X-Accel-Expires。
         add_header X-Nginx-Cache $upstream_cache_status always;
     }

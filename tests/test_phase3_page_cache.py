@@ -72,6 +72,13 @@ class Phase3PublicEndpointTests(Phase3PageFixtureMixin, TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertRegex(response.json()["csrf_token"], r"^[A-Za-z0-9]+$")
         self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(response["Pragma"], "no-cache")
+        self.assertNotIn("Access-Control-Allow-Origin", response.headers)
+
+    def test_public_stats_rejects_non_detail_index_page(self):
+        resp = self.client.get(reverse("api_v1:analytics:public_stats", args=[self.blog_index.id]))
+        self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp["Cache-Control"], "private, no-store")
 
     def test_public_stats_reuses_public_qualification_and_fail_closed_404(self):
         today = date(2026, 12, 26)
@@ -143,6 +150,64 @@ class AnonymousPageCacheTests(Phase3PageFixtureMixin, TestCase):
         self.assertEqual(second.status_code, 200)
         self.assertEqual(second["X-Page-Cache"], "HIT")
         self.assertEqual(len(queries), 0)
+        self.assertIn("X-Accel-Expires", second.headers)
+        self.assertGreaterEqual(int(second["X-Accel-Expires"]), 0)
+
+    def test_documents_prefix_is_bypassed(self):
+        resp = self.client.get("/documents/1/sample.pdf")
+        self.assertEqual(resp["X-Page-Cache"], "BYPASS")
+
+    def test_comment_settings_change_invalidates_page_cache(self):
+        from comments.models import PageCommentSettings
+        from discovery.cache_middleware import _PAGE_CACHE_NONCE_KEY
+
+        cache.set(_PAGE_CACHE_NONCE_KEY, "before-comment-change", timeout=None)
+        with self.captureOnCommitCallbacks(execute=True):
+            PageCommentSettings.objects.update_or_create(
+                page=self.page,
+                defaults={"allow_comments": False, "allow_guest_comments": False},
+            )
+        self.assertNotEqual(cache.get(_PAGE_CACHE_NONCE_KEY), "before-comment-change")
+
+    def test_single_publish_schedules_single_nginx_purge(self):
+        from content_lifecycle.public_access import bump_public_access_epoch
+
+        with override_settings(
+            MYBLOG_NGINX_PURGE_URL="http://127.0.0.1:1/internal-purge/",
+            MYBLOG_NGINX_PURGE_TOKEN="test-token",
+        ):
+            with patch("discovery.signals.schedule_nginx_cache_purge") as sig_purge, patch(
+                "content_lifecycle.cache_purge.request.urlopen"
+            ) as urlopen:
+                with self.captureOnCommitCallbacks(execute=True):
+                    from wagtail.signals import page_published
+
+                    page_published.send(sender=type(self.page), instance=self.page)
+                self.assertEqual(sig_purge.call_count, 0)
+                self.assertEqual(urlopen.call_count, 1)
+                _ = bump_public_access_epoch
+
+    def test_cache_key_includes_scheme(self):
+        from discovery.cache_middleware import _build_cache_key
+
+        http_req = RequestFactory().get("/", secure=False, HTTP_HOST="testserver")
+        https_req = RequestFactory().get("/", secure=True, HTTP_HOST="testserver")
+        http_key = _build_cache_key(http_req)
+        https_key = _build_cache_key(https_req)
+        self.assertIsNotNone(http_key)
+        self.assertIsNotNone(https_key)
+        self.assertNotEqual(http_key, https_key)
+        self.assertIn(":schttp:", http_key)
+        self.assertIn(":schttps:", https_key)
+
+    def test_long_unicode_path_key_stays_under_250_chars(self):
+        from discovery.cache_middleware import _build_cache_key
+
+        long_path = "/公文材料/法律法规/" + ("机构编制监督检查工作办法" * 6) + "/"
+        req = RequestFactory().get(long_path, HTTP_HOST="testserver")
+        key = _build_cache_key(req)
+        self.assertIsNotNone(key)
+        self.assertLess(len(key), 250)
 
     def test_strict_bypass_conditions_never_read_or_write_page_cache(self):
         self.assertEqual(self.client.post(self.home.url).headers["X-Page-Cache"], "BYPASS")

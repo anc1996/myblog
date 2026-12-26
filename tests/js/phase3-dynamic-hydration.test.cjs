@@ -849,3 +849,70 @@ test("analytics-tracker.js hydratePublicPvStats deduplicates URLs, updates via t
     assert.equal(networkErrPill.textSpan.textContent, "累计阅读 — · 今日 —");
     assert.equal(networkErrPill.pill.hidden, false);
 });
+
+test("captcha_widget hydrates CSRF token on cold anonymous page before issuing challenge", async () => {
+    const captchaSrc = fs.readFileSync(
+        path.join(ROOT, "myblog", "static", "captcha", "js", "captcha_widget.js"),
+        "utf8"
+    );
+    const calls = [];
+    const imgEl = { src: "", hidden: true, addEventListener: () => {}, getAttribute: function (k) { return k === "src" ? this.src : null; } };
+    const idInput = { value: "" };
+    const codeInput = { value: "" };
+    const refreshBtn = { disabled: false, addEventListener: () => {} };
+    const statusEl = { textContent: "" };
+    const root = {
+        dataset: {},
+        getAttribute: (k) => {
+            if (k === "data-issue-url") return "/api/v1/captcha/challenges/";
+            if (k === "data-csrf-url") return "/api/v1/comments/csrf/";
+            if (k === "data-captcha-scope") return "comment_guest";
+            if (k === "data-defer-load") return "false";
+            return null;
+        },
+        closest: () => null,
+        querySelector: (sel) => {
+            if (sel === ".js-captcha-image") return imgEl;
+            if (sel === 'input[name="captcha_id"]') return idInput;
+            if (sel === 'input[name="captcha_code"]') return codeInput;
+            if (sel === ".js-captcha-refresh") return refreshBtn;
+            if (sel === ".js-captcha-status") return statusEl;
+            return null;
+        },
+    };
+    const listeners = {};
+    const window = {};
+    const document = {
+        cookie: "",
+        querySelectorAll: (sel) => (sel === ".js-captcha-widget" ? [root] : []),
+        addEventListener: (name, fn) => { listeners[name] = fn; },
+    };
+    const fetch = async (url, opts) => {
+        calls.push({ url, opts });
+        if (url === "/api/v1/comments/csrf/") {
+            document.cookie = "csrftoken=hydrated-csrf-token";
+            return { ok: true, json: async () => ({ csrf_token: "hydrated-csrf-token" }) };
+        }
+        if (url === "/api/v1/captcha/challenges/") {
+            assert.equal(opts.headers["X-CSRFToken"], "hydrated-csrf-token");
+            return {
+                ok: true,
+                json: async () => ({
+                    status: "success",
+                    captcha_id: "cap-123",
+                    image_data_url: "data:image/png;base64,abc",
+                }),
+            };
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+    };
+    vm.runInNewContext(captchaSrc, { window, document, fetch, Promise, console });
+    assert.equal(typeof listeners.DOMContentLoaded, "function");
+    listeners.DOMContentLoaded();
+    await flushMicrotasks();
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url, "/api/v1/comments/csrf/");
+    assert.equal(calls[1].url, "/api/v1/captcha/challenges/");
+    assert.equal(idInput.value, "cap-123");
+    assert.equal(imgEl.hidden, false);
+});

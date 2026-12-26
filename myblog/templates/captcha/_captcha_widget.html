@@ -2,7 +2,8 @@
 <div class="identity-captcha-box js-captcha-widget"
      data-captcha-scope="{{ captcha_scope }}"
      data-defer-load="{% if captcha_defer_load %}true{% else %}false{% endif %}"
-     data-issue-url="{% url 'api_v1:captcha_challenge_issue' %}">
+     data-issue-url="{% url 'api_v1:captcha_challenge_issue' %}"
+     data-csrf-url="{% url 'api_v1:comments_csrf' %}">
   {% if use_visual_captcha or captcha_payload %}
     <input type="hidden" name="captcha_id" id="{% if form %}{{ form.captcha_id.id_for_label }}{% else %}id_captcha_id_{{ captcha_scope }}{% endif %}" value="{{ captcha_payload.captcha_id|default:'' }}">
     <div class="captcha-widget-row">

@@ -296,6 +296,7 @@ def public_page_stats_view(request, page_id: int):
     from django.db import DatabaseError
     from django.db.models import Sum
     from analytics.models import PageAnalyticsDaily, PageAnalyticsTotal
+    from analytics.collector import resolve_page_analytics_spec
     from analytics.templatetags.analytics_tags import (
         _format_compact_pv,
         _get_analytics_settings_cached,
@@ -318,6 +319,15 @@ def public_page_stats_view(request, page_id: int):
             .first()
         )
         if page is None or not page.live_revision_id:
+            return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
+        try:
+            target_page = page.specific
+        except Exception:
+            return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
+        if getattr(target_page, "is_recycled", False):
+            return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
+        caps, _ = resolve_page_analytics_spec(target_page)
+        if caps is None or caps.kind != "detail":
             return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
         if page.id in get_public_blocked_page_ids([(page.id, page.path)], site=site, request=request):
             return _no_store_json({"enabled": False, "error": "not_found"}, status=404)

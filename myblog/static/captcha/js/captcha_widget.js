@@ -10,6 +10,43 @@
         return match ? decodeURIComponent(match[1]) : "";
     }
 
+    var csrfHydratePromise = null;
+
+    async function ensureCsrfToken(root, form) {
+        var existing = getCsrfToken(form);
+        if (existing) {
+            return existing;
+        }
+        var csrfUrl = (root && root.getAttribute("data-csrf-url")) || "";
+        if (!csrfUrl) {
+            var section = root && root.closest ? root.closest("[data-csrf-url]") : null;
+            csrfUrl = (section && section.getAttribute("data-csrf-url")) || "";
+        }
+        if (!csrfUrl) {
+            return "";
+        }
+        if (csrfHydratePromise) {
+            return csrfHydratePromise;
+        }
+        csrfHydratePromise = fetch(csrfUrl, { credentials: "same-origin" })
+            .then(function (resp) {
+                return resp.ok ? resp.json().catch(function () { return {}; }) : {};
+            })
+            .then(function (data) {
+                var raw = data && typeof data.csrf_token === "string"
+                    ? data.csrf_token
+                    : (data && data.data && typeof data.data.csrf_token === "string" ? data.data.csrf_token : "");
+                return raw ? raw.trim() : "";
+            })
+            .catch(function () {
+                return "";
+            })
+            .finally(function () {
+                csrfHydratePromise = null;
+            });
+        return csrfHydratePromise;
+    }
+
     function initCaptchaWidget(root) {
         if (!root || root.dataset.captchaBound === "1") {
             return;
@@ -41,12 +78,16 @@
                 statusEl.textContent = "正在刷新验证码...";
             }
             try {
+                var csrfToken = await ensureCsrfToken(root, form);
+                if (seq !== latestSeq) {
+                    return; // 丢弃迟到的旧响应
+                }
                 var resp = await fetch(issueUrl, {
                     method: "POST",
                     credentials: "same-origin",
                     headers: {
                         "Content-Type": "application/json",
-                        "X-CSRFToken": getCsrfToken(form),
+                        "X-CSRFToken": csrfToken,
                         "X-Requested-With": "XMLHttpRequest"
                     },
                     body: JSON.stringify({
