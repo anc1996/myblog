@@ -300,6 +300,9 @@ test("runtime JS performance & vendor URL injection static contracts hold", () =
     const hljsSrc = fs.readFileSync(path.join(ROOT, "myblog/apps/content_blocks/static/content_blocks/js/code-highlighting.js"), "utf8");
     assert.match(hljsSrc, /data-hljs-core-url/);
     assert.match(hljsSrc, /data-hljs-lang-base-url/);
+    assert.match(hljsSrc, /NON_HLJS_LANGUAGES/);
+    assert.match(hljsSrc, /"mermaid"/);
+    assert.match(hljsSrc, /NON_HLJS_LANGUAGES\.has\(language\)/);
 
     const runnerSrc = fs.readFileSync(path.join(ROOT, "myblog/apps/content_blocks/static/content_blocks/js/code-runner-engine.js"), "utf8");
     assert.match(runnerSrc, /data-ace-base-url/);
@@ -309,4 +312,79 @@ test("runtime JS performance & vendor URL injection static contracts hold", () =
 
     const mmdSrc = fs.readFileSync(path.join(ROOT, "myblog/apps/content_blocks/static/content_blocks/js/mermaid-renderer.js"), "utf8");
     assert.match(mmdSrc, /data-mermaid-url/);
+});
+
+test("code-highlighting.js skips non-hljs language packs like mermaid while keeping real language loads", async () => {
+    const hljsSrc = fs.readFileSync(path.join(ROOT, "myblog/apps/content_blocks/static/content_blocks/js/code-highlighting.js"), "utf8");
+    const appendedSrcs = [];
+    const makeEl = (tag) => {
+        const attrs = new Map();
+        const classes = new Set();
+        const el = {
+            tagName: tag.toUpperCase(),
+            className: "",
+            textContent: "",
+            innerHTML: "",
+            children: [],
+            parentNode: null,
+            parentElement: null,
+            classList: {
+                add: (...names) => names.forEach((n) => classes.add(n)),
+                contains: (n) => classes.has(n),
+                toggle: (n) => (classes.has(n) ? (classes.delete(n), false) : (classes.add(n), true)),
+            },
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            hasAttribute: (k) => attrs.has(k),
+            closest: () => null,
+            querySelector: () => null,
+            append: (...nodes) => { el.children.push(...nodes); },
+            appendChild: (node) => { el.children.push(node); },
+            prepend: (node) => { el.children.unshift(node); },
+            insertBefore: (node) => { el.children.push(node); },
+            insertAdjacentElement: () => {},
+            addEventListener: () => {},
+        };
+        return el;
+    };
+    const makeCodeNode = (lang, text) => {
+        const pre = makeEl("pre");
+        const code = makeEl("code");
+        code.className = `language-${lang}`;
+        code.textContent = text;
+        code.parentElement = pre;
+        code.parentNode = pre;
+        pre.parentNode = makeEl("div");
+        return code;
+    };
+    const mermaidCode = makeCodeNode("mermaid", "graph TD; A-->B;");
+    const pythonCode = makeCodeNode("python", "print(1)");
+    const autoCalls = [];
+    const window = {
+        hljs: {
+            getLanguage: (l) => (l === "python" ? {} : null),
+            highlight: (txt, opts) => ({ value: `[${opts.language}]${txt}` }),
+            highlightAuto: (txt) => { autoCalls.push(txt); return { value: `[auto]${txt}` }; },
+        },
+    };
+    const document = {
+        readyState: "complete",
+        currentScript: null,
+        head: {
+            appendChild: (script) => {
+                appendedSrcs.push(script.src);
+                if (typeof script.onload === "function") script.onload();
+            },
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [mermaidCode, pythonCode],
+        createElement: makeEl,
+        addEventListener: () => {},
+    };
+    vm.runInNewContext(hljsSrc, { window, document, Promise, Set, Map, console });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(appendedSrcs.some((s) => s.includes("mermaid.min.js")), false);
+    assert.equal(autoCalls.length, 1);
+    assert.equal(mermaidCode.innerHTML, "[auto]graph TD; A-->B;");
+    assert.equal(pythonCode.innerHTML, "[python]print(1)");
 });

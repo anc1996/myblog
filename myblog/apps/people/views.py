@@ -55,7 +55,6 @@ def _ensure_author_discovery_enabled():
         raise Http404("Author discovery is disabled.")
 
 
-@never_cache
 @require_GET
 def author_directory_view(request):
     """作者专栏大厅 (/authors/)。"""
@@ -76,6 +75,7 @@ def author_directory_view(request):
             "total_count": ctx["filtered_count"],
             "cursor_reset": False,
         })
+        resp["Cache-Control"] = "no-store"
     else:
         resp = TemplateResponse(request, "people/author_directory.html", ctx)
 
@@ -99,7 +99,6 @@ def author_lookup_view(request):
     return resp
 
 
-@never_cache
 @require_GET
 def author_detail_view(request, slug: str):
     """作者个人专栏主页 (/authors/<slug>/)。"""
@@ -128,6 +127,7 @@ def author_detail_view(request, slug: str):
             resp = TemplateResponse(request, "people/author_missing.html", missing_ctx, status=404)
         resp["Vary"] = "X-Listing-Response"
         resp["X-Robots-Tag"] = "noindex"
+        resp["Cache-Control"] = "no-store"
         return resp
 
     person = payload
@@ -160,11 +160,15 @@ def author_detail_view(request, slug: str):
                 },
                 status=http_status,
             )
+        resp["Cache-Control"] = "no-store"
     else:
         if http_status == 400 and "items" not in ctx:
             resp = TemplateResponse(request, "people/author_detail.html", ctx, status=400)
+            resp["Cache-Control"] = "no-store"
         else:
             resp = TemplateResponse(request, "people/author_detail.html", ctx, status=http_status)
+            if http_status != 200:
+                resp["Cache-Control"] = "no-store"
 
     resp["Vary"] = "X-Listing-Response"
     return resp

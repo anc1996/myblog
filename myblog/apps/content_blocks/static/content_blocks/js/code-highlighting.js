@@ -87,6 +87,18 @@
         yaml: "YAML"
     };
 
+    // 非 Highlight.js 语言包标识：跳过无效的 .min.js 网络请求（避免 404 与错误日志），保留原标签并回退自动高亮
+    var NON_HLJS_LANGUAGES = new Set([
+        "mermaid",
+        "diagram",
+        "plain",
+        "pseudocode",
+        "output",
+        "stdout",
+        "stderr",
+        "console"
+    ]);
+
     var coreLoadPromise = null;
     var languageLoadPromises = new Map();
 
@@ -115,7 +127,7 @@
     }
 
     function loadLanguage(language) {
-        if (!language || language === "plaintext") return Promise.resolve();
+        if (!language || language === "plaintext" || NON_HLJS_LANGUAGES.has(language)) return Promise.resolve();
         if (window.hljs && window.hljs.getLanguage(language)) return Promise.resolve();
         if (languageLoadPromises.has(language)) return languageLoadPromises.get(language);
 

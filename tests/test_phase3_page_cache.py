@@ -209,6 +209,44 @@ class AnonymousPageCacheTests(Phase3PageFixtureMixin, TestCase):
         self.assertIsNotNone(key)
         self.assertLess(len(key), 250)
 
+    def test_author_directory_and_detail_cache_html_but_bypass_ajax_and_lookup(self):
+        from people.models import Person
+
+        person = Person.objects.create(name="Phase3 Author", slug=f"phase3-author-{uuid4().hex[:8]}")
+        dir_url = reverse("people:author_directory")
+        detail_url = reverse("people:author_detail", kwargs={"slug": "anonymous"})
+        lookup_url = reverse("people:author_lookup")
+
+        r1 = self.client.get(dir_url)
+        r2 = self.client.get(dir_url)
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1["X-Page-Cache"], "MISS")
+        self.assertEqual(r2["X-Page-Cache"], "HIT")
+        self.assertEqual(r2["X-Anon-Cacheable"], "1")
+
+        d1 = self.client.get(detail_url)
+        d2 = self.client.get(detail_url)
+        self.assertEqual(d1.status_code, 200)
+        self.assertEqual(d1["X-Page-Cache"], "MISS")
+        self.assertEqual(d2["X-Page-Cache"], "HIT")
+        self.assertEqual(d2["X-Anon-Cacheable"], "1")
+
+        # AJAX 分片与 lookup 仍严格 BYPASS 且禁止共享缓存
+        ajax = self.client.get(detail_url, HTTP_X_LISTING_RESPONSE="fragment-v1")
+        self.assertEqual(ajax["X-Page-Cache"], "BYPASS")
+        self.assertEqual(ajax["Cache-Control"], "no-store")
+
+        lookup = self.client.get(lookup_url, {"q": "Phase3"})
+        self.assertEqual(lookup["X-Page-Cache"], "BYPASS")
+        self.assertIn("no-store", lookup["Cache-Control"])
+
+        # Person 变更后必须自动失效
+        person.bio = "updated bio"
+        with self.captureOnCommitCallbacks(execute=True):
+            person.save(update_fields=["bio"])
+        d3 = self.client.get(detail_url)
+        self.assertEqual(d3["X-Page-Cache"], "MISS")
+
     def test_strict_bypass_conditions_never_read_or_write_page_cache(self):
         self.assertEqual(self.client.post(self.home.url).headers["X-Page-Cache"], "BYPASS")
         self.assertEqual(self.client.get(f"{self.home.url}?preview=1").headers["X-Page-Cache"], "BYPASS")
