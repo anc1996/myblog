@@ -333,6 +333,22 @@ def analytics_public_stats(context, page: Any) -> str:
     if not ana_settings.public_pv_display_enabled:
         return ""
 
+    # 当启用匿名整页缓存时，匿名公开请求输出零实时查询占位，交由前端异步水合 PV
+    from django.conf import settings as django_settings
+    from django.urls import reverse
+    user = getattr(request, "user", None)
+    is_anon = user is None or not getattr(user, "is_authenticated", False)
+    if getattr(django_settings, "MYBLOG_ANON_PAGE_CACHE_ENABLED", False) and is_anon:
+        try:
+            stats_url = reverse("api_v1:analytics:public_stats", args=[page_id])
+        except Exception:
+            stats_url = f"/api/v1/analytics/pages/{page_id}/public-stats/"
+        return format_html(
+            '<span class="detail-stat-pill" data-pv-url="{}" title="累计阅读次数与今日阅读次数">{}<span data-pv-text>累计阅读 — · 今日 —</span></span>',
+            stats_url,
+            mark_safe(_EYE_ICON_SVG),
+        )
+
     today = timezone.localdate()
     settled_total_pv = 0
     settled_today_pv = 0

@@ -81,6 +81,8 @@
     let mainEditorApi = null;
     let initialCommentsLoaded = false;
     let commentsObserver = null;
+    let cachedCsrfToken = '';
+    let csrfTokenPromise = null;
 
     function disconnectCommentsObserver() {
       if (commentsObserver) {
@@ -143,19 +145,94 @@
     function getCsrfToken() {
       const input = section.querySelector('input[name="csrfmiddlewaretoken"]');
       if (input && input.value) return input.value;
-      return getCookie('csrftoken');
+      const cookieToken = getCookie('csrftoken');
+      if (cookieToken) return cookieToken;
+      return cachedCsrfToken;
+    }
+
+    function getCsrfUrl() {
+      const fromDataset = section.dataset && section.dataset.csrfUrl;
+      return String(fromDataset || section.getAttribute('data-csrf-url') || '').trim();
+    }
+
+    function syncCsrfHiddenInput(token) {
+      if (!token || !form) return;
+      let input = typeof form.querySelector === 'function'
+        ? form.querySelector('input[name="csrfmiddlewaretoken"]')
+        : null;
+      if (!input && typeof document.createElement === 'function') {
+        input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = 'csrfmiddlewaretoken';
+        if (typeof form.insertBefore === 'function' && form.firstChild) {
+          form.insertBefore(input, form.firstChild);
+        } else if (typeof form.appendChild === 'function') {
+          form.appendChild(input);
+        }
+      }
+      if (input) {
+        input.value = token;
+      }
+    }
+
+    async function ensureCsrfToken() {
+      const existing = getCsrfToken();
+      if (existing) {
+        cachedCsrfToken = existing;
+        syncCsrfHiddenInput(existing);
+        return existing;
+      }
+      const csrfUrl = getCsrfUrl();
+      if (!csrfUrl) {
+        return '';
+      }
+      if (csrfTokenPromise) {
+        return csrfTokenPromise;
+      }
+      csrfTokenPromise = fetch(csrfUrl, { credentials: 'same-origin' })
+        .then(parseJsonResponse)
+        .then(({ ok, data }) => {
+          const rawToken = ok && data
+            ? (typeof data.csrf_token === 'string'
+              ? data.csrf_token
+              : (data.data && typeof data.data.csrf_token === 'string' ? data.data.csrf_token : ''))
+            : '';
+          const token = rawToken.trim();
+          if (token) {
+            cachedCsrfToken = token;
+            syncCsrfHiddenInput(token);
+            return token;
+          }
+          return '';
+        })
+        .catch(() => '')
+        .finally(() => {
+          csrfTokenPromise = null;
+        });
+      return csrfTokenPromise;
     }
 
     function parseJsonResponse(res) {
-      return res.text().then(text => {
-        let data = null;
-        try {
-          data = text ? JSON.parse(text) : {};
-        } catch (_err) {
-          data = null;
-        }
-        return { ok: res.ok, status: res.status, data };
-      });
+      if (!res) {
+        return Promise.resolve({ ok: false, status: 0, data: null });
+      }
+      if (typeof res.text === 'function') {
+        return res.text().then(text => {
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : {};
+          } catch (_err) {
+            data = null;
+          }
+          return { ok: Boolean(res.ok), status: res.status, data };
+        });
+      }
+      if (typeof res.json === 'function') {
+        return res.json()
+          .then(data => ({ ok: Boolean(res.ok), status: res.status, data }))
+          .catch(() => ({ ok: Boolean(res.ok), status: res.status, data: null }));
+      }
+      return Promise.resolve({ ok: Boolean(res.ok), status: res.status, data: null });
     }
 
     function announceCommentStatus(msg) {
@@ -450,7 +527,7 @@
         counterSpan.classList.toggle('is-over-limit', len > currentMaxChars);
       }
 
-      function renderPreview() {
+      async function renderPreview() {
         const raw = textarea.value || '';
         if (!raw.trim()) {
           previewSurface.innerHTML = '';
@@ -464,12 +541,22 @@
           return;
         }
         const seq = ++previewSeq;
+        const csrfToken = await ensureCsrfToken();
+        if (seq !== previewSeq) return;
+        if (!csrfToken && getCsrfUrl()) {
+          previewSurface.textContent = '';
+          const errP = document.createElement('p');
+          errP.className = 'comment-preview-error';
+          errP.textContent = '安全校验初始化失败，请重试预览。';
+          previewSurface.appendChild(errP);
+          return;
+        }
         const fd = new FormData();
         fd.append('content', raw);
         fetch(currentPreviewUrl, {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'X-CSRFToken': getCsrfToken() },
+          headers: { 'X-CSRFToken': csrfToken },
           body: fd,
         })
           .then(parseJsonResponse)
@@ -859,7 +946,7 @@
         });
       }
 
-      form.addEventListener('submit', function (e) {
+      form.addEventListener('submit', async function (e) {
         e.preventDefault();
         if (!postUrl) return;
         if (requestKeyInput && !requestKeyInput.value) {
@@ -868,13 +955,20 @@
         const submitBtn = document.getElementById('comment-submit-btn');
         if (submitBtn) submitBtn.disabled = true;
 
+        const csrfToken = await ensureCsrfToken();
+        if (!csrfToken && getCsrfUrl()) {
+          if (submitBtn) submitBtn.disabled = false;
+          showAlert('安全校验初始化失败，请稍后重试提交。', false);
+          return;
+        }
+
         const formData = new FormData(form);
 
         fetch(postUrl, {
           method: 'POST',
           credentials: 'same-origin',
           headers: {
-            'X-CSRFToken': getCsrfToken(),
+            'X-CSRFToken': csrfToken,
           },
           body: formData,
         })
@@ -969,51 +1063,61 @@
         if (card) card._reactInFlight = true;
         const formData = new FormData();
         formData.append('reaction', String(nextReaction));
-        fetch(buildActionUrl(reactUrlTpl, cid), {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'X-CSRFToken': getCsrfToken(),
-          },
-          body: formData,
-        })
-          .then(parseJsonResponse)
-          .then(({ ok, data }) => {
-            if (card) card._reactInFlight = false;
-            if (ok && data && data.status === 'success' && data.data) {
-              const footer = reactBtn.closest('.comment-card-footer');
-              if (footer) {
-                const likeBtnEl = footer.querySelector('.react-like-btn');
-                const dislikeBtnEl = footer.querySelector('.react-dislike-btn');
-                const likeSpan = footer.querySelector('.like-num');
-                const dislikeSpan = footer.querySelector('.dislike-num');
-                if (likeSpan && data.data.like_count !== undefined) likeSpan.textContent = data.data.like_count;
-                if (dislikeSpan && data.data.dislike_count !== undefined) dislikeSpan.textContent = data.data.dislike_count;
-                if (likeBtnEl) {
-                  const activeLike = nextReaction === 1;
-                  likeBtnEl.classList.toggle('is-reacted', activeLike);
-                  likeBtnEl.setAttribute('aria-pressed', activeLike ? 'true' : 'false');
-                }
-                if (dislikeBtnEl) {
-                  const activeDislike = nextReaction === -1;
-                  dislikeBtnEl.classList.toggle('is-reacted', activeDislike);
-                  dislikeBtnEl.setAttribute('aria-pressed', activeDislike ? 'true' : 'false');
-                }
-              }
-              if (nextReaction === 1) {
-                announceCommentStatus(`已点赞，当前 ${data.data.like_count ?? 0} 个赞`);
-              } else if (nextReaction === -1) {
-                announceCommentStatus(`已点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
-              } else if (targetVal === 1) {
-                announceCommentStatus(`已取消点赞，当前 ${data.data.like_count ?? 0} 个赞`);
-              } else {
-                announceCommentStatus(`已取消点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
-              }
-            } else {
-              const errMsg = (data && data.message) || '操作失败，请先登录后重试。';
+        ensureCsrfToken()
+          .then((csrfToken) => {
+            if (!csrfToken && getCsrfUrl()) {
+              if (card) card._reactInFlight = false;
+              const errMsg = '安全校验初始化失败，请稍后重试。';
               announceCommentStatus(errMsg);
               showCardFeedback(reactBtn, errMsg, false, { silent: true });
+              return null;
             }
+            return fetch(buildActionUrl(reactUrlTpl, cid), {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                'X-CSRFToken': csrfToken,
+              },
+              body: formData,
+            })
+              .then(parseJsonResponse)
+              .then(({ ok, data }) => {
+                if (card) card._reactInFlight = false;
+                if (ok && data && data.status === 'success' && data.data) {
+                  const footer = reactBtn.closest('.comment-card-footer');
+                  if (footer) {
+                    const likeBtnEl = footer.querySelector('.react-like-btn');
+                    const dislikeBtnEl = footer.querySelector('.react-dislike-btn');
+                    const likeSpan = footer.querySelector('.like-num');
+                    const dislikeSpan = footer.querySelector('.dislike-num');
+                    if (likeSpan && data.data.like_count !== undefined) likeSpan.textContent = data.data.like_count;
+                    if (dislikeSpan && data.data.dislike_count !== undefined) dislikeSpan.textContent = data.data.dislike_count;
+                    if (likeBtnEl) {
+                      const activeLike = nextReaction === 1;
+                      likeBtnEl.classList.toggle('is-reacted', activeLike);
+                      likeBtnEl.setAttribute('aria-pressed', activeLike ? 'true' : 'false');
+                    }
+                    if (dislikeBtnEl) {
+                      const activeDislike = nextReaction === -1;
+                      dislikeBtnEl.classList.toggle('is-reacted', activeDislike);
+                      dislikeBtnEl.setAttribute('aria-pressed', activeDislike ? 'true' : 'false');
+                    }
+                  }
+                  if (nextReaction === 1) {
+                    announceCommentStatus(`已点赞，当前 ${data.data.like_count ?? 0} 个赞`);
+                  } else if (nextReaction === -1) {
+                    announceCommentStatus(`已点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
+                  } else if (targetVal === 1) {
+                    announceCommentStatus(`已取消点赞，当前 ${data.data.like_count ?? 0} 个赞`);
+                  } else {
+                    announceCommentStatus(`已取消点踩，当前 ${data.data.dislike_count ?? 0} 个踩`);
+                  }
+                } else {
+                  const errMsg = (data && data.message) || '操作失败，请先登录后重试。';
+                  announceCommentStatus(errMsg);
+                  showCardFeedback(reactBtn, errMsg, false, { silent: true });
+                }
+              });
           })
           .catch(() => {
             if (card) card._reactInFlight = false;
@@ -1032,21 +1136,31 @@
           return;
         }
         const cid = delBtn.getAttribute('data-id');
-        fetch(buildActionUrl(deleteUrlTpl, cid), {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: {
-            'X-CSRFToken': getCsrfToken(),
-          },
-        })
-          .then(parseJsonResponse)
-          .then(({ ok, data }) => {
-            if (ok && data && data.status === 'success') {
-              showAlert('评论已删除。', true);
-              loadComments(1, false);
-            } else {
-              showAlert((data && data.message) || '删除失败，请稍后重试。', false);
+        ensureCsrfToken()
+          .then((csrfToken) => {
+            if (!csrfToken && getCsrfUrl()) {
+              showAlert('安全校验初始化失败，请稍后重试删除。', false);
+              return null;
             }
+            return fetch(buildActionUrl(deleteUrlTpl, cid), {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                'X-CSRFToken': csrfToken,
+              },
+            })
+              .then(parseJsonResponse)
+              .then(({ ok, data }) => {
+                if (ok && data && data.status === 'success') {
+                  showAlert('评论已删除。', true);
+                  loadComments(1, false);
+                } else {
+                  showAlert((data && data.message) || '删除失败，请稍后重试。', false);
+                }
+              });
+          })
+          .catch(() => {
+            showAlert('网络异常，删除失败，请稍后重试。', false);
           });
         return;
       }
@@ -1100,7 +1214,7 @@
           compact: true,
         });
 
-        editForm.addEventListener('submit', function (ev) {
+        editForm.addEventListener('submit', async function (ev) {
           ev.preventDefault();
           const nextText = (ta.value || '').trim();
           if (!nextText) {
@@ -1108,6 +1222,12 @@
             return;
           }
           saveBtn.disabled = true;
+          const csrfToken = await ensureCsrfToken();
+          if (!csrfToken && getCsrfUrl()) {
+            saveBtn.disabled = false;
+            showCardFeedback(editBtn, '安全校验初始化失败，请稍后重试修改。', false);
+            return;
+          }
           const fd = new FormData();
           fd.append('content', nextText);
           if (verId) fd.append('expected_version_id', verId);
@@ -1115,7 +1235,7 @@
           fetch(buildActionUrl(editUrlTpl, cid), {
             method: 'POST',
             credentials: 'same-origin',
-            headers: { 'X-CSRFToken': getCsrfToken() },
+            headers: { 'X-CSRFToken': csrfToken },
             body: fd,
           })
             .then(parseJsonResponse)

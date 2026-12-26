@@ -267,6 +267,10 @@ def bump_public_access_epoch() -> int:
         _PUBLIC_ACCESS_FALLBACK_EPOCH += 1
         fallback = _PUBLIC_ACCESS_FALLBACK_EPOCH
     transaction.on_commit(_rotate_public_access_redis_nonce)
+    from discovery.cache_middleware import bump_page_cache_nonce
+    bump_page_cache_nonce()
+    from content_lifecycle.cache_purge import schedule_nginx_cache_purge
+    schedule_nginx_cache_purge(reason="public_access_epoch")
     try:
         return ContentDiscoveryEpoch.increment_epoch(name="public_access") + fallback
     except Exception:

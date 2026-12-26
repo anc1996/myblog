@@ -7,6 +7,7 @@ from django.urls import path
 from . import views
 
 urlpatterns = [
+    path("comments/csrf/", views.comments_csrf_api, name="comments_csrf"),
     path("pages/<int:page_id>/comments/", views.list_comments_api, name="list_comments"),
     path("pages/<int:page_id>/comments/post/", views.post_comment_api, name="post_comment"),
     path("pages/<int:page_id>/comments/preview/", views.preview_comment_api, name="preview_comment"),

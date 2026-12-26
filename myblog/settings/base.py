@@ -105,6 +105,7 @@ MIDDLEWARE = [
     "identity.middleware.IdentitySessionGuardMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "discovery.cache_middleware.AnonymousPageCacheMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",
 ]
 
@@ -328,6 +329,20 @@ AUTHOR_DISCOVERY_ENABLED = os.environ.get("MYBLOG_AUTHOR_DISCOVERY_ENABLED", "1"
     "no",
     "off",
 }
+
+# Phase 3A 匿名整页微缓存（默认关闭；可在隔离测试或经授权的部署环境中显式开启）
+MYBLOG_ANON_PAGE_CACHE_ENABLED = os.environ.get("MYBLOG_ANON_PAGE_CACHE_ENABLED", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+MYBLOG_ANON_PAGE_CACHE_TTL = int(os.environ.get("MYBLOG_ANON_PAGE_CACHE_TTL", "60") or "60")
+
+# Phase 3C Option A：受控 Nginx proxy_cache 失效通道（未配置则自动 no-op）
+MYBLOG_NGINX_PURGE_URL = os.environ.get("MYBLOG_NGINX_PURGE_URL", "").strip()
+MYBLOG_NGINX_PURGE_TOKEN = os.environ.get("MYBLOG_NGINX_PURGE_TOKEN", "").strip()
+MYBLOG_NGINX_PURGE_TIMEOUT = float(os.environ.get("MYBLOG_NGINX_PURGE_TIMEOUT", "1.5") or "1.5")
 
 # Wagtail 8.1 工作流终审版本防篡改保护 (H-06)
 WAGTAIL_WORKFLOW_REQUIRE_REAPPROVAL_ON_EDIT = True

@@ -49,6 +49,8 @@ class ContentDiscoveryEpoch(models.Model):
             if not created:
                 obj.epoch += 1
                 obj.save(update_fields=["epoch", "last_mutated_at"])
+            from discovery.cache_middleware import bump_page_cache_nonce
+            bump_page_cache_nonce()
             return obj.epoch
 
     def __str__(self):
@@ -125,6 +127,7 @@ class PublishedSearchChunk(models.Model):
         verbose_name_plural = "搜索文本分块"
         indexes = [
             GinIndex(fields=["search_vector"], name="disc_chunk_vec_gin"),
+            GinIndex(fields=["normalized_text"], opclasses=["gin_trgm_ops"], name="disc_chunk_norm_trgm_gin"),
             models.Index(fields=["document", "field_name", "chunk_index"], name="disc_chunk_doc_field_idx"),
         ]
 

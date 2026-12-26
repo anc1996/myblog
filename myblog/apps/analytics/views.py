@@ -11,6 +11,7 @@ from typing import Any
 
 from django.http import JsonResponse
 from django.middleware.csrf import get_token
+from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST, require_http_methods
@@ -287,3 +288,86 @@ def reading_proof_view(request, page_id: int):
     if reason == "threshold_not_met":
         return _no_store_json(result, status=200)
     return _no_store_json(result, status=403)
+
+
+@require_http_methods(["GET"])
+def public_page_stats_view(request, page_id: int):
+    """返回公开内容页的紧凑阅读统计（供可缓存匿名页面异步水合，严格校验公开资格）。"""
+    from django.db import DatabaseError
+    from django.db.models import Sum
+    from analytics.models import PageAnalyticsDaily, PageAnalyticsTotal
+    from analytics.templatetags.analytics_tags import (
+        _format_compact_pv,
+        _get_analytics_settings_cached,
+        _get_redis_client,
+        _resolve_prefix,
+    )
+    from content_lifecycle.public_access import (
+        get_public_blocked_page_ids,
+        resolve_public_site_for_request,
+    )
+
+    site = resolve_public_site_for_request(request)
+    if site is None:
+        return _no_store_json({"enabled": False, "error": "site_not_found"}, status=404)
+
+    try:
+        page = (
+            Page.objects.filter(pk=page_id, live=True, alias_of_id__isnull=True)
+            .only("id", "path", "live", "live_revision_id")
+            .first()
+        )
+        if page is None or not page.live_revision_id:
+            return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
+        if page.id in get_public_blocked_page_ids([(page.id, page.path)], site=site, request=request):
+            return _no_store_json({"enabled": False, "error": "not_found"}, status=404)
+        ana_settings = _get_analytics_settings_cached(request, site)
+        if not ana_settings.public_pv_display_enabled:
+            resp = JsonResponse({"enabled": False})
+            resp["Cache-Control"] = "public, max-age=15"
+            return resp
+
+        today = timezone.localdate()
+        settled_total_pv = int(
+            PageAnalyticsTotal.objects.filter(site_id=site.id, page_id=page.id)
+            .values_list("total_pv", flat=True)
+            .first()
+            or 0
+        )
+        settled_today_pv = int(
+            PageAnalyticsDaily.objects.filter(site_id=site.id, page_id=page.id, stat_date=today)
+            .exclude(health_status="missing")
+            .aggregate(total=Sum("pv"))
+            .get("total")
+            or 0
+        )
+    except DatabaseError:
+        return _no_store_json({"enabled": False, "error": "unavailable"}, status=503)
+
+    unsettled_today_pv = 0
+    try:
+        client = _get_redis_client(write=False)
+        if client is not None:
+            prefix = _resolve_prefix()
+            active_key = f"{prefix}:analytics:active:pv:{site.id}:{today.isoformat()}"
+            for _raw_field, raw_val in client.hscan_iter(active_key, match=f"{int(page.id)}|*|pv"):
+                try:
+                    unsettled_today_pv += max(0, int(raw_val))
+                except (TypeError, ValueError):
+                    continue
+    except Exception:
+        unsettled_today_pv = 0
+
+    today_pv = settled_today_pv + unsettled_today_pv
+    total_pv = max(today_pv, settled_total_pv + unsettled_today_pv)
+    resp = JsonResponse(
+        {
+            "enabled": True,
+            "total_pv": total_pv,
+            "today_pv": today_pv,
+            "total_label": _format_compact_pv(total_pv),
+            "today_label": _format_compact_pv(today_pv),
+        }
+    )
+    resp["Cache-Control"] = "public, max-age=15"
+    return resp

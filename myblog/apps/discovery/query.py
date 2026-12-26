@@ -1034,9 +1034,11 @@ class ContentQuery:
         if spec.search_fields == "title":
             chunks_A_qs = chunks_A_qs.filter(field_name="title")
 
-        chunks_A = chunks_A_qs.filter(
-            Q(normalized_text__contains=norm_q) | Q(normalized_text__contains=prot_q)
-        )
+        if prot_q and prot_q != norm_q:
+            mode_a_filter = Q(normalized_text__contains=norm_q) | Q(normalized_text__contains=prot_q)
+        else:
+            mode_a_filter = Q(normalized_text__contains=norm_q)
+        chunks_A = chunks_A_qs.filter(mode_a_filter)
         doc_ids_A = list(chunks_A.values_list("document_id", flat=True).distinct())
         count_A = len(doc_ids_A)
 

@@ -5,6 +5,50 @@ upstream myblog_app {
     server 127.0.0.1:8000 fail_timeout=0;
 }
 
+# Phase 3C Option A（需用户单独授权后再应用到生产 Nginx）：
+# 匿名 HTML 外层热缓存区 + 严格绕过规则。
+# 必须配合 Django 侧 MYBLOG_ANON_PAGE_CACHE_ENABLED=1 与受控 purge 通道使用。
+proxy_cache_path /var/cache/nginx/myblog_anon
+    levels=1:2
+    keys_zone=myblog_anon:32m
+    max_size=512m
+    inactive=10m
+    use_temp_path=off;
+
+map $http_cookie $myblog_bypass_cookie {
+    default 0;
+    ~*(sessionid|csrftoken|messages|wagtail_session|myblog_captcha_bid)= 1;
+}
+
+map $request_uri $myblog_bypass_uri {
+    default 0;
+    ~*^/(admin|django-admin|api|account|accounts|media-gateway|avatar-gateway|code-runner|reading|comments|_util)/ 1;
+    ~*(preview|revision|format=partial|([?&](next|token|preview|revision|rev|captcha|edit|draft|auth)=)) 1;
+}
+
+map $request_method $myblog_bypass_method {
+    default 1;
+    GET 0;
+    HEAD 0;
+}
+
+map "$myblog_bypass_method:$myblog_bypass_cookie:$myblog_bypass_uri:$http_authorization:$http_x_requested_with:$http_x_listing_response" $myblog_cache_bypass {
+    default 1;
+    "0:0:0:::" 0;
+}
+
+map $upstream_http_x_anon_cacheable $myblog_no_cache_hdr {
+    default 1;
+    "1" 0;
+}
+
+# 示例占位符不是生产凭据；应用前必须替换为仅内网管理端使用的随机值，
+# 并同步设置 Django 的 MYBLOG_NGINX_PURGE_TOKEN。
+map $http_x_purge_token $myblog_purge_token_ok {
+    default 0;
+    "REPLACE_WITH_LOCAL_SECRET" 1;
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -100,5 +144,29 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 120s;
+
+        # Phase 3C：仅缓存 Django 明确标记可缓存（X-Anon-Cacheable: 1）的匿名 200 HTML
+        proxy_cache myblog_anon;
+        proxy_cache_key "$scheme$host$request_uri";
+        proxy_cache_lock on;
+        proxy_cache_lock_timeout 5s;
+        proxy_cache_valid 200 60s;
+        proxy_cache_bypass $myblog_cache_bypass;
+        proxy_no_cache $myblog_cache_bypass $myblog_no_cache_hdr $upstream_http_set_cookie;
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503;
+        # Nginx 默认尊重上游 X-Accel-Expires；不要配置 proxy_ignore_headers X-Accel-Expires。
+        add_header X-Nginx-Cache $upstream_cache_status always;
+    }
+
+    # 受控内网 purge 端点（Option A 严格一致：仅允许本机/内网管理流量 + X-Purge-Token 校验）
+    location = /internal-purge/ {
+        allow 127.0.0.1;
+        deny all;
+        if ($myblog_purge_token_ok = 0) {
+            return 403;
+        }
+        # 部署时接入受控 purge sidecar 或 OpenResty/nginx-cache-purge 模块，
+        # 按 token 校验后即时清理 /var/cache/nginx/myblog_anon。
+        return 501;
     }
 }

@@ -23,6 +23,7 @@ from discovery.projection import (
 )
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchDocument
 from content_lifecycle.public_access import bump_public_access_epoch
+from content_lifecycle.cache_purge import schedule_nginx_cache_purge
 
 
 def _sync_restriction_affected_archives(restriction_instance) -> None:
@@ -59,6 +60,13 @@ def _try_bump_public_access_epoch() -> None:
         logger.warning("Failed to bump public access epoch: %s", exc)
 
 
+def _try_schedule_nginx_purge(reason: str) -> None:
+    try:
+        schedule_nginx_cache_purge(reason=reason)
+    except Exception as exc:
+        logger.warning("Failed to schedule Nginx cache purge (%s): %s", reason, exc)
+
+
 @receiver(page_published)
 def on_page_published(sender, instance, **kwargs):
     """页面正式上线：强制原子登记 Outbox 任务并尝试同步投影，投影异常时回滚内部 savepoint 并保留 pending 待办。"""
@@ -67,6 +75,7 @@ def on_page_published(sender, instance, **kwargs):
     page_id = getattr(instance, "id", None)
     rev_id = getattr(instance, "live_revision_id", None)
     _try_bump_public_access_epoch()
+    _try_schedule_nginx_purge("page_published")
     event = OutboxEvent.objects.create(
         event_type="page.published",
         page_id=page_id,
@@ -98,6 +107,7 @@ def on_page_unpublished(sender, instance, **kwargs):
 
     page_id = getattr(instance, "id", None)
     _try_bump_public_access_epoch()
+    _try_schedule_nginx_purge("page_unpublished")
     try:
         unpublish_page_discovery(instance.id)
     except Exception as exc:
@@ -117,6 +127,7 @@ def on_page_unpublished(sender, instance, **kwargs):
 def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=None, **kwargs):
     """同步移动前后父页下受影响的兄弟分支，不重新投影正文。"""
     _try_bump_public_access_epoch()
+    _try_schedule_nginx_purge("page_moved")
     source_id = getattr(parent_page_before, "pk", None)
     destination_id = getattr(parent_page_after, "pk", None)
     try:
@@ -133,6 +144,7 @@ def on_page_moved(sender, instance, parent_page_before=None, parent_page_after=N
 def on_page_slug_changed(sender, instance, **kwargs):
     """页面 slug 发生变更：同步子树 URL 与元数据 (B-02)"""
     _try_bump_public_access_epoch()
+    _try_schedule_nginx_purge("page_slug_changed")
     try:
         sync_subtree_tree_metadata(instance)
     except Exception as exc:
@@ -145,6 +157,7 @@ def on_view_restriction_changed(sender, instance, **kwargs):
     try:
         _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
+        _try_schedule_nginx_purge("page_view_restriction_changed")
         _sync_restriction_affected_archives(instance)
     except Exception as exc:
         logger.exception("Failed to increment epoch on PageViewRestriction mutation: %s", exc)
@@ -157,6 +170,7 @@ def on_view_restriction_groups_changed(sender, instance, action, **kwargs):
         try:
             _try_bump_public_access_epoch()
             ContentDiscoveryEpoch.increment_epoch()
+            _try_schedule_nginx_purge("page_view_restriction_groups_changed")
             _sync_restriction_affected_archives(instance)
         except Exception as exc:
             logger.exception("Failed to increment epoch on PageViewRestriction groups change: %s", exc)
@@ -178,6 +192,7 @@ def on_site_changed(sender, instance, **kwargs):
     try:
         _try_bump_public_access_epoch()
         ContentDiscoveryEpoch.increment_epoch()
+        _try_schedule_nginx_purge("site_changed")
     except Exception as exc:
         logger.exception("Failed to increment epoch on Site mutation: %s", exc)
 
@@ -187,6 +202,7 @@ def on_tag_changed(sender, instance, **kwargs):
     """标签变更：递增 epoch"""
     try:
         ContentDiscoveryEpoch.increment_epoch()
+        _try_schedule_nginx_purge("tag_changed")
     except Exception as exc:
         logger.exception("Failed to increment epoch on Tag mutation: %s", exc)
 
@@ -198,6 +214,7 @@ try:
     def on_person_changed(sender, instance, **kwargs):
         try:
             ContentDiscoveryEpoch.increment_epoch()
+            _try_schedule_nginx_purge("person_changed")
         except Exception as exc:
             logger.exception("Failed to increment epoch on Person mutation: %s", exc)
 
@@ -205,6 +222,7 @@ try:
     def on_legacy_attribution_changed(sender, instance, **kwargs):
         try:
             ContentDiscoveryEpoch.increment_epoch()
+            _try_schedule_nginx_purge("legacy_attribution_changed")
         except Exception as exc:
             logger.exception("Failed to increment epoch on LegacyAuthorAttribution mutation: %s", exc)
 except Exception:
@@ -218,6 +236,7 @@ def on_page_deleted(sender, instance, **kwargs):
         return
     try:
         _try_bump_public_access_epoch()
+        _try_schedule_nginx_purge("page_deleted")
     except Exception as exc:
         logger.exception("Failed to bump public access epoch on page delete: %s", exc)
 
@@ -229,6 +248,7 @@ def on_alias_page_created(sender, instance, created=False, **kwargs):
         return
     try:
         _try_bump_public_access_epoch()
+        _try_schedule_nginx_purge("alias_page_created")
     except Exception as exc:
         logger.exception("Failed to bump public access epoch on alias create: %s", exc)
 
@@ -238,6 +258,7 @@ _REGISTERED_EPOCH_DIM_MODELS: set[type] = set()
 def _on_dimension_model_changed(sender, instance, **kwargs):
     try:
         ContentDiscoveryEpoch.increment_epoch()
+        _try_schedule_nginx_purge("dimension_changed")
     except Exception as exc:
         logger.exception("Failed to increment epoch on dimension mutation (%s): %s", sender, exc)
 

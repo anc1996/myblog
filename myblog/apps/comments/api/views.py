@@ -16,6 +16,7 @@ import json
 from django.db.models import Q
 from django.http import JsonResponse
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.middleware.csrf import get_token
 from django.urls import reverse
 from django.views.decorators.http import require_http_methods
 from django.views.decorators.cache import never_cache
@@ -90,6 +91,14 @@ def _rate_limit_error_response(retry_after: int, err_code: str) -> JsonResponse:
     if retry_after:
         resp["Retry-After"] = str(max(1, int(retry_after)))
     return resp
+
+
+@require_http_methods(["GET"])
+def comments_csrf_api(request):
+    """为匿名可缓存详情页按需签发评论 CSRF token（响应禁止任何共享缓存）。"""
+    response = _cors_json_response({"csrf_token": get_token(request)}, no_store=True)
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_http_methods(["GET", "OPTIONS"])

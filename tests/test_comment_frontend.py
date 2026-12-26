@@ -196,9 +196,16 @@ class CommentFrontendIntegrationTests(TestCase):
             self.assertIn(f'data-list-url="/api/v1/pages/{page.id}/comments/"', html_text)
             self.assertIn(f'data-post-url="/api/v1/pages/{page.id}/comments/post/"', html_text)
             self.assertNotIn("/api/v1/comments/pages/", html_text)
-            self.assertIn("csrfmiddlewaretoken", html_text)
+            self.assertNotIn("csrfmiddlewaretoken", html_text)
+            self.assertIn('data-csrf-url="/api/v1/comments/csrf/"', html_text)
             self.assertIn("comments_widget.css", html_text)
             self.assertIn("comments_widget.js", html_text)
+
+        # 已登录用户继续在 HTML 表单内直出 CSRF token
+        self.client.force_login(self.reader_user)
+        auth_resp = self.client.get(blog.url)
+        self.assertEqual(auth_resp.status_code, 200)
+        self.assertIn("csrfmiddlewaretoken", auth_resp.content.decode("utf-8"))
 
     def test_closed_page_comment_settings_keeps_comments_readable_and_blocks_new_writes(self):
         """PageCommentSettings 关闭评论后，详情页隐藏发评表单并展示公告，仍可读历史评论"""

@@ -86,6 +86,76 @@
         return false;
     }
 
+    function hydratePublicPvStats() {
+        try {
+            if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") {
+                return;
+            }
+            var nodes = document.querySelectorAll("[data-pv-url]");
+            if (!nodes || !nodes.length) return;
+            var fetchFn = typeof window !== "undefined" && typeof window.fetch === "function"
+                ? window.fetch.bind(window)
+                : (typeof fetch === "function" ? fetch : null);
+            if (!fetchFn) return;
+
+            var urlMap = Object.create(null);
+            var urls = [];
+            for (var i = 0; i < nodes.length; i++) {
+                var el = nodes[i];
+                if (!el || typeof el.getAttribute !== "function") continue;
+                var url = (el.getAttribute("data-pv-url") || "").trim();
+                if (!url) continue;
+                if (!urlMap[url]) {
+                    urlMap[url] = [];
+                    urls.push(url);
+                }
+                urlMap[url].push(el);
+            }
+
+            urls.forEach(function (url) {
+                var targets = urlMap[url];
+                try {
+                    Promise.resolve(fetchFn(url, { credentials: "same-origin" }))
+                        .then(function (resp) {
+                            if (!resp || !resp.ok || (typeof resp.status === "number" && resp.status !== 200)) {
+                                return null;
+                            }
+                            if (typeof resp.json !== "function") {
+                                return null;
+                            }
+                            return resp.json().catch(function () {
+                                return null;
+                            });
+                        })
+                        .then(function (data) {
+                            if (!data || typeof data !== "object") return;
+                            if (data.enabled === true) {
+                                if (data.total_label === undefined || data.total_label === null) return;
+                                if (data.today_label === undefined || data.today_label === null) return;
+                                var labelText = "累计阅读 " + String(data.total_label) + " · 今日 " + String(data.today_label);
+                                for (var j = 0; j < targets.length; j++) {
+                                    var targetEl = targets[j];
+                                    var textEl = typeof targetEl.querySelector === "function"
+                                        ? targetEl.querySelector("[data-pv-text]")
+                                        : null;
+                                    if (textEl) {
+                                        textEl.textContent = labelText;
+                                    } else {
+                                        targetEl.textContent = labelText;
+                                    }
+                                }
+                            } else if (data.enabled === false) {
+                                for (var k = 0; k < targets.length; k++) {
+                                    targets[k].hidden = true;
+                                }
+                            }
+                        })
+                        .catch(function () {});
+                } catch (_e) {}
+            });
+        } catch (_e) {}
+    }
+
     function init() {
         var descriptor = getMetaDescriptor();
         if (!descriptor) return;
@@ -614,11 +684,20 @@
         window.addEventListener("pagehide", flushEntryEnd);
     }
 
+    function boot() {
+        try {
+            hydratePublicPvStats();
+        } catch (_e) {}
+        try {
+            init();
+        } catch (_e) {}
+    }
+
     try {
         if (document.readyState === "loading") {
-            document.addEventListener("DOMContentLoaded", init);
+            document.addEventListener("DOMContentLoaded", boot);
         } else {
-            init();
+            boot();
         }
     } catch (_e) {}
 })();
