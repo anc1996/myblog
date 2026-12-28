@@ -64,6 +64,11 @@
 - 当博客已有标题明确是讲话时，标题提示明确要求保留讲话体裁，不改写为会议报道；新闻稿不加这条提示。导读若误写成介绍会议盛况或召开情况，走原有的一次重写规则；正常叙述发表讲话或召开会议的目的不在此限。这些规则不等同于对所有生成事实做通用核验。
 - 生产库的「理论学习文库」模板（`theory_study` v5）要求简介保留原文的主体、范围与语气，不把相邻论述合并成更强的主张；标签把正文中心术语排在首位，优先选有正文解释的具体机制，并从同一段原文短引中直接提取。此轮只修改 `summary`、`tags` 提示词，未修改模型路由或栏目绑定。模板仍需手选；简介和标题生成后仍需与原文对照。
 
+### 3.1 只读标签建议与相关文章候选后台面板（`CONTENT-01` / `CONTENT-02`，Stage B 已实现）
+
+- **后端接口（`content_ai/suggestion_views.py`）**：注册 `POST /admin/content-suggestions/editor/preview/`（`@require_admin_access`、`@require_POST`、`@csrf_protect`），前置检查 ASCII `Content-Length` 并强制 `512 KiB` 请求体硬上限，严格交叉核验 Host、`Site` 与可选 `site_id` 及嵌套子站 `403` 守卫，复用 `authorize_page_ai_action()` 完成编辑/新建对象级权限校验，服务端派生 `parent_path`；优先读取顶层 `session_nonce`（兼容回退 `snapshot.session_nonce`），调用 `discovery.tag_suggestions` 与 `discovery.related_candidates` 返回只读结果（`related` 不透传原始 `score`，零写库、零 Mongo 读取）。
+- **前端面板（`admin-content-suggestions.js` / `admin-content-suggestions.css`）**：通过 `wagtail_hooks.py` 注入独立配置 `window.CONTENT_SUGGESTIONS_CONFIG` 与静态资源（当前 `CONTENT_AI_ASSET_VERSION = "20261228a"`），不改变既有 `CONTENT_AI_EDITOR_CONFIG` 与 `admin-ai-assistant.js`；纯 DOM `textContent` 安全渲染（零 `innerHTML`、零内联样式、严格相对路径校验）、白名单提取语义块（排除 `interactive_html`/`code`/`table`/`image`/`embed`/`answer`/凭据）、不截断 ≥6 个正式标签、追加式单条/全部采纳、纯内存忽略/撤销（零浏览器持久化），并用 `requestSeq` + `session_nonce` + 采纳前实时签名复核拦截陈旧响应；`GuidePage` 显示 `GuideRelatedPage` 人工关联说明。
+
 ---
 
 ## 四、 多页面 Markdown 批量导入（`markdown_import`）

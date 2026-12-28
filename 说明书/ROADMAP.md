@@ -41,11 +41,11 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 
 生产热命中实测：首页约 `0.36ms`，中文搜索约 `0.43ms`，英文搜索约 `0.37ms`，作者页约 `0.44ms`，文章详情约 `3.13ms`。
 
-## 三、已确认、待实现的新需求
+## 三、已完成的新需求（CONTENT-01 / CONTENT-02）
 
 ### CONTENT-01：自动标签建议
 
-状态：**设计已确认，待实现**
+状态：**Stage A/B/C 已实现并通过独立复审（同步生产中）**
 定级：B 级
 
 - 自动建议最多显示 5 个；
@@ -58,7 +58,7 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 
 ### CONTENT-02：相关文章候选
 
-状态：**设计已确认，待实现**
+状态：**Stage A/B/C 已实现并通过独立复审（同步生产中）**
 定级：B 级
 
 - 后台最多显示 6 条候选；
@@ -70,6 +70,12 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 - Guide 继续使用现有 `GuideRelatedPage`；
 - 第一阶段不新增关系表；
 - 忽略和撤销只存在于当前编辑会话。
+
+已落地提交与关键文件：
+
+- **Stage A（`ba45d36`）**：`discovery/contracts.py`、`discovery/registry.py`、`discovery/suggestion_contracts.py`、`discovery/tag_suggestions.py`、`discovery/related_candidates.py`、三个页面适配器及 `tests/test_content_suggestions.py`；
+- **Stage B（`68b9f81`）**：`content_ai/suggestion_views.py`、`content_ai/wagtail_hooks.py`、`admin-content-suggestions.js`/`.css`（`CONTENT_AI_ASSET_VERSION = "20261228a"`）及前后端契约单测；
+- **Stage C（本轮提交）**：`discovery/detail_navigation.py`、`content_blocks/rendering/detail.py`、`guides/models.py`、`_detail_right_sidebar.html` 及 `tests/test_detail_phase_a_sidebar.py`。
 
 设计文件：
 
@@ -87,41 +93,12 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 - 不改变现有分页、Keyset 游标和缓存；
 - 已确认标签发布后进入现有搜索投影。
 
-## 四、下一阶段实施顺序
+## 四、后续验收与技术债跟进
 
-### Stage A：规则服务（只读）
-
-- 标签候选计算；
-- 相关文章候选计算；
-- 公开资格过滤；
-- SQL 有界查询；
-- 不读取 MongoDB；
-- 不写 Page、Revision、Tag 或投影；
-- 不新增数据库表。
-
-### Stage B：后台建议面板
-
-- 接入 Wagtail 编辑器；
-- 显示标签建议和理由；
-- 显示相关文章候选和理由；
-- 接受/忽略只改变当前编辑会话；
-- 继续使用原生保存、Revision、预览和发布流程。
-
-### Stage C：前台相关文章
-
-- 扩展现有 `detail_navigation`；
-- 不新建第二套推荐查询；
-- 前台最多 3 条；
-- 没有候选时隐藏区域；
-- 保留上一篇/下一篇、系列连读和现有右栏。
-
-所有阶段必须通过：
-
-- `manage.py check`；
-- `makemigrations --check --dry-run`；
-- 定向 Django 测试；
-- SQL 次数和性能基线；
-- 桌面与 `390x844` 浏览器验收。
+- [ ] 登录测试/生产后台人工点测 `admin-content-suggestions.js` 面板、Wagtail `tagit` 芯片追加/删除监测与 Draftail/Vditor 实时快照；
+- [ ] 暗色模式静止态复拍详情页右侧栏与 `主题相近` 徽章（在无全站公告页或公告到期后核对推荐卡完整渲染）；
+- [ ] 评估将 `discovery/detail_navigation.py` 中 `legacy=True` 且带 `request` 时的 `resolve_site_readonly()` 未知 Host 回退默认站行为统一收紧为严格 Host 匹配（独立小任务，不影响当前跨站候选隔离）；
+- [ ] 若后续真实使用中需要固定置顶/永久排除推荐或统计相关点击率，再单独立项小型关系表（第一阶段保持零新表）。
 
 ## 五、运营与内容复核待办
 
