@@ -75,7 +75,8 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 
 - **Stage A（`ba45d36`）**：`discovery/contracts.py`、`discovery/registry.py`、`discovery/suggestion_contracts.py`、`discovery/tag_suggestions.py`、`discovery/related_candidates.py`、三个页面适配器及 `tests/test_content_suggestions.py`；
 - **Stage B（`68b9f81`）**：`content_ai/suggestion_views.py`、`content_ai/wagtail_hooks.py`、`admin-content-suggestions.js`/`.css`（`CONTENT_AI_ASSET_VERSION = "20261228a"`）及前后端契约单测；
-- **Stage C（本轮提交）**：`discovery/detail_navigation.py`、`content_blocks/rendering/detail.py`、`guides/models.py`、`_detail_right_sidebar.html` 及 `tests/test_detail_phase_a_sidebar.py`。
+- **Stage C（`c1b2129`）**：`discovery/detail_navigation.py`、`content_blocks/rendering/detail.py`、`guides/models.py`、`_detail_right_sidebar.html` 及 `tests/test_detail_phase_a_sidebar.py`；
+- **性能优化与生产 QA 修复（`ebd3907`）**：零改表零迁移；`discovery/related_candidates.py` 改用单表 `Exists` + 原生 `__iregex` 提前终止/trigram GIN 召回（再用 `eligible_docs` 严格复核）与 `WITH candidate_chunks AS MATERIALIZED` 单次 detoast `BIT_OR` 位掩码评分；`discovery/tag_suggestions.py` 增加无状态 Unicode 安全预过滤 `_is_safe_literal_prefilter()`；CSS 桌面 `>=50em` 避让 Wagtail 浮动「全部收起」按钮（顶部 `gap=20px`、`intersectionArea=0`）；JS 补充 `#id_tags` jQuery `change.contentSuggestions` 监听修复 `tagit ×` 删除未提示过期问题（`CONTENT_AI_ASSET_VERSION = "20261228b"`）。生产实测：核心 SQL[11]（12 词高频）`600.902 ms → 5.726 ms`（`104.9×`，低频 `754.7×`、无命中 `1,562.1×`），SQL[13] `893.661 ms → 17.124 ms`（`52.2×`，缓冲 `-98.7%`）；两条核心 SQL 合计 `1,494.563 ms → 22.850 ms`（`65.4×`，保持 100% 字面等价）；端到端 HTTP p50（12 词混合 + 4 标签，10 预热 + 100 顺序）`1,429.5 ms → 93.70 ms`（`15.3×`，p95 `102.17 ms`，0 错误），空快照 `37.84 ms`。
 
 设计文件：
 
@@ -95,7 +96,8 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 
 ## 四、后续验收与技术债跟进
 
-- [ ] 登录测试/生产后台人工点测 `admin-content-suggestions.js` 面板、Wagtail `tagit` 芯片追加/删除监测与 Draftail/Vditor 实时快照；
+- [x] 生产后台真实 Chromium 验证 `admin-content-suggestions.js` 面板（`ebd3907`）：桌面 `1440×900` 顶部 `全部收起` 与 `获取/刷新建议` 净空 `20px` 无遮挡、手机 `390×844` 浅/深双主题无面板溢出、真实 `tagit ×` 删除标签立即弹出过期横幅并禁用采纳按钮、刷新后恢复、采纳追加无误报过期、零存储写入（注：生产库暂无 `GuidePage`/`ProjectPage` 实例，该两类已在隔离测试库 `65/65` 回归覆盖；手动滚到面板顶边贴近 Wagtail 顶栏时，Wagtail 自带浮动 `全部收起` 仍会停留在右上角，属原生布局行为）；
+- [ ] 补测 Draftail/Vditor 复杂正文编辑实时快照与生产环境后续出现 `GuidePage`/`ProjectPage` 后的实页点测；
 - [ ] 暗色模式静止态复拍详情页右侧栏与 `主题相近` 徽章（在无全站公告页或公告到期后核对推荐卡完整渲染）；
 - [ ] 评估将 `discovery/detail_navigation.py` 中 `legacy=True` 且带 `request` 时的 `resolve_site_readonly()` 未知 Host 回退默认站行为统一收紧为严格 Host 匹配（独立小任务，不影响当前跨站候选隔离）；
 - [ ] 若后续真实使用中需要固定置顶/永久排除推荐或统计相关点击率，再单独立项小型关系表（第一阶段保持零新表）。
