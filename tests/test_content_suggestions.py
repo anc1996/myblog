@@ -16,6 +16,7 @@ from blog.models import BlogIndexPage, BlogPage
 from content_lifecycle.models import RecycleBatch, RecycleEntry
 from content_lifecycle.recycle import RecycleService
 from discovery.contracts import SuggestionCapabilities
+from discovery import related_candidates as related_candidates_module
 from discovery.models import (
     PublishedSearchChunk,
     PublishedSearchDocument,
@@ -302,6 +303,92 @@ class TagSuggestionTests(TestCase):
         self.assertEqual(len(result.suggestions), 1)
         self.assertEqual(result.suggestions[0].exact_count, 1)
 
+    def test_literal_prefilter_runs_on_safe_corpus_and_matches_unfiltered(self):
+        from discovery.tag_suggestions import _is_safe_literal_prefilter
+
+        snap = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            title="C++ C# PostgreSQL 18 中文 ASCIIWord",
+            summary="C++ C# PostgreSQL 18 中文 ASCIIWord",
+            text_segments=(
+                SuggestionTextSegment(
+                    "body",
+                    "正文包含 C++ C# PostgreSQL 18 中文 ASCIIWord。",
+                    "paragraph",
+                ),
+            ),
+        )
+        self.assertTrue(_is_safe_literal_prefilter(snap.title))
+        vocabulary = [
+            {"id": 1, "name": "C++", "slug": "cpp"},
+            {"id": 2, "name": "C#", "slug": "csharp"},
+            {"id": 3, "name": "PostgreSQL 18", "slug": "postgresql-18"},
+            {"id": 4, "name": "中文", "slug": "zh"},
+            {"id": 5, "name": "ASCIIWord", "slug": "asciiword"},
+            {"id": 6, "name": "not-present", "slug": "not-present"},
+        ]
+        # 验证安全语料下确实跳过未命中标签（不编译 not-present 正则）
+        compiled_patterns: list[str] = []
+        orig_compile = __import__("discovery.tag_suggestions", fromlist=["_compile_term_pattern"])._compile_term_pattern
+
+        def spy_compile(term: str):
+            compiled_patterns.append(term)
+            return orig_compile(term)
+
+        with patch("discovery.tag_suggestions._compile_term_pattern", side_effect=spy_compile):
+            optimized = suggest_tags_from_vocabulary(snap, vocabulary=vocabulary, limit=10)
+        self.assertNotIn("not-present", compiled_patterns)
+        self.assertIn("C++", compiled_patterns)
+
+        with patch(
+            "discovery.tag_suggestions._is_safe_literal_prefilter",
+            return_value=False,
+        ):
+            reference = suggest_tags_from_vocabulary(snap, vocabulary=vocabulary, limit=10)
+        self.assertEqual(optimized.suggestions, reference.suggestions)
+
+    def test_literal_prefilter_falls_back_for_special_unicode_case_folding(self):
+        from discovery.tag_suggestions import _is_safe_literal_prefilter
+
+        # NFKC 后仍保留的特殊大小写折叠字符：İ (U+0130), ı (U+0131), ß
+        for ch in ("İ", "ı", "ß"):
+            self.assertFalse(_is_safe_literal_prefilter(ch))
+        snap_special = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            title="Straße \u0130ndex \u0131nfo \u212a",
+            summary="Straße \u0130ndex \u0131nfo",
+            text_segments=(
+                SuggestionTextSegment("body", "正文含 Straße \u0130ndex \u0131nfo。", "paragraph"),
+            ),
+        )
+        vocab_special = [
+            {"id": 1, "name": "Straße", "slug": "strasse"},
+            {"id": 2, "name": "index", "slug": "index"},
+            {"id": 3, "name": "info", "slug": "info"},
+            {"id": 4, "name": "k", "slug": "k"},
+            {"id": 5, "name": "not-present", "slug": "not-present"},
+        ]
+        with patch("discovery.tag_suggestions._is_safe_literal_prefilter", return_value=False):
+            reference = suggest_tags_from_vocabulary(snap_special, vocabulary=vocab_special, limit=10)
+        optimized = suggest_tags_from_vocabulary(snap_special, vocabulary=vocab_special, limit=10)
+        self.assertEqual(optimized.suggestions, reference.suggestions)
+
+        # 对称用例：语料纯 ASCII，标签含 İ / ı
+        snap_ascii = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            title="ASCII index info",
+            summary="ASCII index info",
+            text_segments=(SuggestionTextSegment("body", "ASCII index info", "paragraph"),),
+        )
+        vocab_turkish = [
+            {"id": 10, "name": "\u0130ndex", "slug": "t-index"},
+            {"id": 11, "name": "\u0131nfo", "slug": "t-info"},
+        ]
+        with patch("discovery.tag_suggestions._is_safe_literal_prefilter", return_value=False):
+            ref_t = suggest_tags_from_vocabulary(snap_ascii, vocabulary=vocab_turkish, limit=10)
+        opt_t = suggest_tags_from_vocabulary(snap_ascii, vocabulary=vocab_turkish, limit=10)
+        self.assertEqual(opt_t.suggestions, ref_t.suggestions)
+
 
 class RelatedCandidateTests(TestCase):
     def setUp(self):
@@ -495,6 +582,171 @@ class RelatedCandidateTests(TestCase):
             q_small,
             q_large,
             f"SQL 查询数不应随候选数增长: small={q_small} (c={c_small}), large={q_large} (c={c_large})",
+        )
+
+    def test_text_recall_handles_literal_special_terms_and_null_search_vector(self):
+        from discovery.related_candidates import _merge_rows
+
+        source = self._published_blog(self.column, "Literal source")
+        candidate = self._published_blog(self.other_column, "Literal candidate")
+        distractor = self._published_blog(self.other_column, "Distractor plain")
+        self._ensure_document(source)
+        self._ensure_document(
+            candidate,
+            body_chunks=(
+                r"c++ c# postgresql 18 $graphlookup & | ! ( ) ' : % _ ` \ ^ * ? [ ] { } .",
+            ),
+        )
+        self._ensure_document(
+            distractor,
+            body_chunks=("cxxxx graphlookup plainword abcd",),
+        )
+        terms = [
+            "C++",
+            "C#",
+            "PostgreSQL 18",
+            "$graphLookup",
+            "&",
+            "|",
+            "!",
+            "(",
+            ")",
+            "'",
+            ":",
+            "%",
+            "_",
+            "`",
+            "\\",
+            "^",
+            "*",
+            "?",
+            "[",
+            "]",
+            "{",
+            "}",
+            ".",
+        ]
+        snapshot = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            page_id=source.id,
+            site_id=self.site.id,
+            title="Literal source",
+        )
+        for term in terms:
+            captured_text_ids: list[int] = []
+
+            def spy_merge(branch_rows):
+                for name, rows in branch_rows:
+                    if name == "text":
+                        captured_text_ids.extend(int(r["page_id"]) for r in rows)
+                return _merge_rows(branch_rows)
+
+            with (
+                patch("discovery.related_candidates._snapshot_terms", return_value=[term]),
+                patch("discovery.related_candidates._merge_rows", side_effect=spy_merge),
+            ):
+                result = get_related_candidates(snapshot, site=self.site)
+            self.assertFalse(result.degraded, f"term={term!r} 不应降级")
+            self.assertEqual(
+                captured_text_ids,
+                [candidate.id],
+                f"term={term!r} 应精确字面命中 candidate 且排除 distractor，实际={captured_text_ids}",
+            )
+
+    def test_body_mask_counts_terms_once_across_chunks_and_not_across_boundaries(self):
+        source = self._published_blog(self.column, "Mask source")
+        repeated = self._published_blog(self.other_column, "Repeated body")
+        separate = self._published_blog(self.other_column, "Separate body")
+        split = self._published_blog(self.other_column, "Split body")
+        self._ensure_document(source)
+        self._ensure_document(repeated, body_chunks=("索引", "索引"))
+        self._ensure_document(separate, body_chunks=("索引", "聚合"))
+        self._ensure_document(split, body_chunks=("索", "引"))
+        snapshot = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            page_id=source.id,
+            site_id=self.site.id,
+            title="Mask source",
+        )
+        with patch(
+            "discovery.related_candidates._snapshot_terms",
+            return_value=["索引", "聚合"],
+        ):
+            result = get_related_candidates(snapshot, site=self.site)
+        scores = {item.page_id: item.score for item in result.candidates}
+        self.assertGreater(scores[separate.id], scores[repeated.id])
+        self.assertGreater(scores[repeated.id], scores[split.id])
+        self.assertAlmostEqual(scores[separate.id] - scores[repeated.id], 1.0)
+
+    def test_sql_uses_regex_early_stop_and_single_materialized_bit_or(self):
+        source = self._published_blog(self.column, "SQL source")
+        candidate = self._published_blog(self.other_column, "SQL candidate")
+        self._ensure_document(source)
+        self._ensure_document(candidate, body_chunks=("索引 聚合",))
+        snapshot = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            page_id=source.id,
+            site_id=self.site.id,
+            title="SQL source",
+        )
+        with patch(
+            "discovery.related_candidates._snapshot_terms",
+            return_value=["索引", "聚合"],
+        ):
+            with CaptureQueriesContext(connection) as captured:
+                get_related_candidates(snapshot, site=self.site)
+        sql_text = "\n".join(query["sql"] for query in captured.captured_queries)
+        body_sql = next(
+            query["sql"]
+            for query in captured.captured_queries
+            if "candidate_chunks" in query["sql"]
+        )
+        text_sql = next(query["sql"] for query in captured.captured_queries if "~*" in query["sql"])
+        self.assertIn("MATERIALIZED", body_sql.upper())
+        self.assertEqual(body_sql.upper().count("BIT_OR"), 1)
+        self.assertNotIn("EXISTS", body_sql.upper())
+        self.assertIn("LIMIT 1", text_sql.upper())
+        self.assertIn("~*", text_sql)
+        self.assertNotIn("search_vector", sql_text)
+
+    def test_text_branch_keeps_the_first_fifty_documents_in_order(self):
+        source = self._published_blog(self.column, "Fifty source")
+        self._ensure_document(source)
+        candidates = []
+        for index in range(51):
+            page = self._published_blog(
+                self.other_column,
+                f"Fifty candidate {index}",
+                authored_on=date(2026, 12, 28) - timedelta(days=index),
+            )
+            self._ensure_document(page, body_chunks=("有序召回",), authored_on=page.authored_on)
+            candidates.append(page)
+
+        captured_branches = {}
+        original_merge_rows = related_candidates_module._merge_rows
+
+        def capture_and_merge(branch_rows):
+            captured_branches.update({source_name: rows for source_name, rows in branch_rows})
+            return original_merge_rows(branch_rows)
+
+        snapshot = SuggestionSourceSnapshot(
+            type_key="blog_page",
+            page_id=source.id,
+            site_id=self.site.id,
+            title="Fifty source",
+        )
+        with patch(
+            "discovery.related_candidates._snapshot_terms",
+            return_value=["有序召回"],
+        ), patch(
+            "discovery.related_candidates._merge_rows",
+            side_effect=capture_and_merge,
+        ):
+            get_related_candidates(snapshot, site=self.site)
+        self.assertEqual(len(captured_branches["text"]), 50)
+        self.assertEqual(
+            [row["page_id"] for row in captured_branches["text"]],
+            [page.id for page in candidates[:50]],
         )
 
     def test_empty_terms_does_not_crash(self):

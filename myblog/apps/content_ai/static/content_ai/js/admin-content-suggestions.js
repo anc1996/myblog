@@ -2071,6 +2071,23 @@
             editForm.addEventListener("input", handleFormMutation);
             editForm.addEventListener("change", handleFormMutation);
         }
+        // Wagtail 8.1.1 tag-it.js 删除标签时通过 jQuery .trigger("change") 通知，不派发原生 DOM change
+        var $watchedTags = null;
+        var tagInput = getTagInputEl();
+        if (tagInput && win && typeof win.jQuery === "function") {
+            var $tags = win.jQuery(tagInput);
+            if (
+                $tags &&
+                typeof $tags.on === "function" &&
+                typeof $tags.off === "function"
+            ) {
+                $watchedTags = $tags;
+                $watchedTags.on(
+                    "change.contentSuggestions",
+                    handleFormMutation
+                );
+            }
+        }
         if (typeof doc.addEventListener === "function") {
             doc.addEventListener("keydown", handleDocumentKeydown);
         }
@@ -2085,6 +2102,13 @@
             if (editForm && typeof editForm.removeEventListener === "function") {
                 editForm.removeEventListener("input", handleFormMutation);
                 editForm.removeEventListener("change", handleFormMutation);
+            }
+            if ($watchedTags) {
+                $watchedTags.off(
+                    "change.contentSuggestions",
+                    handleFormMutation
+                );
+                $watchedTags = null;
             }
             if (typeof doc.removeEventListener === "function") {
                 doc.removeEventListener("keydown", handleDocumentKeydown);

@@ -53,7 +53,7 @@ from .forms import AIPromptBindingAdminForm, AIPromptTemplateAdminForm
 from .models import AIPromptBinding, AIPromptTemplate, AIServiceSettings
 from .suggestion_views import content_suggestions_editor_preview
 
-CONTENT_AI_ASSET_VERSION = "20261228a"
+CONTENT_AI_ASSET_VERSION = "20261228b"
 
 
 def _ai_static(asset_path: str) -> str:

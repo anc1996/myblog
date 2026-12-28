@@ -368,6 +368,9 @@ function createEditorHarness(options = {}) {
             return { type, bubbles: Boolean(init && init.bubbles) };
         }
     };
+    if (options.jQuery !== undefined) {
+        mockWin.jQuery = options.jQuery;
+    }
 
     const fetchCalls = [];
     const defaultFetch = async (url, init) => {
@@ -1144,6 +1147,141 @@ test("adoptTag and adoptAllTags recheck live signature, mark stale, and abort on
     assert.equal(hAll.controller.staleBanner.hidden, false);
     assert.equal(hAll.controller.adoptAllBtn.disabled, true);
     hAll.controller.destroy();
+});
+
+// 8b. jQuery change.contentSuggestions for Wagtail tag-it.js chip deletion & lifecycle
+test("jQuery change.contentSuggestions marks panel stale on tagit removal, ignores adopt-time triggers, and cleans up on destroy", async () => {
+    const onCalls = [];
+    const offCalls = [];
+    const bindings = new Map();
+    let watchedNode = null;
+    let tagitList = ["Django", "Python"];
+
+    function triggerJQueryEvent(eventName) {
+        const list = bindings.get(eventName) || [];
+        for (const fn of list.slice()) {
+            fn({ type: eventName });
+        }
+    }
+
+    function mockJQuery(node) {
+        if (node && node.id === "id_tags") {
+            watchedNode = node;
+        }
+        return {
+            on(eventName, handler) {
+                onCalls.push({ node, eventName, handler });
+                if (!bindings.has(eventName)) bindings.set(eventName, []);
+                bindings.get(eventName).push(handler);
+                return this;
+            },
+            off(eventName, handler) {
+                offCalls.push({ node, eventName, handler });
+                const list = bindings.get(eventName);
+                if (list) {
+                    const idx = list.indexOf(handler);
+                    if (idx >= 0) list.splice(idx, 1);
+                }
+                return this;
+            },
+            data(key) {
+                return key === "ui-tagit" || key === "uiTagit" ? { mock: true } : null;
+            },
+            tagit(cmd, value) {
+                if (cmd === "assignedTags") {
+                    return tagitList.slice();
+                }
+                if (cmd === "createTag") {
+                    tagitList.push(value);
+                    if (node) node.value = tagitList.join(", ");
+                    // Simulate Wagtail tag-it.js _updateSingleTagsField triggering jQuery change during adoption
+                    triggerJQueryEvent("change.contentSuggestions");
+                }
+            }
+        };
+    }
+    mockJQuery.fn = { tagit() {} };
+
+    const h = createEditorHarness({ jQuery: mockJQuery });
+    assert.equal(watchedNode, h.tagsInput);
+    assert.equal(onCalls.length, 1);
+    assert.equal(onCalls[0].node, h.tagsInput);
+    assert.equal(onCalls[0].eventName, "change.contentSuggestions");
+    assert.equal(onCalls[0].handler, h.controller.handleFormMutation);
+
+    h.controller.expand();
+    const initialRes = await h.controller.fetchSuggestions();
+    assert.equal(initialRes.ok, true);
+    assert.equal(h.controller.staleBanner.hidden, true);
+    assert.equal(h.controller.adoptAllBtn.disabled, false);
+
+    // 1) Adopting a single tag triggers jQuery change while isApplyingTag=true -> must NOT mark stale
+    const singleRes = h.controller.adoptTag("Wagtail");
+    assert.deepEqual(singleRes.added, ["Wagtail"]);
+    assert.equal(h.tagsInput.value, "Django, Python, Wagtail");
+    assert.equal(h.controller.store.getState().stale, false);
+    assert.equal(h.controller.staleBanner.hidden, true);
+
+    // Trailing jQuery change with matching signature -> still must NOT mark stale
+    triggerJQueryEvent("change.contentSuggestions");
+    assert.equal(h.controller.store.getState().stale, false);
+    assert.equal(h.controller.staleBanner.hidden, true);
+
+    // 2) Adopting all remaining tags triggers jQuery change during adoptAllTags -> must NOT mark stale
+    const allRes = h.controller.adoptAllTags();
+    assert.deepEqual(allRes.added, ["PostgreSQL"]);
+    assert.equal(h.tagsInput.value, "Django, Python, Wagtail, PostgreSQL");
+    assert.equal(h.controller.store.getState().stale, false);
+    assert.equal(h.controller.staleBanner.hidden, true);
+
+    // Re-fetch so we have fresh adoptable candidates again before simulating tagit chip deletion
+    tagitList = ["Django", "Python"];
+    h.tagsInput.value = "Django, Python";
+    const refreshed = await h.controller.fetchSuggestions();
+    assert.equal(refreshed.ok, true);
+    assert.equal(h.controller.staleBanner.hidden, true);
+    assert.equal(h.controller.adoptAllBtn.disabled, false);
+
+    // 3) Simulate tag-it × chip deletion: updates #id_tags value and fires jQuery change ONLY (no native DOM change)
+    tagitList = ["Django"];
+    h.tagsInput.value = "Django";
+    triggerJQueryEvent("change.contentSuggestions");
+
+    assert.equal(h.controller.store.getState().stale, true);
+    assert.equal(h.controller.staleBanner.hidden, false);
+    assert.equal(h.controller.adoptAllBtn.disabled, true);
+    const wagtailAdoptBtn = h.controller.tagsList.querySelector('[data-cs-tag-adopt="wagtail"]');
+    assert.ok(wagtailAdoptBtn);
+    assert.equal(wagtailAdoptBtn.disabled, true);
+
+    // 4) destroy() symmetrically unbinds change.contentSuggestions with the exact handler
+    h.controller.destroy();
+    assert.equal(offCalls.length, 1);
+    assert.equal(offCalls[0].node, h.tagsInput);
+    assert.equal(offCalls[0].eventName, "change.contentSuggestions");
+    assert.equal(offCalls[0].handler, h.controller.handleFormMutation);
+    assert.equal((bindings.get("change.contentSuggestions") || []).length, 0);
+});
+
+test("panel works identically without window.jQuery (native change listener fallback)", async () => {
+    const h = createEditorHarness();
+    assert.equal(h.win.jQuery, undefined);
+
+    h.controller.expand();
+    const res = await h.controller.fetchSuggestions();
+    assert.equal(res.ok, true);
+    assert.equal(h.controller.staleBanner.hidden, true);
+    assert.equal(h.controller.adoptAllBtn.disabled, false);
+
+    // Native change event on #id_tags still marks panel stale and disables adopt buttons
+    h.tagsInput.value = "Django";
+    h.tagsInput.dispatchEvent({ type: "change", bubbles: true });
+    assert.equal(h.controller.store.getState().stale, true);
+    assert.equal(h.controller.staleBanner.hidden, false);
+    assert.equal(h.controller.adoptAllBtn.disabled, true);
+
+    // destroy() cleanly tears down without jQuery
+    assert.doesNotThrow(() => h.controller.destroy());
 });
 
 // 9. Static JS & CSS hygiene gate

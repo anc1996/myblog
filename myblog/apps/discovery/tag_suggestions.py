@@ -60,6 +60,25 @@ _EXCLUDED_BLOCKS = {
 }
 
 
+def _is_safe_literal_prefilter(text: str) -> bool:
+    """判断 lower() 是否足以作为 IGNORECASE 字面量匹配的无损预过滤。"""
+    for char in text:
+        if char.isascii():
+            continue
+        codepoint = ord(char)
+        if (
+            0x3400 <= codepoint <= 0x4DBF
+            or 0x4E00 <= codepoint <= 0x9FFF
+            or 0x3040 <= codepoint <= 0x30FF
+            or 0xAC00 <= codepoint <= 0xD7AF
+        ):
+            continue
+        if unicodedata.category(char)[0] in {"P", "S", "N", "Z"}:
+            continue
+        return False
+    return True
+
+
 def _is_mixed_hex_token(token: str) -> bool:
     return (
         len(token) >= 4
@@ -255,12 +274,14 @@ def suggest_tags_from_vocabulary(
 
     body_sources, summary_sources = _allowed_evidence(snapshot)
     title = _normalise(snapshot.title)
+    searchable_source = "\n".join([title, *summary_sources, *body_sources])
+    searchable = searchable_source.lower()
+    searchable_is_safe = _is_safe_literal_prefilter(searchable_source)
     scored: list[tuple[float, int, int, int, int, TagSuggestion]] = []
     seen_names: set[str] = set()
 
     for tag_id, raw_name, raw_slug in vocabulary_rows:
         name = _normalise(raw_name)
-        slug = _normalise(raw_slug)
         name_key = name.casefold()
         if (
             not name
@@ -272,6 +293,12 @@ def suggest_tags_from_vocabulary(
         ):
             continue
         seen_names.add(name_key)
+        if (
+            searchable_is_safe
+            and _is_safe_literal_prefilter(name)
+            and name_key not in searchable
+        ):
+            continue
 
         pattern = _compile_term_pattern(name)
         title_matches = _find_matches(title, pattern)
@@ -290,6 +317,7 @@ def suggest_tags_from_vocabulary(
         if exact_count == 0:
             continue
 
+        slug = _normalise(raw_slug)
         generic_penalty = 1.0 if name_key in _GENERIC_TAGS else 0.0
         score = (
             4 * len(title_matches)

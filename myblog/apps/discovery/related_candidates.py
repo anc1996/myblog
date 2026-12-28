@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
-from django.db import DatabaseError
-from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, When
+from django.db import DatabaseError, connection
+from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, Value, When
 from django.utils import timezone
 from taggit.models import Tag
 from wagtail.models import Page, Site
@@ -92,6 +93,7 @@ _SOURCE_LABELS = {
 }
 _MAX_SELECTED_TAG_NAME_LOOKUPS = 64
 _MAX_SELECTED_TAG_NAME_CHARS = 160
+_REGEX_META_RE = re.compile(r"([.^$*+?()\[\]{}|\\])")
 
 
 def _empty(snapshot: SuggestionSourceSnapshot, warning: str | None = None) -> RelatedCandidateResult:
@@ -243,6 +245,95 @@ def _document_fields():
         "depth",
         "effective_revision_id",
     )
+
+
+def _text_regex_pattern(terms: list[str]) -> str:
+    """将多个词安全合并为一个 PostgreSQL ~* 字面量匹配表达式。"""
+    escaped_terms = []
+    for term in terms:
+        clean_term = str(term).replace("\x00", "")
+        if clean_term:
+            escaped_terms.append(_REGEX_META_RE.sub(r"\\\1", clean_term))
+    return "(?:" + "|".join(escaped_terms) + ")" if escaped_terms else ""
+
+
+def _body_term_masks(
+    merged_doc_ids: list[int],
+    terms: list[str],
+    *,
+    site_id: int,
+) -> dict[int, int]:
+    """一次读取正文分块并用位掩码计算每篇文档命中的词集合。"""
+    # 当前 MAX_RECALL_TERMS = 12，远低于 30；切片保护确保位掩码严格落在 PostgreSQL int4 范围内。
+    body_terms = [str(term).replace("\x00", "") for term in terms[:30]]
+    body_terms = [term for term in body_terms if term]
+    if not merged_doc_ids or not body_terms:
+        return {}
+
+    quote_name = connection.ops.quote_name
+    document_meta = PublishedSearchDocument._meta
+    chunk_meta = PublishedSearchChunk._meta
+    document_id_column = quote_name(document_meta.get_field("id").column)
+    document_index_generation_column = quote_name(
+        document_meta.get_field("index_generation").column
+    )
+    document_is_live_column = quote_name(document_meta.get_field("is_live").column)
+    document_is_recycled_column = quote_name(
+        document_meta.get_field("is_recycled").column
+    )
+    document_site_id_column = quote_name(document_meta.get_field("site_id").column)
+    chunk_document_id_column = quote_name(
+        chunk_meta.get_field("document").column
+    )
+    chunk_field_name_column = quote_name(chunk_meta.get_field("field_name").column)
+    chunk_normalized_text_column = quote_name(
+        chunk_meta.get_field("normalized_text").column
+    )
+    document_table = quote_name(document_meta.db_table)
+    chunk_table = quote_name(chunk_meta.db_table)
+    id_placeholders = ", ".join(["%s"] * len(merged_doc_ids))
+    mask_parts = []
+    mask_params: list[Any] = []
+    for index, term in enumerate(body_terms):
+        mask_parts.append(
+            "CASE WHEN strpos(txt, UPPER(%s)) > 0 THEN %s ELSE 0 END"
+        )
+        mask_params.extend((term, 1 << index))
+
+    sql = f"""
+        WITH candidate_chunks AS MATERIALIZED (
+            SELECT
+                c.{chunk_document_id_column} AS document_id,
+                UPPER(COALESCE(c.{chunk_normalized_text_column}, '')) AS txt
+            FROM {chunk_table} AS c
+            INNER JOIN {document_table} AS d
+                ON d.{document_id_column} = c.{chunk_document_id_column}
+            WHERE c.{chunk_document_id_column} IN ({id_placeholders})
+              AND c.{chunk_field_name_column} = %s
+              AND d.{document_index_generation_column} = %s
+              AND d.{document_is_live_column} = %s
+              AND d.{document_is_recycled_column} = %s
+              AND d.{document_site_id_column} = %s
+        )
+        SELECT document_id, BIT_OR({" + ".join(mask_parts)}) AS body_term_mask
+        FROM candidate_chunks
+        GROUP BY document_id
+    """
+    params = [
+        *merged_doc_ids,
+        "body",
+        1,
+        True,
+        False,
+        site_id,
+        *mask_params,
+    ]
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        return {
+            int(document_id): int(mask or 0)
+            for document_id, mask in cursor.fetchall()
+        }
 
 
 def _merge_rows(branch_rows: list[tuple[str, list[dict[str, Any]]]]) -> dict[int, dict[str, Any]]:
@@ -457,6 +548,7 @@ def get_related_candidates(
             excluded_ids.add(int(snapshot.page_id))
         if excluded_ids:
             eligible_docs = eligible_docs.exclude(page_id__in=excluded_ids)
+        recall_base_docs = base_docs.exclude(page_id__in=excluded_ids) if excluded_ids else base_docs
 
         branches: list[tuple[str, list[dict[str, Any]]]] = []
         if active_tag_ids:
@@ -486,22 +578,46 @@ def get_related_candidates(
             )
             branches.append(("column", column_rows))
 
-        terms = _published_doc_terms(current_doc) if mode == "public_live" else _snapshot_terms(snapshot)
+        raw_terms = _published_doc_terms(current_doc) if mode == "public_live" else _snapshot_terms(snapshot)
+        terms = [
+            clean_term
+            for raw in raw_terms
+            if (clean_term := str(raw).replace("\x00", ""))
+        ]
         if terms:
-            text_query = Q()
-            for term in terms:
-                text_query |= Q(normalized_text__icontains=term)
-            matching_document_ids = (
-                PublishedSearchChunk.objects.filter(text_query)
-                .values("document_id")
-                .distinct()
-            )
-            text_rows = list(
-                eligible_docs.filter(pk__in=matching_document_ids)
-                .order_by("-authored_on", "-page_id")
-                .values(*_document_fields())[:RECALL_BRANCH_LIMIT]
-            )
-            branches.append(("text", text_rows))
+            text_pattern = _text_regex_pattern(terms)
+            if text_pattern:
+                # 使用 Django 原生 __iregex（PostgreSQL 生成 "U0"."normalized_text" ~* %s），
+                # 零 RawSQL、自动绑定表别名并安全参数化。
+                chunk_hit = PublishedSearchChunk.objects.filter(
+                    document_id=OuterRef("pk"),
+                    normalized_text__iregex=text_pattern,
+                )
+                # 先在单表 base_docs 上用 EXISTS 召回，避免 4 列 wagtailcore_page 关联
+                # 让 PG18 低估行数而放弃日期索引提前终止和 trigram GIN；再用 eligible_docs 严格复核实时资格。
+                text_doc_ids = list(
+                    recall_base_docs.filter(Exists(chunk_hit))
+                    .order_by("-authored_on", "-page_id")
+                    .values_list("pk", flat=True)[:RECALL_BRANCH_LIMIT]
+                )
+                if text_doc_ids:
+                    text_rows = list(
+                        eligible_docs.filter(pk__in=text_doc_ids)
+                        .order_by("-authored_on", "-page_id")
+                        .values(*_document_fields())[:RECALL_BRANCH_LIMIT]
+                    )
+                    if (
+                        len(text_doc_ids) == RECALL_BRANCH_LIMIT
+                        and len(text_rows) < RECALL_BRANCH_LIMIT
+                    ):
+                        text_rows = list(
+                            eligible_docs.filter(Exists(chunk_hit))
+                            .order_by("-authored_on", "-page_id")
+                            .values(*_document_fields())[:RECALL_BRANCH_LIMIT]
+                        )
+                else:
+                    text_rows = []
+                branches.append(("text", text_rows))
 
         site_rows = list(
             eligible_docs.order_by("-authored_on", "-page_id")
@@ -516,37 +632,26 @@ def get_related_candidates(
             # 单条有界聚合按“命中词数”计算 title/summary/body 分数，避免多 chunk 重复放大 body 分。
             title_expr = None
             summary_expr = None
-            body_expr = None
             for term in terms:
                 title_hit = Case(
-                    When(title__icontains=term, then=1),
-                    default=0,
+                    When(title__icontains=term, then=Value(1)),
+                    default=Value(0),
                     output_field=IntegerField(),
                 )
                 summary_hit = Case(
-                    When(summary__icontains=term, then=1),
-                    default=0,
-                    output_field=IntegerField(),
-                )
-                body_hit = Case(
-                    When(
-                        Exists(
-                            PublishedSearchChunk.objects.filter(
-                                document_id=OuterRef("pk"),
-                                field_name="body",
-                                normalized_text__icontains=term,
-                            )
-                        ),
-                        then=1,
-                    ),
-                    default=0,
+                    When(summary__icontains=term, then=Value(1)),
+                    default=Value(0),
                     output_field=IntegerField(),
                 )
                 title_expr = title_hit if title_expr is None else title_expr + title_hit
                 summary_expr = summary_hit if summary_expr is None else summary_expr + summary_hit
-                body_expr = body_hit if body_expr is None else body_expr + body_hit
 
             merged_doc_ids = [int(item["id"]) for item in merged.values()]
+            body_term_mask = _body_term_masks(
+                merged_doc_ids,
+                terms,
+                site_id=int(site.pk),
+            )
             hit_rows = list(
                 PublishedSearchDocument.objects.filter(
                     id__in=merged_doc_ids,
@@ -558,14 +663,12 @@ def get_related_candidates(
                 .annotate(
                     title_term_hit=title_expr,
                     summary_term_hit=summary_expr,
-                    body_term_hit=body_expr,
                 )
                 .values(
                     "id",
                     "page_id",
                     "title_term_hit",
                     "summary_term_hit",
-                    "body_term_hit",
                 )
             )
             for row in hit_rows:
@@ -573,7 +676,9 @@ def get_related_candidates(
                 if item is not None and int(item["id"]) == int(row["id"]):
                     item["title_term_hit"] = row["title_term_hit"]
                     item["summary_term_hit"] = row["summary_term_hit"]
-                    item["body_term_hit"] = row["body_term_hit"]
+                    item["body_term_hit"] = int(
+                        body_term_mask.get(int(row["id"]), 0)
+                    ).bit_count()
 
         scored_rows = _score_rows(merged, today=timezone.localdate())
         final_rows = scored_rows[:effective_limit]

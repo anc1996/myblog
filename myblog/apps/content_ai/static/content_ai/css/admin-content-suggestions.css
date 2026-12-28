@@ -574,6 +574,13 @@
     min-width: 0;
 }
 
+/* 桌面端 (>=50em) 为 Wagtail 8.1.1 浮动全部折叠按钮留出顶部空间，避免遮挡刷新按钮 */
+@media screen and (min-width: 50em) {
+    body:has(.w-minimap__collapse-all--floating) .cs-panel {
+        margin-block-start: 3.5rem;
+    }
+}
+
 /* 响应式：平板与手机 (含 390x844) 无横向溢出 */
 @media (max-width: 900px) {
     .cs-grid {
