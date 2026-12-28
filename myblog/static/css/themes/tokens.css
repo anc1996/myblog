@@ -9,6 +9,9 @@
      - html[data-theme="light" | "dark"]：控制当前实际明暗与 color-scheme。
    ============================================================================ */
 
+/* 级联层序契约（F2）：现阶段仅声明层序、暂不包裹现有规则，避免未分层样式反压分层样式。 */
+@layer reset, theme, base, components, patterns, pages, utilities, overrides;
+
 :root {
   /* 1. 基础色阶（Primitive Tokens） */
   --palette-mist-50: #f8fafc;
