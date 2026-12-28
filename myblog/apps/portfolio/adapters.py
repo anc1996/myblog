@@ -15,6 +15,7 @@ from discovery.contracts import (
     PublishedAuthorRef,
     PublishedPayload,
     PublicListingCapabilities,
+    SuggestionCapabilities,
     TextSegment,
     TypeAdapterContract,
 )
@@ -37,6 +38,10 @@ class ProjectPageAdapter:
         feed_enabled=True,
         archive_enabled=True,
         supported_dimensions=("type", "tag", "author"),
+    )
+    suggestion_capabilities = SuggestionCapabilities(
+        tag_suggestions_enabled=True,
+        auto_related_enabled=True,
     )
     analytics_capabilities = AnalyticsCapabilities(
         kind="detail",

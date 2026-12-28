@@ -10,7 +10,12 @@
 import logging
 from typing import Any
 from django.apps import apps as django_apps
-from discovery.contracts import AnalyticsCapabilities, EntryAnalyticsSpec, TypeAdapterContract
+from discovery.contracts import (
+    AnalyticsCapabilities,
+    EntryAnalyticsSpec,
+    SuggestionCapabilities,
+    TypeAdapterContract,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +208,47 @@ def get_analytics_capabilities(type_key: str) -> AnalyticsCapabilities | None:
         return None
     caps = getattr(adapter, "analytics_capabilities", None)
     return caps if isinstance(caps, AnalyticsCapabilities) else None
+
+
+def get_suggestion_capabilities(type_key: str) -> SuggestionCapabilities | None:
+    """根据 type_key 获取页面类型声明的建议服务能力。"""
+    adapter = _ADAPTER_REGISTRY.get(type_key)
+    if adapter is None:
+        return None
+    caps = getattr(adapter, "suggestion_capabilities", None)
+    return caps if isinstance(caps, SuggestionCapabilities) else None
+
+
+def is_tag_suggestion_enabled(adapter: Any) -> bool:
+    """严格判定适配器是否显式开启只读标签建议。"""
+    if adapter is None:
+        return False
+    caps = getattr(adapter, "suggestion_capabilities", None)
+    return isinstance(caps, SuggestionCapabilities) and caps.tag_suggestions_enabled
+
+
+def is_auto_related_enabled(adapter: Any) -> bool:
+    """严格判定适配器是否显式开启自动相关文章候选。"""
+    if adapter is None:
+        return False
+    caps = getattr(adapter, "suggestion_capabilities", None)
+    return isinstance(caps, SuggestionCapabilities) and caps.auto_related_enabled
+
+
+def get_tag_suggestion_enabled_type_keys() -> list[str]:
+    """获取所有开启标签建议能力的页面类型 key。"""
+    return [
+        type_key for type_key, adapter in _ADAPTER_REGISTRY.items()
+        if is_tag_suggestion_enabled(adapter)
+    ]
+
+
+def get_auto_related_enabled_type_keys() -> list[str]:
+    """获取所有开启自动相关文章候选能力的页面类型 key。"""
+    return [
+        type_key for type_key, adapter in _ADAPTER_REGISTRY.items()
+        if is_auto_related_enabled(adapter)
+    ]
 
 
 def list_analytics_adapters() -> list[TypeAdapterContract]:

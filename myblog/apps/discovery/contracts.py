@@ -26,6 +26,26 @@ class PublicListingCapabilities:
 
 
 @dataclass(frozen=True)
+class SuggestionCapabilities:
+    """页面类型接入只读标签建议与自动相关文章候选的能力声明。"""
+
+    tag_suggestions_enabled: bool = False
+    auto_related_enabled: bool = False
+    manual_related_supported: bool = False
+    allowed_evidence_blocks: tuple[str, ...] = (
+        "paragraph",
+        "markdown",
+        "rich_text",
+        "heading",
+        "list",
+        "callout",
+        "summary",
+        "intro",
+        "text",
+    )
+
+
+@dataclass(frozen=True)
 class AnalyticsCapabilities:
     """页面类型或聚合入口接入全站数据分析、四档评价与精选排行体系的能力声明（纯数据结构，无 IO）"""
     kind: str  # "detail"（内容详情）或 "entry"（聚合入口）
