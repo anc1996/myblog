@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date
 from types import SimpleNamespace
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from django.db import DatabaseError
 from django.db.models import Case, Count, Exists, IntegerField, OuterRef, Q, When
 from django.utils import timezone
+from taggit.models import Tag
 from wagtail.models import Page, Site
 
 from content_lifecycle.public_access import resolve_public_site_for_request
@@ -78,6 +80,8 @@ _SOURCE_LABELS = {
     "text": "主题相近",
     "site": "站内最新",
 }
+_MAX_SELECTED_TAG_NAME_LOOKUPS = 64
+_MAX_SELECTED_TAG_NAME_CHARS = 160
 
 
 def _empty(snapshot: SuggestionSourceSnapshot, warning: str | None = None) -> RelatedCandidateResult:
@@ -94,6 +98,15 @@ def _bounded_limit(value: Any, default: int, maximum: int) -> int:
         return max(0, min(int(value), maximum))
     except (TypeError, ValueError):
         return 0
+
+
+def _safe_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _resolve_site(
@@ -370,13 +383,7 @@ def get_related_candidates(
             type_key__in=archive_types,
         )
 
-        active_tag_ids = {int(value) for value in snapshot.selected_tag_ids}
-        active_tag_ids.update(
-            int(ref.tag_id)
-            for ref in snapshot.selected_tags
-            if ref.tag_id is not None
-        )
-        active_tag_ids.update(int(value) for value in suggested_tag_ids)
+        active_tag_ids: set[int] = set()
         if mode == "public_live":
             current_doc = (
                 eligible_docs.filter(
@@ -391,10 +398,49 @@ def get_related_candidates(
             if current_doc is None:
                 return _empty(snapshot)
             active_tag_ids = {
-                int(value)
+                parsed
                 for value in PublishedSearchTag.objects.filter(document_id=current_doc["id"])
                 .values_list("tag_id", flat=True)
+                if (parsed := _safe_int(value)) is not None
             }
+        else:
+            active_tag_ids.update(
+                parsed
+                for value in snapshot.selected_tag_ids
+                if (parsed := _safe_int(value)) is not None
+            )
+            active_tag_ids.update(
+                parsed
+                for ref in snapshot.selected_tags
+                if (parsed := _safe_int(ref.tag_id)) is not None
+            )
+            selected_tag_names: list[str] = []
+            seen_tag_names: set[str] = set()
+            for ref in snapshot.selected_tags[:_MAX_SELECTED_TAG_NAME_LOOKUPS]:
+                if ref.tag_id is not None:
+                    continue
+                name = unicodedata.normalize("NFKC", str(ref.name or "")).strip()
+                if not name:
+                    continue
+                name = name[:_MAX_SELECTED_TAG_NAME_CHARS]
+                name_key = name.casefold()
+                if name_key in seen_tag_names:
+                    continue
+                seen_tag_names.add(name_key)
+                selected_tag_names.append(name)
+            if selected_tag_names:
+                tag_name_query = Q()
+                for name in selected_tag_names:
+                    tag_name_query |= Q(name__iexact=name)
+                active_tag_ids.update(
+                    int(tag_id)
+                    for tag_id in Tag.objects.filter(tag_name_query).values_list("id", flat=True)
+                )
+            active_tag_ids.update(
+                parsed
+                for value in suggested_tag_ids
+                if (parsed := _safe_int(value)) is not None
+            )
 
         excluded_ids = {int(value) for value in excluded_page_ids}
         if snapshot.page_id is not None:

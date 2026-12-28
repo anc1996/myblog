@@ -1,0 +1,627 @@
+/* ============================================================================
+   后台页面编辑器：标签建议与相关文章候选面板 (admin-content-suggestions.css)
+   规范约束：
+   1. 优先复用 Wagtail 8.1 原生 CSS 变量 (--w-color-*)，提供系统色浅/深主题回退；
+   2. 禁止裸色值、禁止通配过渡属性、禁止内联样式、禁止彩色 Emoji；
+   3. 默认折叠不遮挡主编辑区与原生保存/发布栏，桌面与 390px 手机端零横向溢出；
+   4. 数字、评分与日期统一 tabular-nums，动效遵守 prefers-reduced-motion。
+   ============================================================================ */
+
+.cs-panel {
+    --cs-surface: var(--w-color-surface-page, var(--color-surface, Canvas));
+    --cs-surface-subtle: var(
+        --w-color-surface-header,
+        var(--color-surface-muted, color-mix(in srgb, Canvas 94%, CanvasText 6%))
+    );
+    --cs-surface-info: var(
+        --w-color-surface-info-panel,
+        color-mix(in srgb, var(--cs-accent) 10%, var(--cs-surface))
+    );
+    --cs-border: var(
+        --w-color-border-furniture,
+        var(--color-border, color-mix(in srgb, CanvasText 18%, transparent))
+    );
+    --cs-border-strong: var(
+        --w-color-border-field-hover,
+        color-mix(in srgb, CanvasText 32%, transparent)
+    );
+    --cs-text: var(--w-color-text-label, var(--color-text, CanvasText));
+    --cs-text-muted: var(
+        --w-color-text-context,
+        var(--color-text-muted, color-mix(in srgb, CanvasText 68%, Canvas))
+    );
+    --cs-accent: var(--w-color-secondary, var(--color-accent, Highlight));
+    --cs-focus: var(--w-color-focus, var(--cs-accent));
+    --cs-positive: var(
+        --w-color-positive-100,
+        color-mix(in srgb, var(--cs-accent) 82%, CanvasText)
+    );
+    --cs-warning: var(--w-color-warning-100, Mark);
+    --cs-danger: var(--w-color-critical-200, var(--w-color-text-error, CanvasText));
+    --cs-ease: cubic-bezier(0.22, 1, 0.36, 1);
+
+    box-sizing: border-box;
+    margin: 12px 24px;
+    max-width: calc(100% - 48px);
+    border: 1px solid var(--cs-border);
+    border-radius: 8px;
+    background-color: var(--cs-surface);
+    color: var(--cs-text);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    overflow: hidden;
+}
+
+.cs-panel *,
+.cs-panel *::before,
+.cs-panel *::after {
+    box-sizing: border-box;
+}
+
+.cs-panel [hidden] {
+    display: none;
+}
+
+/* 顶部折叠栏 */
+.cs-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 8px 14px;
+    background-color: var(--cs-surface-subtle);
+}
+
+.cs-panel.is-expanded .cs-header {
+    border-bottom: 1px solid var(--cs-border);
+}
+
+.cs-header-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    min-width: 0;
+    flex: 1 1 240px;
+}
+
+.cs-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 4px 10px 4px 6px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background-color: transparent;
+    color: var(--cs-text);
+    font-size: 0.875rem;
+    font-weight: 700;
+    line-height: 1.3;
+    cursor: pointer;
+    transition:
+        background-color 160ms var(--cs-ease),
+        border-color 160ms var(--cs-ease),
+        color 160ms var(--cs-ease);
+}
+
+.cs-toggle-btn:hover {
+    background-color: var(--cs-surface);
+    border-color: var(--cs-border);
+}
+
+.cs-toggle-btn:focus-visible {
+    outline: 2px solid var(--cs-focus);
+    outline-offset: 2px;
+}
+
+.cs-chevron {
+    transition: transform 180ms var(--cs-ease);
+}
+
+.cs-panel.is-expanded .cs-chevron {
+    transform: rotate(90deg);
+}
+
+.cs-title {
+    white-space: nowrap;
+}
+
+.cs-header-hint {
+    font-size: 0.8125rem;
+    color: var(--cs-text-muted);
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.cs-header-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+/* 图标 */
+.cs-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+    display: inline-block;
+}
+
+.cs-icon--sm {
+    width: 14px;
+    height: 14px;
+}
+
+/* 按钮体系 */
+.cs-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--cs-border);
+    background-color: var(--cs-surface);
+    color: var(--cs-text);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.3;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+        background-color 160ms var(--cs-ease),
+        border-color 160ms var(--cs-ease),
+        color 160ms var(--cs-ease),
+        opacity 160ms var(--cs-ease);
+}
+
+.cs-btn:hover:not(:disabled) {
+    border-color: var(--cs-accent);
+    background-color: color-mix(in srgb, var(--cs-accent) 10%, var(--cs-surface));
+}
+
+.cs-btn:focus-visible {
+    outline: 2px solid var(--cs-focus);
+    outline-offset: 2px;
+}
+
+.cs-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.cs-btn--primary {
+    border-color: var(--cs-accent);
+    background-color: color-mix(in srgb, var(--cs-accent) 16%, var(--cs-surface));
+    color: var(--cs-text);
+}
+
+.cs-btn--primary:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--cs-accent) 26%, var(--cs-surface));
+}
+
+.cs-btn--secondary {
+    border-color: var(--cs-border-strong);
+    background-color: var(--cs-surface);
+    color: var(--cs-text);
+}
+
+.cs-btn--ghost {
+    border-color: transparent;
+    background-color: transparent;
+    color: var(--cs-text-muted);
+}
+
+.cs-btn--ghost:hover:not(:disabled) {
+    border-color: var(--cs-border);
+    background-color: var(--cs-surface-subtle);
+    color: var(--cs-text);
+}
+
+.cs-btn--sm {
+    min-height: 28px;
+    padding: 3px 10px;
+}
+
+/* 状态标签 */
+.cs-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--cs-border);
+    background-color: var(--cs-surface);
+    color: var(--cs-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.cs-status-pill--warn {
+    border-color: var(--cs-warning);
+    background-color: color-mix(in srgb, var(--cs-warning) 16%, var(--cs-surface));
+    color: var(--cs-text);
+}
+
+.cs-status-pill--ok {
+    border-color: var(--cs-positive);
+    background-color: color-mix(in srgb, var(--cs-positive) 16%, var(--cs-surface));
+    color: var(--cs-text);
+}
+
+/* 展开内容体 */
+.cs-body {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.cs-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 提示横幅 */
+.cs-notices {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cs-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--cs-border);
+    background-color: var(--cs-surface-info);
+    color: var(--cs-text);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+}
+
+.cs-banner--warn {
+    border-color: var(--cs-warning);
+    background-color: color-mix(in srgb, var(--cs-warning) 14%, var(--cs-surface));
+}
+
+.cs-banner--danger {
+    border-color: var(--cs-danger);
+    background-color: color-mix(in srgb, var(--cs-danger) 14%, var(--cs-surface));
+}
+
+.cs-banner-content {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 220px;
+}
+
+.cs-banner-text {
+    margin: 0;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* 初始空态与空列表 */
+.cs-empty-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: 6px;
+    border: 1px solid var(--cs-border);
+    background-color: var(--cs-surface-subtle);
+}
+
+.cs-empty-text {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--cs-text-muted);
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+/* 双栏结果区（无嵌套硬卡片，使用细分割线与表面色调差） */
+.cs-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: start;
+}
+
+.cs-section {
+    min-width: 0;
+    border-radius: 6px;
+    background-color: var(--cs-surface-subtle);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.cs-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--cs-border);
+}
+
+.cs-section-title-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.cs-section-title {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--cs-text);
+}
+
+.cs-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background-color: var(--cs-surface);
+    border: 1px solid var(--cs-border);
+    color: var(--cs-text-muted);
+    font-size: 0.8125rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-section-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+/* 列表行（1px 细分割线，避免卡片套卡片） */
+.cs-list {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.cs-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--cs-border);
+    min-width: 0;
+}
+
+.cs-item:last-child {
+    border-bottom: none;
+    padding-bottom: 2px;
+}
+
+.cs-item:first-child {
+    padding-top: 4px;
+}
+
+.cs-item--ignored {
+    opacity: 0.72;
+}
+
+.cs-item-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 200px;
+}
+
+.cs-item-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.cs-tag-name {
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--cs-text);
+    overflow-wrap: anywhere;
+}
+
+.cs-item--ignored .cs-tag-name,
+.cs-item--ignored .cs-related-title {
+    text-decoration: line-through;
+    color: var(--cs-text-muted);
+}
+
+.cs-state-label {
+    font-size: 0.8125rem;
+    font-weight: 600;
+    color: var(--cs-text-muted);
+}
+
+.cs-state-label--selected {
+    color: var(--cs-positive);
+}
+
+.cs-item-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    font-size: 0.8125rem;
+    color: var(--cs-text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.cs-item-evidence {
+    margin: 0;
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    color: var(--cs-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.cs-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.cs-related-link {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    color: var(--cs-text);
+    font-size: 0.875rem;
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--cs-border-strong);
+    text-underline-offset: 2px;
+    overflow-wrap: anywhere;
+    transition: color 160ms var(--cs-ease), text-decoration-color 160ms var(--cs-ease);
+}
+
+.cs-related-link:hover {
+    color: var(--cs-accent);
+    text-decoration-color: var(--cs-accent);
+}
+
+.cs-related-link:focus-visible {
+    outline: 2px solid var(--cs-focus);
+    outline-offset: 2px;
+    border-radius: 3px;
+}
+
+.cs-related-title {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--cs-text);
+    overflow-wrap: anywhere;
+}
+
+.cs-list-empty {
+    margin: 6px 0 2px;
+    font-size: 0.8125rem;
+    color: var(--cs-text-muted);
+    line-height: 1.5;
+}
+
+.cs-capability-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 8px 10px;
+    margin-top: 2px;
+    border-radius: 6px;
+    border: 1px solid var(--cs-border);
+    background-color: var(--cs-surface);
+    color: var(--cs-text-muted);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+}
+
+/* 底部说明 */
+.cs-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--cs-border);
+}
+
+.cs-footer-note {
+    margin: 0;
+    font-size: 0.8125rem;
+    color: var(--cs-text-muted);
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+/* 响应式：平板与手机 (含 390x844) 无横向溢出 */
+@media (max-width: 900px) {
+    .cs-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+@media (max-width: 640px) {
+    .cs-panel {
+        margin: 10px 12px;
+        max-width: calc(100% - 24px);
+    }
+
+    .cs-header {
+        padding: 8px 12px;
+    }
+
+    .cs-body {
+        padding: 12px;
+    }
+
+    .cs-section {
+        padding: 10px 12px;
+    }
+
+    .cs-header-hint {
+        flex-basis: 100%;
+    }
+
+    .cs-item-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+
+    .cs-btn {
+        min-height: 36px;
+    }
+
+    .cs-btn--sm {
+        min-height: 32px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cs-toggle-btn,
+    .cs-chevron,
+    .cs-btn,
+    .cs-related-link {
+        transition: none;
+    }
+}

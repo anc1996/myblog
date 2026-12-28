@@ -51,8 +51,9 @@ from .admin_views import (
 )
 from .forms import AIPromptBindingAdminForm, AIPromptTemplateAdminForm
 from .models import AIPromptBinding, AIPromptTemplate, AIServiceSettings
+from .suggestion_views import content_suggestions_editor_preview
 
-CONTENT_AI_ASSET_VERSION = "20261217a"
+CONTENT_AI_ASSET_VERSION = "20261228a"
 
 
 def _ai_static(asset_path: str) -> str:
@@ -268,6 +269,11 @@ def register_content_ai_admin_urls():
             image_library_annotate_view,
             name="content_ai_image_annotate",
         ),
+        path(
+            "content-suggestions/editor/preview/",
+            content_suggestions_editor_preview,
+            name="content_suggestions_editor_preview",
+        ),
     ]
 
 
@@ -382,6 +388,9 @@ def insert_content_ai_admin_css():
     return format_html(
         '<link rel="stylesheet" href="{}">',
         _ai_static("content_ai/css/admin-content-ai.css"),
+    ) + format_html(
+        '<link rel="stylesheet" href="{}">',
+        _ai_static("content_ai/css/admin-content-suggestions.css"),
     )
 
 
@@ -392,6 +401,7 @@ def insert_content_ai_editor_js():
     rewrite_url = reverse("content_ai_editor_rewrite")
     structure_check_url = reverse("content_ai_editor_structure_check")
     image_annotate_url = reverse("content_ai_editor_image_annotate")
+    suggestions_preview_url = reverse("content_suggestions_editor_preview")
     config = {
         "bootstrapUrl": reverse("content_ai_editor_bootstrap"),
         "generateUrl": generate_url,
@@ -408,11 +418,19 @@ def insert_content_ai_editor_js():
         },
     }
     config_json = mark_safe(json.dumps(config).replace("<", "\\u003c"))
+    suggestions_config = {
+        "previewUrl": suggestions_preview_url,
+        "limits": {"tags": 5, "related": 6},
+    }
+    suggestions_config_json = mark_safe(json.dumps(suggestions_config).replace("<", "\\u003c"))
     return format_html(
         "<script>window.CONTENT_AI_EDITOR_CONFIG = Object.assign(window.CONTENT_AI_EDITOR_CONFIG || {{}}, {});</script>"
-        '<script src="{}"></script>',
+        "<script>window.CONTENT_SUGGESTIONS_CONFIG = Object.assign(window.CONTENT_SUGGESTIONS_CONFIG || {{}}, {});</script>"
+        '<script src="{}"></script><script src="{}"></script>',
         config_json,
+        suggestions_config_json,
         _ai_static("content_ai/js/admin-ai-assistant.js"),
+        _ai_static("content_ai/js/admin-content-suggestions.js"),
     )
 
 
