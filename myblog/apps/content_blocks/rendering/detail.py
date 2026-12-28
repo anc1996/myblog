@@ -24,6 +24,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.safestring import mark_safe
 
 from content_blocks.rendering.images import is_loaded_image, load_image_dimensions
+from discovery.suggestion_contracts import PUBLIC_RELATED_LIMIT
 
 _HEADING_TAGS = {"h1", "h2", "h3", "h4"}
 _RAW_SKIP_TAGS = {"pre", "code", "script", "style", "svg"}
@@ -886,7 +887,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
                 page,
                 request,
                 include_recommendations=(announcement is None),
-                rec_limit=3 if is_anonymous_fallback else 4,
+                rec_limit=PUBLIC_RELATED_LIMIT,
                 column_only=is_anonymous_fallback and announcement is None,
             )
         except Exception:

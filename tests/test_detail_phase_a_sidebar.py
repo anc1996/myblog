@@ -10,8 +10,10 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
+from django.db import connection
 from django.template.loader import render_to_string
 from django.test import RequestFactory, TestCase
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from wagtail.models import Page, PageViewRestriction, Site
 
@@ -20,10 +22,13 @@ from comments.services import CommentService
 from comments.wagtail_hooks import CommentIndexView
 from content_blocks.rendering.detail import build_detail_presentation
 from content_lifecycle.recycle import RecycleService
+from discovery.detail_navigation import get_detail_navigation_and_recommendations
 from discovery.models import ContentDiscoveryEpoch, PublishedSearchDocument
-from guides.models import GuideIndexPage, GuidePage, GuideTopic
+from discovery.suggestion_contracts import RelatedCandidate, RelatedCandidateResult
+from guides.models import GuideIndexPage, GuidePage, GuideRelatedPage, GuideTopic
 from home.models import HomePage
 from people.models import Person
+from portfolio.models import PortfolioIndexPage, ProjectPage, ProjectPagePerson
 from site_settings.models import SiteAnnouncementSettings
 from taxonomy.models import TagIndexPage
 
@@ -436,3 +441,258 @@ class DetailPhaseASidebarTests(TestCase):
         self.assertNotIn("detail-side-recs", grouped_html)
         self.assertNotIn("ux05-shared-tag", grouped_html)
         self.assertNotIn("ux05-site-fallback", grouped_html)
+
+    def test_stage_c_blog_recommendations_are_bounded_and_hide_score(self):
+        source = BlogPage(
+            title="Stage C source",
+            slug=f"stage-c-source-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 20),
+        )
+        source.authors = [BlogPagePerson(person=Person.objects.create(name="Stage C 作者"), role="primary_author")]
+        self.home.add_child(instance=source)
+        source.save_revision().publish()
+        source.refresh_from_db()
+        self.created_pages.append(source)
+        self.assertTrue(
+            PublishedSearchDocument.objects.filter(
+                page_id=source.id,
+                effective_revision_id=source.live_revision_id,
+                is_live=True,
+            ).exists()
+        )
+
+        candidates = tuple(
+            RelatedCandidate(
+                page_id=10_000 + index,
+                title=f"Stage C candidate {index}",
+                url=f"/stage-c-candidate-{index}/",
+                type_key="blog_page",
+                authored_on=date(2026, 11, 19 - index),
+                score=100 - index,
+                source=source_name,
+            )
+            for index, source_name in enumerate(("tag", "column", "text", "site", "site"))
+        )
+        with patch(
+            "discovery.detail_navigation.get_related_candidates",
+            return_value=RelatedCandidateResult(candidates=candidates),
+        ) as mocked_related:
+            navigation = get_detail_navigation_and_recommendations(source, self.factory.get(source.url_path))
+            detail = build_detail_presentation(source, self.factory.get(source.url_path))
+
+        self.assertEqual(mocked_related.call_count, 2)
+        self.assertEqual(len(navigation["recommendations"]), 3)
+        recommendations = detail["recommendations"]
+        self.assertEqual(len(recommendations), 3)
+        self.assertEqual(
+            [item["source"] for item in recommendations],
+            ["tag", "column", "text"],
+        )
+        self.assertEqual(
+            [item["source_label"] for item in recommendations],
+            ["同标签推荐", "同栏推荐", "主题相近"],
+        )
+        self.assertTrue(all("score" not in item for item in recommendations))
+        self.assertEqual(mocked_related.call_args.kwargs["limit"], 3)
+        self.assertEqual(mocked_related.call_args.kwargs["mode"], "public_live")
+        self.assertEqual(mocked_related.call_args.args[0].type_key, "blog_page")
+        self.assertEqual(mocked_related.call_args.args[0].page_id, source.id)
+        self.assertEqual(mocked_related.call_args.args[0].revision_id, source.live_revision_id)
+        sidebar_html = render_to_string(
+            "detail/_detail_right_sidebar.html",
+            {"detail": detail},
+        )
+        self.assertIn("主题相近", sidebar_html)
+        self.assertIn("同标签推荐", sidebar_html)
+        self.assertNotIn("100", sidebar_html)
+
+    def test_stage_c_project_uses_registered_auto_related_capability(self):
+        portfolio = PortfolioIndexPage(title="Stage C portfolio", slug=f"stage-c-portfolio-{uuid4().hex[:6]}")
+        self.home.add_child(instance=portfolio)
+        portfolio.save_revision().publish()
+        self.created_pages.append(portfolio)
+
+        project = ProjectPage(
+            title="Stage C project",
+            slug=f"stage-c-project-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 20),
+        )
+        project.authors = [ProjectPagePerson(person=Person.objects.create(name="Stage C 项目作者"), role="primary_author")]
+        portfolio.add_child(instance=project)
+        project.save_revision().publish()
+        project.refresh_from_db()
+        self.created_pages.append(project)
+
+        candidates = tuple(
+            RelatedCandidate(
+                page_id=11_000 + index,
+                title=f"Stage C project candidate {index}",
+                url=f"/stage-c-project-candidate-{index}/",
+                type_key="blog_page",
+                authored_on=date(2026, 11, 19 - index),
+                source="site",
+            )
+            for index in range(4)
+        )
+        with patch(
+            "discovery.detail_navigation.get_related_candidates",
+            return_value=RelatedCandidateResult(candidates=candidates),
+        ) as mocked_related:
+            detail = build_detail_presentation(project, self.factory.get(project.url_path))
+
+        self.assertEqual(len(detail["recommendations"]), 3)
+        self.assertEqual(mocked_related.call_args.args[0].type_key, "project")
+        self.assertEqual(mocked_related.call_args.kwargs["limit"], 3)
+
+    def test_stage_c_guide_manual_related_is_capped_and_auto_recommendations_empty(self):
+        topic = GuideTopic.objects.create(name=f"Stage C topic {uuid4().hex[:6]}", slug=f"stage-c-topic-{uuid4().hex[:6]}")
+        self.created_topics.append(topic)
+        guide = GuidePage(
+            title="Stage C guide",
+            slug=f"stage-c-guide-{uuid4().hex[:6]}",
+            topic=topic,
+            authored_on=date(2026, 11, 20),
+            body=[("step", {"step_number": "1", "title": "步骤一", "content": "<p>ok</p>"})],
+        )
+        self.home.add_child(instance=guide)
+        guide.save_revision().publish()
+        guide.refresh_from_db()
+        self.created_pages.append(guide)
+
+        related_pages = []
+        for index in range(4):
+            related = BlogPage(
+                title=f"Stage C guide related {index}",
+                slug=f"stage-c-guide-related-{index}-{uuid4().hex[:6]}",
+                authored_on=date(2026, 11, 19 - index),
+            )
+            self.home.add_child(instance=related)
+            related.save_revision().publish()
+            related.refresh_from_db()
+            self.created_pages.append(related)
+            related_pages.append(related)
+            GuideRelatedPage.objects.create(page=guide, related_page=related, sort_order=index)
+
+        request = self.factory.get(guide.url_path, HTTP_HOST=self.site.hostname)
+        context = guide.get_context(request)
+        detail = build_detail_presentation(guide, request)
+
+        self.assertEqual(
+            [item["title"] for item in context["active_related_guides"]],
+            [page.title for page in related_pages[:3]],
+        )
+        self.assertEqual(GuideRelatedPage.objects.filter(page=guide).count(), 4)
+        self.assertEqual(detail["recommendations"], [])
+
+    def test_stage_c_degraded_recommendations_keep_navigation_and_response(self):
+        column = BlogIndexPage(title="Stage C degraded column", slug=f"stage-c-degraded-{uuid4().hex[:6]}")
+        self.home.add_child(instance=column)
+        column.save_revision().publish()
+        self.created_pages.append(column)
+
+        previous = BlogPage(title="Stage C previous", slug=f"stage-c-previous-{uuid4().hex[:6]}", authored_on=date(2026, 11, 19))
+        current = BlogPage(title="Stage C current", slug=f"stage-c-current-{uuid4().hex[:6]}", authored_on=date(2026, 11, 20))
+        following = BlogPage(title="Stage C following", slug=f"stage-c-following-{uuid4().hex[:6]}", authored_on=date(2026, 11, 21))
+        for page in (previous, current, following):
+            column.add_child(instance=page)
+            page.save_revision().publish()
+            page.refresh_from_db()
+            self.created_pages.append(page)
+
+        degraded = RelatedCandidateResult(degraded=True, warnings=("related_query_failed",))
+        with patch("discovery.detail_navigation.get_related_candidates", return_value=degraded):
+            detail = build_detail_presentation(current, self.factory.get(current.url_path))
+            response = current.serve(self.factory.get(current.url_path))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(detail["recommendations"], [])
+        self.assertEqual(detail["prev_page"]["page_id"], previous.id)
+        self.assertEqual(detail["next_page"]["page_id"], following.id)
+
+    def test_stage_c_navigation_query_count_does_not_grow_with_candidate_count(self):
+        source = BlogPage(
+            title="Stage C query source",
+            slug=f"stage-c-query-source-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 20),
+        )
+        source.authors = [BlogPagePerson(person=Person.objects.create(name="Stage C 查询作者"), role="primary_author")]
+        self.home.add_child(instance=source)
+        source.save_revision().publish()
+        source.refresh_from_db()
+        self.created_pages.append(source)
+
+        def measure(candidate_count):
+            candidates = tuple(
+                RelatedCandidate(
+                    page_id=12_000 + index,
+                    title=f"Stage C query candidate {index}",
+                    url=f"/stage-c-query-candidate-{index}/",
+                    type_key="blog_page",
+                    authored_on=date(2026, 11, 19 - index),
+                    source="site",
+                )
+                for index in range(candidate_count)
+            )
+            with patch(
+                "discovery.detail_navigation.get_related_candidates",
+                return_value=RelatedCandidateResult(candidates=candidates),
+            ), CaptureQueriesContext(connection) as captured:
+                build_detail_presentation(source, self.factory.get(source.url_path))
+            return len(captured)
+
+        # 先预热 Django/Wagtail/Site 缓存，再验证候选数量增长不会引发 N+1。
+        measure(1)
+        self.assertEqual(measure(1), measure(8))
+
+    def test_stage_c_public_live_end_to_end_text_badge_and_eligibility(self):
+        author = Person.objects.create(name="Stage C E2E 作者")
+        other_col = BlogIndexPage(title="Stage C E2E 栏目", slug=f"stage-c-e2e-col-{uuid4().hex[:6]}")
+        self.home.add_child(instance=other_col)
+        other_col.save_revision().publish()
+        self.created_pages.append(other_col)
+
+        source = BlogPage(
+            title="Kubernetes 调度器深度解析",
+            slug=f"stage-c-e2e-source-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 20),
+        )
+        source.authors = [BlogPagePerson(person=author, role="primary_author")]
+        self.home.add_child(instance=source)
+        source.save_revision().publish()
+        source.refresh_from_db()
+        self.created_pages.append(source)
+
+        matched = BlogPage(
+            title="Kubernetes 调度器实践",
+            slug=f"stage-c-e2e-match-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 19),
+        )
+        other_col.add_child(instance=matched)
+        matched.save_revision().publish()
+        matched.refresh_from_db()
+        self.created_pages.append(matched)
+
+        recycled = BlogPage(
+            title="Kubernetes 调度器回收测试",
+            slug=f"stage-c-e2e-recycled-{uuid4().hex[:6]}",
+            authored_on=date(2026, 11, 20),
+        )
+        other_col.add_child(instance=recycled)
+        recycled.save_revision().publish()
+        recycled.refresh_from_db()
+        self.created_pages.append(recycled)
+        RecycleService.recycle_page_or_subtree(recycled, system_authorized=True)
+
+        detail = build_detail_presentation(
+            source,
+            self.factory.get(source.url_path, HTTP_HOST=self.site.hostname),
+        )
+        titles = [item["title"] for item in detail["recommendations"]]
+        self.assertIn("Kubernetes 调度器实践", titles)
+        self.assertNotIn("Kubernetes 调度器回收测试", titles)
+        matched_item = next(item for item in detail["recommendations"] if item["title"] == "Kubernetes 调度器实践")
+        self.assertEqual(matched_item["source"], "text")
+        self.assertEqual(matched_item["source_label"], "主题相近")
+        self.assertNotIn("score", matched_item)
+        sidebar_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": detail})
+        self.assertIn("主题相近", sidebar_html)

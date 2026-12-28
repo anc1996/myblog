@@ -51,6 +51,16 @@ _STOP_WORDS = {
     "from",
     "this",
     "that",
+    "文章",
+    "博客",
+    "全站",
+    "内容",
+    "页面",
+    "推荐",
+    "教程",
+    "笔记",
+    "分享",
+    "总结",
 }
 _PROTECTED_TERM_REPLACEMENTS = {
     "techcpp": "c++",

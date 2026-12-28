@@ -11,7 +11,7 @@ from typing import Any
 
 from django.core.exceptions import DisallowedHost
 from django.db import DatabaseError
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import QuerySet
 from django.utils import timezone
 from wagtail.models import Page, Site
 
@@ -23,13 +23,21 @@ from content_lifecycle.public_access import (
 from discovery.eligibility import apply_public_eligibility_filter
 from discovery.eligibility import get_safe_public_page_url as _series_url
 from discovery.facets import get_type_display_label
-from discovery.models import PublishedSearchDocument, PublishedSearchTag
+from discovery.models import PublishedSearchDocument
 from discovery.ordering import order_boundary, order_fields, reading_type_keys, resolve_column_order
-from discovery.registry import get_archive_enabled_type_keys
+from discovery.related_candidates import get_related_candidates
+from discovery.registry import get_archive_enabled_type_keys, get_suggestion_capabilities
+from discovery.suggestion_contracts import PUBLIC_RELATED_LIMIT, SuggestionSourceSnapshot
 
 logger = logging.getLogger(__name__)
 _SERIES_MAX = 60
 _NAVIGATION_FIELDS = ("page_id", "title", "type_key", "authored_on")
+_RECOMMENDATION_SOURCE_LABELS = {
+    "column": "同栏推荐",
+    "tag": "同标签推荐",
+    "text": "主题相近",
+    "site": "全站推荐",
+}
 
 
 def resolve_site_readonly(request: Any = None, page: Any = None) -> Site | None:
@@ -209,7 +217,7 @@ def get_detail_navigation_and_recommendations(
     request: Any = None,
     *,
     include_recommendations: bool = True,
-    rec_limit: int = 4,
+    rec_limit: int = PUBLIC_RELATED_LIMIT,
     column_only: bool = False,
 ) -> dict[str, Any]:
     """
@@ -310,7 +318,15 @@ def get_detail_navigation_and_recommendations(
                 page_id=page_id,
                 effective_revision_id=live_rev_id,
             )
-            .values("id", "page_id", "authored_on", "root_path")
+            .values(
+                "id",
+                "page_id",
+                "authored_on",
+                "root_path",
+                "type_key",
+                "title",
+                "summary",
+            )
             .first()
         )
         if current_doc is None:
@@ -342,13 +358,14 @@ def get_detail_navigation_and_recommendations(
             )
 
         rec_rows: list[dict[str, Any]] = []
+        recommendation_items: list[dict[str, Any]] = []
         if include_recommendations and rec_limit > 0:
             excluded_ids: set[int] = {int(page_id)}
             excluded_ids.update(
                 int(row["page_id"]) for row in (series_prev, series_next, prev_row, next_row) if row is not None
             )
 
-            if has_direct_parent:
+            if column_only and has_direct_parent:
                 col_rows = list(
                     eligible_docs.filter(
                         root_path__startswith=parent_path,
@@ -362,44 +379,42 @@ def get_detail_navigation_and_recommendations(
                     r["source"] = "column"
                     r["source_label"] = "同栏推荐"
                     rec_rows.append(r)
-
-            remaining = rec_limit - len(rec_rows)
-            if not column_only and remaining > 0:
-                tag_ids = list(
-                    PublishedSearchTag.objects.filter(document_id=current_doc["id"])
-                    .values_list("tag_id", flat=True)
-                )
-                if tag_ids:
-                    used_ids = excluded_ids | {int(r["page_id"]) for r in rec_rows}
-                    has_shared_tag = Exists(
-                        PublishedSearchTag.objects.filter(
-                            document_id=OuterRef("pk"),
-                            tag_id__in=tag_ids,
-                        )
+            elif not column_only:
+                caps = get_suggestion_capabilities(current_doc["type_key"])
+                if caps is not None and caps.auto_related_enabled:
+                    snapshot = SuggestionSourceSnapshot(
+                        type_key=current_doc["type_key"],
+                        page_id=page_id,
+                        revision_id=live_rev_id,
+                        title=current_doc.get("title") or "",
+                        summary=current_doc.get("summary") or "",
+                        text_segments=(),
+                        selected_tag_ids=(),
+                        selected_tag_names=(),
+                        site_id=site.pk,
                     )
-                    tag_rows = list(
-                        eligible_docs.filter(has_shared_tag)
-                        .exclude(page_id__in=used_ids)
-                        .order_by("-authored_on", "-page_id")
-                        .values("page_id", "title", "type_key", "authored_on")[:remaining]
+                    related_result = get_related_candidates(
+                        snapshot,
+                        mode="public_live",
+                        limit=min(rec_limit, PUBLIC_RELATED_LIMIT),
+                        site=site,
+                        parent_path=parent_path if has_direct_parent else None,
+                        excluded_page_ids=excluded_ids,
+                        request=request,
                     )
-                    for r in tag_rows:
-                        r["source"] = "tag"
-                        r["source_label"] = "同标签推荐"
-                        rec_rows.append(r)
-
-            remaining = rec_limit - len(rec_rows)
-            if not column_only and remaining > 0:
-                used_ids = excluded_ids | {int(r["page_id"]) for r in rec_rows}
-                site_rows = list(
-                    eligible_docs.exclude(page_id__in=used_ids)
-                    .order_by("-authored_on", "-page_id")
-                    .values("page_id", "title", "type_key", "authored_on")[:remaining]
-                )
-                for r in site_rows:
-                    r["source"] = "site"
-                    r["source_label"] = "全站推荐"
-                    rec_rows.append(r)
+                    if not related_result.degraded:
+                        for candidate in related_result.candidates[:min(rec_limit, PUBLIC_RELATED_LIMIT)]:
+                            row = {
+                                "page_id": candidate.page_id,
+                                "title": candidate.title,
+                                "type_key": candidate.type_key,
+                                "authored_on": candidate.authored_on,
+                                "source": candidate.source,
+                                "source_label": _RECOMMENDATION_SOURCE_LABELS.get(candidate.source, ""),
+                            }
+                            recommendation_items.append(
+                                _navigation_item(row, candidate.title, candidate.url)
+                            )
 
         # 仅对最终极少量目标页（<=6）批量查基础 Page 解析真实 URL，绝不查 Mongo 正文
         target_ids: list[int] = []
@@ -437,11 +452,15 @@ def get_detail_navigation_and_recommendations(
             "series": series,
             "prev_page": series_prev if series is not None else _serialize_item(prev_row),
             "next_page": series_next if series is not None else _serialize_item(next_row),
-            "recommendations": [
-                item
-                for item in (_serialize_item(r) for r in rec_rows)
-                if item is not None
-            ],
+            "recommendations": (
+                [
+                    item
+                    for item in (_serialize_item(row) for row in rec_rows)
+                    if item is not None
+                ]
+                if column_only
+                else recommendation_items
+            ),
         }
     except DatabaseError as exc:
         logger.debug("detail_navigation query degraded gracefully: %s", exc)

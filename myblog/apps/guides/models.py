@@ -32,6 +32,7 @@ from content_lifecycle.models import CustomBasePage
 from content_lifecycle.access import AccessContext, AccessMode
 from media_library.models import CustomImage
 from discovery.listing import HierarchicalListingMixin, ListingPolicy
+from discovery.suggestion_contracts import PUBLIC_RELATED_LIMIT
 from people.models import Person
 from external_content.store import MongoContentStore
 from external_content.revision import bind_pointers_to_revision_content
@@ -524,15 +525,15 @@ class GuidePage(CustomBasePage):
             ordered_pages = [pages_map[pid] for pid in rel_ids if pid in pages_map]
         rel_site = resolve_public_site_for_request(request, page=self)
         allowed_rel = filter_public_pages(ordered_pages, site=rel_site, request=request) if rel_site is not None else []
-        context["active_related_guides"] = [
-            {
-                "id": p.id,
-                "title": p.title,
-                "url": (p.get_url(request=request) if hasattr(p, "get_url") else p.url) or "",
-            }
-            for p in allowed_rel
-            if (p.get_url(request=request) if hasattr(p, "get_url") else p.url)
-        ]
+        active_related_guides = []
+        for p in allowed_rel:
+            url = (p.get_url(request=request) if hasattr(p, "get_url") else p.url) or ""
+            if not url:
+                continue
+            active_related_guides.append({"id": p.id, "title": p.title, "url": url})
+            if len(active_related_guides) >= PUBLIC_RELATED_LIMIT:
+                break
+        context["active_related_guides"] = active_related_guides
         from content_blocks.rendering.detail import build_detail_presentation
         context["detail"] = build_detail_presentation(self, request)
         return context
