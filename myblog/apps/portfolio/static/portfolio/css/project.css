@@ -1,0 +1,131 @@
+/* ========================================================================
+   ProjectPage 专属积木样式（F4a 自 detail-layout.css 拆分）
+   仅由 portfolio/project_page.html 在 detail_extra_css 按需加载。
+   ======================================================================== */
+
+/* ProjectPage 专属积木全站响应式浅深色样式 */
+.cb-block-root[data-cb-block="tech_stack"] > ul {
+  list-style: none;
+  margin: 18px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.portfolio-tech-item {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  height: 100%;
+}
+
+.portfolio-tech-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.78rem;
+}
+
+.portfolio-tech-cat {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+
+.portfolio-tech-version {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 9999px;
+  padding: 1px 8px;
+  color: var(--color-text-secondary);
+}
+
+.portfolio-tech-name {
+  font-weight: 700;
+  font-size: 1rem;
+  color: var(--color-text);
+}
+
+.portfolio-tech-desc {
+  margin: 6px 0 0 0;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+  line-height: 1.5;
+}
+
+.portfolio-repo-card,
+.featured-posts-widget,
+.portfolio-gallery-widget {
+  margin: 20px 0;
+  padding: 18px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+}
+
+.portfolio-repo-title,
+.featured-posts-heading,
+.portfolio-gallery-heading {
+  margin: 0 0 12px 0;
+  font-size: 1.05rem;
+  color: var(--color-text);
+}
+
+.portfolio-repo-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.portfolio-repo-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  color: var(--color-primary);
+  text-decoration: none;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.portfolio-repo-links a:hover {
+  border-color: var(--color-primary);
+}
+
+.portfolio-cover-tag {
+  display: inline-block;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  margin-right: 6px;
+}
+
+.featured-posts-desc {
+  margin: 0 0 10px 0;
+  color: var(--color-muted);
+  font-size: 0.9rem;
+}
+
+.featured-posts-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.featured-post-item {
+  margin-bottom: 6px;
+}
+
+.featured-post-date {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  color: var(--color-muted);
+}

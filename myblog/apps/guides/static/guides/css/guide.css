@@ -1,0 +1,208 @@
+/* ========================================================================
+   GuidePage 专栏积木样式（F4a 自 detail-layout.css 拆分）
+   仅由 guides/guide_page.html 在 detail_extra_css 按需加载。
+   ======================================================================== */
+
+/* 指南专栏积木公共双主题样式（guides/blocks/*.html） */
+.guide-faq-card {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  padding: 16px 20px;
+  border-radius: var(--radius-sm);
+  margin: 16px 0;
+}
+.guide-faq-title {
+  margin: 0 0 8px 0;
+  color: var(--color-text);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.guide-faq-badge {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.guide-faq-answer {
+  color: var(--color-text-secondary);
+  font-size: 0.92rem;
+  line-height: 1.6;
+  margin-top: 8px;
+}
+
+.guide-lead-card {
+  background: var(--color-primary-soft);
+  border: 1px solid var(--color-border);
+  border-left: 5px solid var(--color-primary);
+  padding: 20px;
+  border-radius: var(--radius-md);
+  margin: 24px 0;
+}
+.guide-lead-title {
+  margin-top: 0;
+  color: var(--color-on-primary-soft);
+}
+.guide-lead-prereq {
+  margin-bottom: 12px;
+  font-size: 0.92rem;
+  color: var(--color-text);
+}
+.guide-lead-overview {
+  color: var(--color-text-secondary);
+}
+
+.guide-ref-card {
+  background: var(--color-surface);
+  border: 1px dashed var(--color-border-strong);
+  padding: 12px 18px;
+  border-radius: var(--radius-sm);
+  margin: 12px 0;
+}
+.guide-ref-link {
+  color: var(--color-link);
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.guide-ref-link:hover {
+  text-decoration: underline;
+}
+.guide-ref-desc {
+  color: var(--color-muted);
+  font-size: 0.85rem;
+  margin-left: 8px;
+}
+
+.guide-step-card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 24px;
+  margin: 28px 0;
+  box-shadow: var(--shadow-sm);
+}
+.guide-step-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.guide-step-num {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-weight: 700;
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+.guide-step-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 1.25rem;
+}
+.guide-step-content {
+  color: var(--color-text-secondary);
+  line-height: 1.7;
+}
+.guide-step-code {
+  margin-top: 16px;
+  background: var(--code-bg);
+  border: 1px solid var(--code-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.guide-step-code-lang {
+  padding: 6px 12px;
+  background: var(--code-header-bg);
+  border-bottom: 1px solid var(--code-border);
+  color: var(--code-gutter);
+  font-size: 12px;
+  font-family: monospace;
+}
+.guide-step-code pre {
+  margin: 0;
+  padding: 16px;
+  color: var(--code-text);
+  font-family: monospace;
+  font-size: 13px;
+  overflow-x: auto;
+}
+.guide-step-image {
+  margin-top: 16px;
+  text-align: center;
+}
+.guide-step-image img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+}
+.guide-step-image-caption {
+  color: var(--color-muted);
+  font-size: 0.85rem;
+  margin-top: 6px;
+}
+
+.guide-tip-card {
+  padding: 16px 20px;
+  border-radius: var(--radius-sm);
+  margin: 20px 0;
+  border: 1px solid var(--color-border);
+  border-left-width: 5px;
+}
+.guide-tip-card.danger {
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger-border);
+  border-left-color: var(--color-danger);
+  color: var(--color-on-danger-soft);
+}
+.guide-tip-card.warning {
+  background: var(--color-warning-soft);
+  border-color: var(--color-warning-border);
+  border-left-color: var(--color-warning);
+  color: var(--color-on-warning-soft);
+}
+.guide-tip-card.info {
+  background: var(--color-primary-soft);
+  border-color: var(--color-border);
+  border-left-color: var(--color-primary);
+  color: var(--color-on-primary-soft);
+}
+.guide-tip-card.tip {
+  background: var(--color-success-soft);
+  border-color: var(--color-success-border);
+  border-left-color: var(--color-success);
+  color: var(--color-on-success-soft);
+}
+.guide-tip-title {
+  margin: 0 0 8px 0;
+}
+.guide-tip-body {
+  line-height: 1.6;
+  font-size: 0.92rem;
+}
+
+/* 深林书桌（botanical-editorial）指南专属精修 */
+:root[data-palette="botanical-editorial"] .guide-step-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] .guide-faq-card {
+  border-color: transparent;
+  border-radius: var(--radius-md);
+}
+
+:root[data-palette="botanical-editorial"] .guide-step-card {
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
+}
