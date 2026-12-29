@@ -101,7 +101,7 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 - [ ] 暗色模式静止态复拍详情页右侧栏与 `主题相近` 徽章（在无全站公告页或公告到期后核对推荐卡完整渲染）；
 - [ ] 评估将 `discovery/detail_navigation.py` 中 `legacy=True` 且带 `request` 时的 `resolve_site_readonly()` 未知 Host 回退默认站行为统一收紧为严格 Host 匹配（独立小任务，不影响当前跨站候选隔离）；
 - [ ] 若后续真实使用中需要固定置顶/永久排除推荐或统计相关点击率，再单独立项小型关系表（第一阶段保持零新表）。
-- [ ] 前端 CSS 架构演进（F1–F6，详见 `architecture/03_前台设计系统与富媒体积木实现.md` 1.5–1.11 节）：F1 只读基线已采集（待补正文已水合的真实 `GuidePage`/`ProjectPage`、brotli 传输体积与 LCP/CLS/INP）；F2 已推送（`0bc7a3a`）；**F3a** 已推送（`d9539c2`）；评论区富媒体按需补加载与 Mermaid 手机工具栏换行修复已推送（`a04e414`）；**F3b** 已推送（`a0c6f48`，`myblog.css` `-47.8%`）；**F4a** 已推送（`1563743`）；**F4b** 已推送（`2a0f68d`，`detail-layout.css` `-38.6%`）；**F5a** 已推送（`2c3b19f`）；**F5c + 2 处 CSS 缺陷修复**（`detail-study.css/js` 按 `has_study_candidates` 门控并由 `detail-reading.js` 在 `#review=` 时按需补载，无习题详情页直降 `90.8K raw / 18.1K gz` 与 2 次请求；修复 `reading.css` `.reading-btn[hidden]` 重复按钮与手机续读提示条 `268px → 110px`；`120/120` JS + `54/54` Django + `18089` 实测通过）已完成本地验证、未提交/未部署；待进入 F6 最终回归与文档收尾。
+- [x] 前端 CSS/JS 架构演进（F1–F6，已全部推送至 `origin/main`，**待生产部署**；详见 `architecture/03_前台设计系统与富媒体积木实现.md` 1.5–1.12 节）：F2 级联层序契约与静态门禁（`0bc7a3a`）；F3a/F3b 拆分 `myblog.css` `100,013 B → 52,187 B`（**-47.8%**，`d9539c2` / `a0c6f48`）；评论区富媒体按需补加载与 Mermaid 手机工具栏换行（`a04e414`）；F4a/F4b 拆分 `detail-layout.css` `88,925 B → 54,565 B`（**-38.6%**，`1563743` / `2a0f68d`）；F5a 移除首页冗余 `article.css` 并拆分 `reading.css`（`2c3b19f`）；F5c 学习模式按需门控 + `#review=` 动态补载 + 2 处既有 CSS 缺陷修复（`283a93a`）；F6 隔离站 16 页全量巡检（`0` 坏链、`0` 重复、`120/120` JS、`54/54` Django）通过。后续按需补测项：生产部署后复测 brotli / LCP / CLS / INP、带正文快照的真实 `GuidePage`/`ProjectPage` 内部积木样式与登录/正式 `404.html` 页。
 
 ## 五、运营与内容复核待办
 
