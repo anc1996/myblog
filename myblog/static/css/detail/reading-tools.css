@@ -277,6 +277,10 @@
         align-items: stretch;
     }
 
+    .detail-reading-resume-info {
+        flex: 0 0 auto;
+    }
+
     .detail-reading-resume-actions {
         justify-content: flex-end;
     }

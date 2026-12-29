@@ -859,6 +859,53 @@
             bookmarkForm.addEventListener("submit", handleBookmarkSubmit);
         }
 
+        var studyAssetsRequested = false;
+        function isReviewHash() {
+            var rawHash = (win.location && typeof win.location.hash === "string") ? win.location.hash : "";
+            return rawHash.indexOf("#review=") === 0;
+        }
+        function ensureStudyAssetsForReviewHash() {
+            if (studyAssetsRequested || !isReviewHash()) return false;
+            if (win.__myblogDetailStudyInstance || win.MyBlogDetailStudy) {
+                studyAssetsRequested = true;
+                return false;
+            }
+            var jsUrl = shell.getAttribute("data-study-js-url");
+            if (!jsUrl) return false;
+            var cssUrl = shell.getAttribute("data-study-css-url");
+            var head = doc.head || doc.getElementsByTagName("head")[0] || doc.documentElement;
+            if (!head || typeof doc.createElement !== "function") return false;
+            studyAssetsRequested = true;
+            if (cssUrl && !doc.querySelector('link[data-study-lazy-css="1"]')) {
+                var link = doc.createElement("link");
+                link.rel = "stylesheet";
+                link.type = "text/css";
+                link.href = cssUrl;
+                link.setAttribute("data-study-lazy-css", "1");
+                head.appendChild(link);
+            }
+            if (!doc.querySelector('script[data-study-lazy-js="1"]')) {
+                var script = doc.createElement("script");
+                script.type = "text/javascript";
+                script.src = jsUrl;
+                script.async = false;
+                script.setAttribute("data-study-lazy-js", "1");
+                script.onerror = function () {
+                    studyAssetsRequested = false;
+                    if (script.parentNode) script.parentNode.removeChild(script);
+                };
+                head.appendChild(script);
+            }
+            return true;
+        }
+        function onHashChangeForStudy() {
+            ensureStudyAssetsForReviewHash();
+        }
+        if (typeof win.addEventListener === "function") {
+            win.addEventListener("hashchange", onHashChangeForStudy);
+        }
+        ensureStudyAssetsForReviewHash();
+
         if (store && typeof store.subscribe === "function") {
             state.unsubscribeStore = store.subscribe(siteId, function (evt) {
                 if (!evt) return;
@@ -890,6 +937,9 @@
             win.removeEventListener("pointerdown", onUserScrollInterrupt);
             win.removeEventListener("keydown", onUserScrollInterrupt);
             win.removeEventListener("pagehide", onPageHide);
+            if (typeof win.removeEventListener === "function") {
+                win.removeEventListener("hashchange", onHashChangeForStudy);
+            }
             doc.removeEventListener("visibilitychange", onVisibilityChange);
             if (resumeGoBtn) resumeGoBtn.removeEventListener("click", onResumeGoClick);
             if (resumeDismissBtn) resumeDismissBtn.removeEventListener("click", onResumeDismissClick);

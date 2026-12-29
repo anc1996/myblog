@@ -1018,4 +1018,12 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "direct_child_count_label": direct_child_count_label,
         "children_listing_url": children_listing_url,
         "asset_capabilities": asset_capabilities,
+        "has_study_candidates": (
+            True
+            if asset_capabilities is None
+            else bool(
+                asset_capabilities.get("has_markdown")
+                and asset_capabilities.get("has_blockquote_collapse")
+            )
+        ),
     }

@@ -1023,3 +1023,99 @@ test("reading-center 独立清除：只清目标键，绝不调用 localStorage.
     assert.equal(storage.getItem("myblog:detail-read:v1:1"), JSON.stringify([999]));
     ctrl.destroy();
 });
+
+test("F5c: detail-reading 按 #review= 按需补载学习模式资源（无 hash 零请求、hashchange 去重、onerror 可重试）", () => {
+    const appended = [];
+    const head = {
+        appendChild(node) {
+            node.parentNode = head;
+            appended.push(node);
+        },
+        removeChild(child) {
+            const idx = appended.indexOf(child);
+            if (idx !== -1) appended.splice(idx, 1);
+            child.parentNode = null;
+        },
+    };
+    const makeNode = (tag) => {
+        const attrs = {};
+        return {
+            tagName: tag.toUpperCase(),
+            attrs,
+            parentNode: null,
+            setAttribute(k, v) { attrs[k] = v; },
+            getAttribute(k) { return attrs[k] ?? null; },
+            removeChild(child) {
+                const idx = appended.indexOf(child);
+                if (idx !== -1) appended.splice(idx, 1);
+                child.parentNode = null;
+            },
+        };
+    };
+    const listeners = {};
+    const shellAttrs = {
+        "data-reading-enabled": "1",
+        "data-reading-site-id": "1",
+        "data-reading-page-id": "42",
+        "data-reading-revision-id": "7",
+        "data-study-css-url": "/static/css/detail-study.css?v=20261217a",
+        "data-study-js-url": "/static/js/detail-study.js?v=20261217a",
+    };
+    const shell = {
+        getAttribute: (k) => shellAttrs[k] ?? null,
+        querySelector: () => null,
+    };
+    const doc = {
+        head,
+        createElement: makeNode,
+        querySelector(sel) {
+            if (sel === "[data-detail-shell]") return shell;
+            if (sel === 'link[data-study-lazy-css="1"]') return appended.find((n) => n.tagName === "LINK" && n.attrs["data-study-lazy-css"] === "1") || null;
+            if (sel === 'script[data-study-lazy-js="1"]') return appended.find((n) => n.tagName === "SCRIPT" && n.attrs["data-study-lazy-js"] === "1") || null;
+            return null;
+        },
+        getElementById: () => null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        documentElement: { scrollTop: 0 },
+        body: { scrollTop: 0 },
+        visibilityState: "visible",
+    };
+    const win = {
+        location: { href: "http://192.168.20.5:18089/tech/plain/", hash: "" },
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        removeEventListener(type, fn) {
+            if (!listeners[type]) return;
+            listeners[type] = listeners[type].filter((f) => f !== fn);
+        },
+        setInterval: () => 1,
+        clearInterval: () => {},
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        scrollY: 0,
+    };
+    const ctrl = DetailReading.initDetailReading({ window: win, document: doc, shell, store: null });
+    assert.equal(appended.length, 0, "普通浏览无 #review= 时不应注入学习模式资源");
+
+    win.location.hash = "#review=q1:blk:1:0";
+    for (const fn of (listeners.hashchange || [])) fn();
+    assert.equal(appended.length, 2, "出现 #review= 时应注入 CSS 与 JS");
+    assert.equal(appended[0].href, "/static/css/detail-study.css?v=20261217a");
+    assert.equal(appended[1].src, "/static/js/detail-study.js?v=20261217a");
+    assert.equal(appended[1].async, false);
+
+    // 重复触发 hashchange 不应重复注入
+    for (const fn of (listeners.hashchange || [])) fn();
+    assert.equal(appended.length, 2);
+
+    // JS 加载失败后应移除失败 script 并允许下次重试
+    const firstScript = appended[1];
+    firstScript.onerror();
+    assert.equal(appended.length, 1);
+    for (const fn of (listeners.hashchange || [])) fn();
+    assert.equal(appended.length, 2);
+    assert.equal(appended[1].tagName, "SCRIPT");
+
+    ctrl.destroy();
+    assert.equal((listeners.hashchange || []).length, 0);
+});

@@ -15,8 +15,8 @@
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261229b">
 {% if detail.has_series or detail.column_reading %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/series.css' %}?v=20261229b">{% endif %}
 {% if detail.author_card %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/author-card.css' %}?v=20261229a">{% endif %}
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261217a">
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail/reading-tools.css' %}?v=20261229c">
+{% if detail.has_study_candidates is not False %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261217a">{% endif %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail/reading-tools.css' %}?v=20261229d">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
 {% if page.supports_comments is not None %}{% if page.supports_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}{% elif page.allow_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}
 {% block detail_extra_css %}{% endblock %}
@@ -31,6 +31,10 @@
      data-reading-site-id="{{ detail.reading.site_id }}"
      data-reading-page-id="{{ detail.reading.page_id }}"
      data-reading-revision-id="{{ detail.reading.revision_id }}"
+     {% endif %}
+     {% if detail.has_study_candidates is False %}
+     data-study-css-url="{% static 'css/detail-study.css' %}?v=20261217a"
+     data-study-js-url="{% static 'js/detail-study.js' %}?v=20261217a"
      {% endif %}
      {% if detail.has_series %}
      data-series-site-id="{{ detail.series.site_id }}"
@@ -470,8 +474,10 @@
 <script type="text/javascript" src="{% static 'js/detail-series.js' %}?v=20261217a" defer></script>
 {% endif %}
 <script type="text/javascript" src="{% static 'js/reading-store.js' %}?v=20261216b" defer></script>
+{% if detail.has_study_candidates is not False %}
 <script type="text/javascript" src="{% static 'js/detail-study.js' %}?v=20261217a" defer></script>
-<script type="text/javascript" src="{% static 'js/detail-reading.js' %}?v=20261216a" defer></script>
+{% endif %}
+<script type="text/javascript" src="{% static 'js/detail-reading.js' %}?v=20261229d" defer></script>
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}
