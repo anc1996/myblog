@@ -86,12 +86,13 @@ const FRONTEND_DATA_PALETTE_RATCHET = {
     "myblog/static/css/detail-layout.css": 19,
     "myblog/static/css/identity-auth.css": 2,
     "myblog/static/css/member-public-profile.css": 2,
-    "myblog/static/css/myblog.css": 16,
+    "myblog/static/css/myblog.css": 4,
     "myblog/static/css/pages/error.css": 2,
     "myblog/static/css/pages/home.css": 25,
     "myblog/static/css/pages/search.css": 4,
     "myblog/static/css/pages/tags.css": 3,
     "myblog/static/css/pages/timeline.css": 3,
+    "myblog/static/css/patterns/listing.css": 13,
     "myblog/static/css/reading.css": 1,
 };
 
@@ -115,7 +116,7 @@ const DUPLICATE_SELECTOR_WHITELIST = new Set([
 ]);
 
 const MONOLITH_BYTE_RATCHET = {
-    [MYBLOG_CSS_REL]: 79901,
+    [MYBLOG_CSS_REL]: 52187,
     [DETAIL_LAYOUT_CSS_REL]: 88925,
 };
 

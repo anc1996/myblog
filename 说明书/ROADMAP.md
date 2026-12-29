@@ -101,7 +101,7 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 - [ ] 暗色模式静止态复拍详情页右侧栏与 `主题相近` 徽章（在无全站公告页或公告到期后核对推荐卡完整渲染）；
 - [ ] 评估将 `discovery/detail_navigation.py` 中 `legacy=True` 且带 `request` 时的 `resolve_site_readonly()` 未知 Host 回退默认站行为统一收紧为严格 Host 匹配（独立小任务，不影响当前跨站候选隔离）；
 - [ ] 若后续真实使用中需要固定置顶/永久排除推荐或统计相关点击率，再单独立项小型关系表（第一阶段保持零新表）。
-- [ ] 前端 CSS 架构演进（F1–F6，详见 `architecture/03_前台设计系统与富媒体积木实现.md` 1.5–1.6 节）：F1 只读基线已采集（待补 `/reading/`、真实 `GuidePage`/`ProjectPage`、gzip/brotli 压缩传输体积与 LCP/CLS/INP）；F2 已推送（`0bc7a3a`）；**F3a**（`myblog.css` `100,013 B → 79,901 B`，`-20.1%`；拆出 `vendor-forms.css`/`error.css` 并合并 `home.css`/`timeline.css`；清零 `myblog.css` 9 处旧别名；隔离浏览器 `18089` 回归通过）已完成本地验证、未提交/未部署；待推进 **F3b**（拆出 `patterns/listing.css`）、F4 拆分 `detail-layout.css`、F5 按页投递优化、F6 回归与文档收尾。
+- [ ] 前端 CSS 架构演进（F1–F6，详见 `architecture/03_前台设计系统与富媒体积木实现.md` 1.5–1.7 节）：F1 只读基线已采集（待补 `/reading/`、真实 `GuidePage`/`ProjectPage`、gzip/brotli 压缩传输体积与 LCP/CLS/INP）；F2 已推送（`0bc7a3a`）；**F3a** 已推送（`d9539c2`，`myblog.css` `100,013 B → 79,901 B`）；评论区富媒体按需补加载与 Mermaid 手机工具栏换行修复已推送（`a04e414`）；**F3b**（`myblog.css` `79,901 B → 52,187 B`，`-34.7%`，相对基线 `-47.8%`；拆出 `patterns/listing.css` `28,806 B`，仅 6 个列表类顶层模板按需加载；隔离浏览器 `18089` 回归通过）已完成本地验证、未提交/未部署；待推进 F4 拆分 `detail-layout.css`、F5 按页投递优化、F6 回归与文档收尾。
 
 ## 五、运营与内容复核待办
 

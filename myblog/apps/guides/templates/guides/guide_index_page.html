@@ -6,6 +6,10 @@
 
 {% block ui_assets_css %}{% include "includes/_ui_assets_css.html" with load_ui_select=True load_ui_date=True %}{% endblock %}
 
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/patterns/listing.css' %}?v=20261229a">
+{% endblock %}
+
 {% block content %}
 <div class="listing-shell guide-index">
     {# 面包屑导航 #}
