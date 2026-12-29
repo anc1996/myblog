@@ -6,6 +6,9 @@
 {% if load_ui_date %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/flatpickr/flatpickr.min.css' %}">
 {% endif %}
+{% if load_ui_select or load_ui_date %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/components/vendor-forms.css' %}?v=20261228d">
+{% endif %}
 {% if needs_carousel %}
 <link rel="stylesheet" type="text/css" href="{% static 'vendor/splide/splide.min.css' %}">
 {% endif %}

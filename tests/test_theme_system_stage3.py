@@ -125,6 +125,8 @@ class Stage3CssTokenGuardTests(TestCase):
         """阶段 2–3 已收敛的业务 CSS 严禁写入裸 #hex 色值，必须消费语义令牌"""
         converged_css = [
             "myblog/static/css/myblog.css",
+            "myblog/static/css/components/vendor-forms.css",
+            "myblog/static/css/pages/error.css",
             "myblog/static/css/detail-layout.css",
             "myblog/static/css/identity-auth.css",
             "myblog/static/comments/css/comments_widget.css",
@@ -166,6 +168,9 @@ class Stage3CssTokenGuardTests(TestCase):
     def test_myblog_css_unifies_tomselect_flatpickr_and_form_controls_across_themes(self):
         """全站公共表单、Tom Select 单/多选（含聚焦态）与 Flatpickr 必须覆盖厂商浅色渐变与黑字"""
         myblog_css = (PROJECT_ROOT / "myblog/static/css/myblog.css").read_text(encoding="utf-8")
+        vendor_forms_css = (
+            PROJECT_ROOT / "myblog/static/css/components/vendor-forms.css"
+        ).read_text(encoding="utf-8")
         for required in (
             ".ts-wrapper.single .ts-control",
             ".ts-wrapper.single.input-active .ts-control",
@@ -173,6 +178,9 @@ class Stage3CssTokenGuardTests(TestCase):
             "span.flatpickr-weekday",
             ".flatpickr-calendar.arrowTop::after",
             ".flatpickr-calendar.arrowBottom::after",
+        ):
+            self.assertIn(required, vendor_forms_css)
+        for required in (
             ":-webkit-autofill",
             "accent-color: var(--color-primary);",
         ):

@@ -1,8 +1,13 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}页面未找到 (404){% endblock %}
 
 {% block body_class %}template-404{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/pages/error.css' %}?v=20261228d">
+{% endblock %}
 
 {% block content %}
 <section class="error-page-shell" aria-labelledby="error-404-title">

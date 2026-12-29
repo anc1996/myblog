@@ -1,0 +1,73 @@
+/* ========================================================================
+   404 错误页专属样式（仅由 myblog/templates/404.html 按需加载）
+   ======================================================================== */
+
+.error-page-title {
+  text-wrap: pretty;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
+.error-page-desc {
+  text-wrap: pretty;
+}
+
+.error-page-shell {
+  max-width: min(760px, calc(100vw - 32px));
+  margin: var(--space-6) auto;
+}
+
+.error-page-card {
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+}
+
+.error-page-code {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-on-primary-soft);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.error-page-title {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: var(--color-text);
+}
+
+.error-page-desc {
+  margin: 0 auto var(--space-5);
+  max-width: 520px;
+  color: var(--color-muted);
+  font-size: var(--text-body);
+  line-height: 1.65;
+}
+
+.error-page-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* 深林书桌（botanical-editorial）作用域视觉精修 */
+:root[data-palette="botanical-editorial"] .error-page-title {
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+:root[data-palette="botanical-editorial"] .error-page-card {
+  border-color: color-mix(in srgb, var(--color-border) 75%, transparent);
+  box-shadow: none;
+}

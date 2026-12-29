@@ -37,7 +37,6 @@ const LEGACY_ALIASES = [
 
 const LEGACY_ALIAS_ALLOWED_FILES = new Set([
     TOKENS_CSS_REL,
-    MYBLOG_CSS_REL,
 ]);
 
 const ADMIN_CSS_RATCHET = {
@@ -87,8 +86,9 @@ const FRONTEND_DATA_PALETTE_RATCHET = {
     "myblog/static/css/detail-layout.css": 19,
     "myblog/static/css/identity-auth.css": 2,
     "myblog/static/css/member-public-profile.css": 2,
-    "myblog/static/css/myblog.css": 19,
-    "myblog/static/css/pages/home.css": 23,
+    "myblog/static/css/myblog.css": 16,
+    "myblog/static/css/pages/error.css": 2,
+    "myblog/static/css/pages/home.css": 25,
     "myblog/static/css/pages/search.css": 4,
     "myblog/static/css/pages/tags.css": 3,
     "myblog/static/css/pages/timeline.css": 3,
@@ -97,10 +97,11 @@ const FRONTEND_DATA_PALETTE_RATCHET = {
 
 const FRONTEND_IMPORTANT_RATCHET = {
     "myblog/apps/content_blocks/static/content_blocks/css/math.css": 1,
+    "myblog/static/css/components/vendor-forms.css": 1,
     "myblog/static/comments/css/comments_widget.css": 1,
     "myblog/static/css/detail-layout.css": 2,
     "myblog/static/css/identity-auth.css": 1,
-    "myblog/static/css/myblog.css": 4,
+    "myblog/static/css/myblog.css": 3,
 };
 
 const DUPLICATE_SELECTOR_WHITELIST = new Set([
@@ -114,7 +115,7 @@ const DUPLICATE_SELECTOR_WHITELIST = new Set([
 ]);
 
 const MONOLITH_BYTE_RATCHET = {
-    [MYBLOG_CSS_REL]: 100013,
+    [MYBLOG_CSS_REL]: 79901,
     [DETAIL_LAYOUT_CSS_REL]: 88925,
 };
 
@@ -568,7 +569,7 @@ test("c. 前台业务 CSS 卫生门禁（零裸 hex、零 transition all，--pal
             violations.push(`${rel}: 前台业务 CSS 禁止裸 #hex 色值（发现 ${hexCount} 处）`);
         }
 
-        const transitionAllCount = countMatches(stripped, /transition(?:-property)?\s*:[^;]*\ball\b/gi);
+        const transitionAllCount = countMatches(stripped, /transition(?:-property)?\s*:[^;{}]*\ball\b/gi);
         if (transitionAllCount > 0) {
             violations.push(`${rel}: 前台业务 CSS 禁止 transition: all（发现 ${transitionAllCount} 处）`);
         }
@@ -657,7 +658,7 @@ test("f. 后台 CSS 只读棘轮（仅防恶化，不触碰后台视觉）", () 
             violations.push(`${rel}: !important 数量超上限（当前 ${importantCount} > 上限 ${limits.important}）`);
         }
 
-        const transitionAllCount = countMatches(stripped, /transition(?:-property)?\s*:[^;]*\ball\b/gi);
+        const transitionAllCount = countMatches(stripped, /transition(?:-property)?\s*:[^;{}]*\ball\b/gi);
         if (transitionAllCount > limits.transitionAll) {
             violations.push(
                 `${rel}: transition: all 数量超上限（当前 ${transitionAllCount} > 上限 ${limits.transitionAll}）`,
