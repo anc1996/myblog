@@ -22,7 +22,23 @@
          data-delete-url-tpl="{% url 'api_v1:delete_comment' 0 %}"
          data-csrf-url="{% url 'api_v1:comments_csrf' %}"
          {% if not comment_policy.is_preview %}
-         data-comments-widget-src="{% static 'comments/js/comments_widget.js' %}?v=20261226b"
+         data-comments-widget-src="{% static 'comments/js/comments_widget.js' %}?v=20261229a"
+         data-cb-math-css-url="{% static 'content_blocks/css/math.css' %}"
+         data-cb-katex-css-url="{% static 'vendor/katex/katex.min.css' %}"
+         data-cb-math-js-url="{% static 'content_blocks/js/math-render.js' %}?v=20261218a"
+         data-cb-katex-js-url="{% static 'vendor/katex/katex.min.js' %}"
+         data-cb-mermaid-css-url="{% static 'content_blocks/css/mermaid-block.css' %}?v=20261229a"
+         data-cb-stage-viewer-css-url="{% static 'content_blocks/css/stage-viewer.css' %}?v=20261127a"
+         data-cb-mermaid-renderer-js-url="{% static 'content_blocks/js/mermaid-renderer.js' %}?v=20261218a"
+         data-cb-mermaid-vendor-url="{% static 'vendor/mermaid/mermaid.min.js' %}"
+         data-cb-stage-viewer-js-url="{% static 'content_blocks/js/stage-viewer.js' %}?v=20261218a"
+         data-cb-panzoom-vendor-url="{% static 'vendor/panzoom/panzoom.min.js' %}"
+         data-cb-mermaid-block-js-url="{% static 'content_blocks/js/mermaid-block.js' %}?v=20261127a"
+         data-cb-code-css-url="{% static 'content_blocks/css/code-highlighting.css' %}?v=20261124a"
+         data-cb-code-copy-js-url="{% static 'content_blocks/js/code-copy.js' %}?v=20261223b"
+         data-cb-code-hl-js-url="{% static 'content_blocks/js/code-highlighting.js' %}?v=20261226a"
+         data-cb-hljs-core-url="{% static 'vendor/highlightjs/highlight.min.js' %}"
+         data-cb-hljs-lang-base-url="{% static 'vendor/highlightjs/languages/' %}"
          {% endif %}
          {% endif %}>
   <div class="comments-header">

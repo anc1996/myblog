@@ -401,9 +401,29 @@ test("template static contract: anonymous _comment_section.html omits csrf_token
     );
     assert.match(
         commentTpl,
-        /comments_widget\.js'\s*%\}\?v=20261226b/,
-        "_comment_section.html must bump comments_widget.js cache version to 20261226b"
+        /comments_widget\.js'\s*%\}\?v=20261229a/,
+        "_comment_section.html must bump comments_widget.js cache version to 20261229a"
     );
+    for (const attr of [
+        "data-cb-math-css-url",
+        "data-cb-katex-css-url",
+        "data-cb-math-js-url",
+        "data-cb-katex-js-url",
+        "data-cb-mermaid-css-url",
+        "data-cb-stage-viewer-css-url",
+        "data-cb-mermaid-renderer-js-url",
+        "data-cb-mermaid-vendor-url",
+        "data-cb-stage-viewer-js-url",
+        "data-cb-panzoom-vendor-url",
+        "data-cb-mermaid-block-js-url",
+        "data-cb-code-css-url",
+        "data-cb-code-copy-js-url",
+        "data-cb-code-hl-js-url",
+        "data-cb-hljs-core-url",
+        "data-cb-hljs-lang-base-url",
+    ]) {
+        assert.match(commentTpl, new RegExp(`${attr}="\\{%\\s*static\\s+`), `_comment_section.html must emit ${attr} via {% static %}`);
+    }
     assert.doesNotMatch(
         commentTpl,
         /\sstyle=/i,
@@ -915,4 +935,260 @@ test("captcha_widget hydrates CSRF token on cold anonymous page before issuing c
     assert.equal(calls[1].url, "/api/v1/captcha/challenges/");
     assert.equal(idInput.value, "cap-123");
     assert.equal(imgEl.hidden, false);
+});
+
+function bootRichAssetEnv({
+    items = [],
+    existingLinks = [],
+    existingScripts = [],
+    failUrls = [],
+    preloadedGlobals = {},
+} = {}) {
+    const src = fs.readFileSync(
+        path.join(ROOT, "myblog/static/comments/js/comments_widget.js"),
+        "utf8"
+    );
+    const docListeners = {};
+    const winListeners = {};
+    const appended = [];
+    const calls = { math: 0, mermaid: 0, code: 0 };
+    const failSet = new Set(failUrls);
+
+    const section = makeDomNode("section", {
+        id: "comments-section",
+        "data-is-preview": "false",
+        "data-list-url": "/api/v1/pages/4564/comments/",
+        "data-post-url": "/api/v1/pages/4564/comments/post/",
+        "data-allow-comments": "true",
+        "data-cb-math-css-url": "/static/content_blocks/css/math.css",
+        "data-cb-katex-css-url": "/static/vendor/katex/katex.min.css",
+        "data-cb-math-js-url": "/static/content_blocks/js/math-render.js?v=20261218a",
+        "data-cb-katex-js-url": "/static/vendor/katex/katex.min.js",
+        "data-cb-mermaid-css-url": "/static/content_blocks/css/mermaid-block.css?v=20261124a",
+        "data-cb-stage-viewer-css-url": "/static/content_blocks/css/stage-viewer.css?v=20261127a",
+        "data-cb-mermaid-renderer-js-url": "/static/content_blocks/js/mermaid-renderer.js?v=20261218a",
+        "data-cb-mermaid-vendor-url": "/static/vendor/mermaid/mermaid.min.js",
+        "data-cb-stage-viewer-js-url": "/static/content_blocks/js/stage-viewer.js?v=20261218a",
+        "data-cb-panzoom-vendor-url": "/static/vendor/panzoom/panzoom.min.js",
+        "data-cb-mermaid-block-js-url": "/static/content_blocks/js/mermaid-block.js?v=20261127a",
+        "data-cb-code-css-url": "/static/content_blocks/css/code-highlighting.css?v=20261124a",
+        "data-cb-code-copy-js-url": "/static/content_blocks/js/code-copy.js?v=20261223b",
+        "data-cb-code-hl-js-url": "/static/content_blocks/js/code-highlighting.js?v=20261226a",
+        "data-cb-hljs-core-url": "/static/vendor/highlightjs/highlight.min.js",
+        "data-cb-hljs-lang-base-url": "/static/vendor/highlightjs/languages/",
+    });
+    const itemsList = makeDomNode("div", { id: "comments-items-list" });
+    const state = { hasMath: false, hasMermaid: false, hasCode: false };
+    itemsList.querySelector = (sel) => {
+        if (sel.includes(".cb-math") && state.hasMath) return makeDomNode("span", { class: "cb-math" });
+        if (sel.includes("data-cb-mermaid") && state.hasMermaid) return makeDomNode("div", { class: "cb-mermaid" });
+        return null;
+    };
+    itemsList.querySelectorAll = (sel) => {
+        if (sel.includes("pre > code") && state.hasCode) {
+            const c = makeDomNode("code");
+            c.closest = () => null;
+            return [c];
+        }
+        if (sel.includes("pre > code") && state.hasMermaid) {
+            const mmdCode = makeDomNode("code");
+            mmdCode.closest = (s) => (s.includes("mermaid") ? {} : null);
+            return [mmdCode];
+        }
+        return [];
+    };
+
+    const head = {
+        children: [],
+        appendChild: (el) => {
+            const url = el.tagName === "LINK" ? el.href : el.src;
+            const attrs = {};
+            for (const attr of [
+                "data-katex-url",
+                "data-mermaid-url",
+                "data-panzoom-url",
+                "data-hljs-core-url",
+                "data-hljs-lang-base-url",
+            ]) {
+                const val = el.getAttribute(attr);
+                if (val) attrs[attr] = val;
+            }
+            appended.push({ tag: el.tagName, url, attrs, async: el.async });
+            head.children.push(el);
+            setImmediate(() => {
+                if (failSet.has(url)) {
+                    failSet.delete(url);
+                    if (typeof el.onerror === "function") el.onerror(new Error("boom"));
+                    return;
+                }
+                if (el.tagName === "SCRIPT") {
+                    if (url.includes("math-render.js")) {
+                        window.renderContentMath = () => { calls.math += 1; };
+                    } else if (url.includes("mermaid-renderer.js")) {
+                        window.CBMermaidRenderer = {};
+                    } else if (url.includes("stage-viewer.js")) {
+                        window.CBStageViewer = {};
+                    } else if (url.includes("mermaid-block.js")) {
+                        window.initMermaidBlocks = () => { calls.mermaid += 1; };
+                    } else if (url.includes("code-copy.js")) {
+                        window.initCodeCopy = () => {};
+                    } else if (url.includes("code-highlighting.js")) {
+                        window.enhanceCodeBlocks = () => { calls.code += 1; };
+                    }
+                }
+                if (typeof el.onload === "function") el.onload();
+            });
+            return el;
+        },
+    };
+
+    const window = Object.assign({
+        location: { href: "http://192.168.20.5:18089/tech/tc-complex-markdown-qa/", hash: "#comments-section" },
+        addEventListener: (t, fn) => {
+            if (!winListeners[t]) winListeners[t] = [];
+            winListeners[t].push(fn);
+        },
+    }, preloadedGlobals);
+    const document = {
+        readyState: "loading",
+        cookie: "",
+        head,
+        getElementById: (id) => {
+            if (id === "comments-section") return section;
+            if (id === "comments-items-list") return itemsList;
+            return null;
+        },
+        querySelectorAll: (sel) => {
+            if (sel === 'link[rel="stylesheet"]') return existingLinks;
+            if (sel === "script[src]") return existingScripts;
+            return [];
+        },
+        createElement: (tag) => makeDomNode(tag),
+        createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt), parentNode: null }),
+        addEventListener: (t, fn) => {
+            if (!docListeners[t]) docListeners[t] = [];
+            docListeners[t].push(fn);
+        },
+    };
+    window.document = document;
+
+    const fetch = async () => ({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+            status: "success",
+            total_count: items.length,
+            current_page: 1,
+            total_pages: 1,
+            items,
+        }),
+    });
+
+    vm.runInNewContext(src, {
+        window,
+        document,
+        fetch,
+        URL,
+        Map,
+        Set,
+        Promise,
+        encodeURIComponent,
+        parseInt,
+        console,
+    });
+    return {
+        state,
+        appended,
+        calls,
+        itemsList,
+        boot: () => (docListeners.DOMContentLoaded || []).forEach((fn) => fn()),
+    };
+}
+
+test("comments_widget.js keeps plain comments asset-free and lazy-loads math/mermaid/code in dependency order", async () => {
+    // 1. Plain comment: zero content_blocks assets loaded
+    const plain = bootRichAssetEnv({
+        items: [{ id: 1, author: { name: "u" }, safe_html: "<p>纯文本</p>", reply_count: 0 }],
+    });
+    plain.boot();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(plain.itemsList.children.length, 1);
+    assert.equal(plain.appended.length, 0);
+
+    // 2. Math + Mermaid comment (with mermaid source code inside pre>code): loads math & mermaid+stage-viewer, skips code-highlighting
+    const rich = bootRichAssetEnv({
+        items: [{ id: 208, author: { name: "admin" }, safe_html: "<div class='cb-mermaid'></div>", reply_count: 0 }],
+    });
+    rich.state.hasMath = true;
+    rich.state.hasMermaid = true;
+    rich.boot();
+    await new Promise((r) => setTimeout(r, 60));
+    const urls = rich.appended.map((x) => x.url);
+    assert.equal(urls.some((u) => u.includes("code-highlighting")), false, "mermaid source code must not trigger code-highlighting");
+    assert.equal(urls.some((u) => u.includes("code-copy.js")), false);
+    const mmdRendererIdx = urls.findIndex((u) => u.includes("mermaid-renderer.js"));
+    const stageIdx = urls.findIndex((u) => u.includes("stage-viewer.js"));
+    const mmdBlockIdx = urls.findIndex((u) => u.includes("mermaid-block.js"));
+    const mmdCssIdx = urls.findIndex((u) => u.includes("mermaid-block.css"));
+    assert.ok(mmdCssIdx >= 0 && mmdRendererIdx >= 0 && stageIdx >= 0 && mmdBlockIdx > mmdRendererIdx && mmdBlockIdx > stageIdx);
+    assert.equal(rich.appended[mmdRendererIdx].attrs["data-mermaid-url"], "/static/vendor/mermaid/mermaid.min.js");
+    assert.equal(rich.appended[stageIdx].attrs["data-panzoom-url"], "/static/vendor/panzoom/panzoom.min.js");
+    const mathJsIdx = urls.findIndex((u) => u.includes("math-render.js"));
+    assert.equal(rich.appended[mathJsIdx].attrs["data-katex-url"], "/static/vendor/katex/katex.min.js");
+    assert.equal(rich.calls.math, 1);
+    assert.equal(rich.calls.mermaid, 1);
+
+    // 3. Code comment: loads code-highlighting.css + code-copy.js before code-highlighting.js
+    const code = bootRichAssetEnv({
+        items: [{ id: 2, author: { name: "u" }, safe_html: "<pre><code>x = 1</code></pre>", reply_count: 0 }],
+    });
+    code.state.hasCode = true;
+    code.boot();
+    await new Promise((r) => setTimeout(r, 60));
+    const codeUrls = code.appended.map((x) => x.url);
+    const copyIdx = codeUrls.findIndex((u) => u.includes("code-copy.js"));
+    const hlIdx = codeUrls.findIndex((u) => u.includes("code-highlighting.js"));
+    assert.ok(codeUrls.some((u) => u.includes("code-highlighting.css")));
+    assert.ok(copyIdx >= 0 && hlIdx > copyIdx);
+    assert.equal(code.appended[hlIdx].attrs["data-hljs-core-url"], "/static/vendor/highlightjs/highlight.min.js");
+    assert.equal(code.appended[hlIdx].attrs["data-hljs-lang-base-url"], "/static/vendor/highlightjs/languages/");
+    assert.equal(code.calls.code, 1);
+
+    // 4. Optional stage-viewer failure must not block mermaid-block.js
+    const stageFail = bootRichAssetEnv({
+        items: [{ id: 3, author: { name: "u" }, safe_html: "<div class='cb-mermaid'></div>", reply_count: 0 }],
+        failUrls: ["/static/content_blocks/js/stage-viewer.js?v=20261218a"],
+    });
+    stageFail.state.hasMermaid = true;
+    stageFail.boot();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.ok(stageFail.appended.some((x) => x.url.includes("mermaid-block.js")));
+    assert.equal(stageFail.calls.mermaid, 1);
+
+    // 5. Already-loaded globals + existing stylesheet avoid duplicate script/link injection
+    let preloadedMathCalls = 0;
+    const preloaded = bootRichAssetEnv({
+        items: [{ id: 4, author: { name: "u" }, safe_html: "<span class='cb-math'></span>", reply_count: 0 }],
+        existingLinks: [
+            { getAttribute: (k) => (k === "href" ? "/static/content_blocks/css/math.css" : null), sheet: {} },
+            { getAttribute: (k) => (k === "href" ? "/static/vendor/katex/katex.min.css" : null), sheet: {} },
+        ],
+        preloadedGlobals: { renderContentMath: () => { preloadedMathCalls += 1; } },
+    });
+    preloaded.state.hasMath = true;
+    preloaded.boot();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(preloaded.appended.length, 0);
+    assert.equal(preloadedMathCalls, 1);
+
+    // 6. Required mermaid-renderer failure must not inject broken mermaid-block.js
+    const mmdFail = bootRichAssetEnv({
+        items: [{ id: 5, author: { name: "u" }, safe_html: "<div class='cb-mermaid'></div>", reply_count: 0 }],
+        failUrls: ["/static/content_blocks/js/mermaid-renderer.js?v=20261218a"],
+    });
+    mmdFail.state.hasMermaid = true;
+    mmdFail.boot();
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(mmdFail.appended.some((x) => x.url.includes("mermaid-block.js")), false);
+    assert.equal(mmdFail.calls.mermaid, 0);
 });

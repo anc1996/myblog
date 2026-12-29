@@ -20,16 +20,292 @@
     },
   ];
 
-  function renderRichContent(rootEl) {
+  const richAssetPromises = new Map();
+
+  function normalizeAssetKey(url) {
+    if (!url) return '';
+    const raw = String(url).trim();
+    try {
+      const base = (window.location && window.location.href) ? window.location.href : 'http://local.invalid/';
+      return new URL(raw, base).pathname;
+    } catch (_e) {
+      return raw.split(/[?#]/)[0];
+    }
+  }
+
+  function findExistingAssetTag(tagName, attrName, key) {
+    if (!key || typeof document.querySelectorAll !== 'function') return null;
+    const tags = document.querySelectorAll(tagName);
+    for (let i = 0; i < tags.length; i++) {
+      const val = tags[i].getAttribute ? tags[i].getAttribute(attrName) : '';
+      if (val && normalizeAssetKey(val) === key) {
+        return tags[i];
+      }
+    }
+    return null;
+  }
+
+  function waitWithTimeout(el, isReady, timeoutMs) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve(ok);
+      }
+      if (isReady()) {
+        finish(true);
+        return;
+      }
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener('load', () => finish(true), { once: true });
+        el.addEventListener('error', () => finish(false), { once: true });
+      }
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => finish(false), timeoutMs);
+      }
+    });
+  }
+
+  function ensureStylesheet(url) {
+    const key = normalizeAssetKey(url);
+    if (!key || !document.head || typeof document.createElement !== 'function') {
+      return Promise.resolve(false);
+    }
+    if (richAssetPromises.has(`css:${key}`)) {
+      return richAssetPromises.get(`css:${key}`);
+    }
+    const existing = findExistingAssetTag('link[rel="stylesheet"]', 'href', key);
+    if (existing) {
+      const p = waitWithTimeout(existing, () => Boolean(existing.sheet), 5000);
+      richAssetPromises.set(`css:${key}`, p);
+      return p;
+    }
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.type = 'text/css';
+    link.href = url;
+    const p = new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (!ok) {
+          richAssetPromises.delete(`css:${key}`);
+          if (typeof link.remove === 'function') link.remove();
+        }
+        resolve(ok);
+      }
+      link.onload = () => finish(true);
+      link.onerror = () => finish(false);
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => finish(true), 5000);
+      }
+      document.head.appendChild(link);
+    });
+    richAssetPromises.set(`css:${key}`, p);
+    return p;
+  }
+
+  function ensureScript(url, attrs, readyCheck) {
+    if (typeof readyCheck === 'function' && readyCheck()) {
+      return Promise.resolve(true);
+    }
+    const key = normalizeAssetKey(url);
+    if (!key || !document.head || typeof document.createElement !== 'function') {
+      return Promise.resolve(false);
+    }
+    if (richAssetPromises.has(`js:${key}`)) {
+      return richAssetPromises.get(`js:${key}`);
+    }
+    const existing = findExistingAssetTag('script[src]', 'src', key);
+    if (existing) {
+      const p = waitWithTimeout(existing, () => (typeof readyCheck === 'function' ? readyCheck() : false), 8000).then((ok) => {
+        if (!ok) richAssetPromises.delete(`js:${key}`);
+        return ok;
+      });
+      richAssetPromises.set(`js:${key}`, p);
+      return p;
+    }
+    const script = document.createElement('script');
+    script.type = 'text/javascript';
+    script.src = url;
+    script.async = false;
+    if (attrs) {
+      Object.keys(attrs).forEach((name) => {
+        if (attrs[name]) script.setAttribute(name, attrs[name]);
+      });
+    }
+    const p = new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (!ok) {
+          richAssetPromises.delete(`js:${key}`);
+          if (typeof script.remove === 'function') script.remove();
+        }
+        resolve(ok);
+      }
+      script.onload = () => finish(true);
+      script.onerror = () => finish(false);
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(() => finish(typeof readyCheck === 'function' ? readyCheck() : false), 10000);
+      }
+      // vendor URL 属性必须在 appendChild 之前写入，供脚本初始化读取 document.currentScript
+      document.head.appendChild(script);
+    });
+    richAssetPromises.set(`js:${key}`, p);
+    return p;
+  }
+
+  function hasUnenhancedCode(rootEl) {
+    if (typeof rootEl.querySelectorAll !== 'function') return false;
+    const nodes = rootEl.querySelectorAll('pre > code:not([data-cb-code-enhanced])');
+    for (let i = 0; i < nodes.length; i++) {
+      const code = nodes[i];
+      if (typeof code.closest === 'function' && (code.closest('[data-cb-mermaid]') || code.closest('.cb-mermaid'))) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function readRichAssetUrls(section) {
+    const get = (attr) => (section && typeof section.getAttribute === 'function' ? (section.getAttribute(attr) || '').trim() : '');
+    return {
+      mathCss: get('data-cb-math-css-url'),
+      katexCss: get('data-cb-katex-css-url'),
+      mathJs: get('data-cb-math-js-url'),
+      katexJs: get('data-cb-katex-js-url'),
+      mermaidCss: get('data-cb-mermaid-css-url'),
+      stageViewerCss: get('data-cb-stage-viewer-css-url'),
+      mermaidRendererJs: get('data-cb-mermaid-renderer-js-url'),
+      mermaidVendorJs: get('data-cb-mermaid-vendor-url'),
+      stageViewerJs: get('data-cb-stage-viewer-js-url'),
+      panzoomVendorJs: get('data-cb-panzoom-vendor-url'),
+      mermaidBlockJs: get('data-cb-mermaid-block-js-url'),
+      codeCss: get('data-cb-code-css-url'),
+      codeCopyJs: get('data-cb-code-copy-js-url'),
+      codeHlJs: get('data-cb-code-hl-js-url'),
+      hljsCoreJs: get('data-cb-hljs-core-url'),
+      hljsLangBase: get('data-cb-hljs-lang-base-url'),
+    };
+  }
+
+  function renderRichContent(rootEl, section) {
     if (!rootEl) return;
-    if (typeof window.enhanceCodeBlocks === 'function') {
-      window.enhanceCodeBlocks(rootEl);
+    const assetSection = section || document.getElementById('comments-section');
+    const urls = readRichAssetUrls(assetSection);
+    const canQuery = typeof rootEl.querySelector === 'function';
+
+    const needsCode = canQuery ? hasUnenhancedCode(rootEl) : false;
+    const needsMath = canQuery ? Boolean(rootEl.querySelector('.cb-math:not([data-math-rendered]), [data-cb-math]:not([data-math-rendered])')) : false;
+    const needsMermaid = canQuery ? Boolean(rootEl.querySelector('[data-cb-mermaid]:not([data-cb-mermaid-rendered]), .cb-mermaid:not([data-cb-mermaid-rendered])')) : false;
+
+    // 保留无 DOM 查询环境的兼容调用（如轻量单测已预置全局函数）
+    if (!canQuery) {
+      if (typeof window.enhanceCodeBlocks === 'function') window.enhanceCodeBlocks(rootEl);
+      if (typeof window.renderContentMath === 'function') window.renderContentMath(rootEl);
+      if (typeof window.initMermaidBlocks === 'function') window.initMermaidBlocks(rootEl);
+      return;
     }
-    if (typeof window.renderContentMath === 'function') {
-      window.renderContentMath(rootEl);
+
+    // 正文按需精简时页面未必预加载 content_blocks 资源；仅当评论或预览真的出现对应节点时才补加载
+    if (needsCode) {
+      if (typeof window.enhanceCodeBlocks === 'function') {
+        if (urls.codeCss) ensureStylesheet(urls.codeCss);
+        window.enhanceCodeBlocks(rootEl);
+      } else if (urls.codeHlJs) {
+        const cssTask = urls.codeCss ? ensureStylesheet(urls.codeCss) : Promise.resolve(true);
+        const copyTask = urls.codeCopyJs
+          ? ensureScript(urls.codeCopyJs, null, () => typeof window.initCodeCopy === 'function')
+          : Promise.resolve(true);
+        Promise.all([cssTask, copyTask])
+          .then(() => ensureScript(
+            urls.codeHlJs,
+            {
+              'data-hljs-core-url': urls.hljsCoreJs,
+              'data-hljs-lang-base-url': urls.hljsLangBase,
+            },
+            () => typeof window.enhanceCodeBlocks === 'function'
+          ))
+          .then(() => {
+            if (typeof window.enhanceCodeBlocks === 'function') {
+              window.enhanceCodeBlocks(rootEl);
+            }
+          });
+      }
     }
-    if (typeof window.initMermaidBlocks === 'function') {
-      window.initMermaidBlocks(rootEl);
+
+    if (needsMath) {
+      if (typeof window.renderContentMath === 'function') {
+        if (urls.mathCss) ensureStylesheet(urls.mathCss);
+        if (urls.katexCss) ensureStylesheet(urls.katexCss);
+        window.renderContentMath(rootEl);
+      } else if (urls.mathJs) {
+        Promise.all([
+          urls.mathCss ? ensureStylesheet(urls.mathCss) : Promise.resolve(true),
+          urls.katexCss ? ensureStylesheet(urls.katexCss) : Promise.resolve(true),
+        ])
+          .then(() => ensureScript(
+            urls.mathJs,
+            { 'data-katex-url': urls.katexJs },
+            () => typeof window.renderContentMath === 'function'
+          ))
+          .then(() => {
+            if (typeof window.renderContentMath === 'function') {
+              window.renderContentMath(rootEl);
+            }
+          });
+      }
+    }
+
+    if (needsMermaid) {
+      if (typeof window.initMermaidBlocks === 'function') {
+        if (urls.mermaidCss) ensureStylesheet(urls.mermaidCss);
+        if (urls.stageViewerCss) ensureStylesheet(urls.stageViewerCss);
+        window.initMermaidBlocks(rootEl);
+      } else if (urls.mermaidBlockJs && urls.mermaidRendererJs) {
+        // Mermaid 渲染依赖 CSS 尺寸与 CBMermaidRenderer；stage-viewer 失败不阻断出图
+        const cssTasks = [
+          urls.mermaidCss ? ensureStylesheet(urls.mermaidCss) : Promise.resolve(true),
+          urls.stageViewerCss ? ensureStylesheet(urls.stageViewerCss) : Promise.resolve(true),
+        ];
+        const rendererTask = ensureScript(
+          urls.mermaidRendererJs,
+          { 'data-mermaid-url': urls.mermaidVendorJs },
+          () => Boolean(window.CBMermaidRenderer)
+        );
+        const stageTask = urls.stageViewerJs
+          ? ensureScript(
+              urls.stageViewerJs,
+              { 'data-panzoom-url': urls.panzoomVendorJs },
+              () => Boolean(window.CBStageViewer)
+            ).catch(() => false)
+          : Promise.resolve(false);
+        Promise.all(cssTasks.concat([rendererTask, stageTask]))
+          .then((results) => {
+            if (!results[2]) return false;
+            return ensureScript(
+              urls.mermaidBlockJs,
+              null,
+              () => typeof window.initMermaidBlocks === 'function'
+            );
+          })
+          .then((ok) => {
+            if (ok && typeof window.initMermaidBlocks === 'function') {
+              window.initMermaidBlocks(rootEl);
+            }
+          });
+      }
     }
   }
 

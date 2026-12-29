@@ -47,8 +47,11 @@
 
 .cb-mermaid-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
+    min-width: 0;
 }
 
 .cb-btn {
@@ -60,6 +63,7 @@
     font-size: 12px;
     cursor: pointer;
     line-height: 1.4;
+    white-space: nowrap;
     transition: background-color var(--dur-fast) var(--ease-out-smooth),
                 border-color var(--dur-fast) var(--ease-out-smooth),
                 color var(--dur-fast) var(--ease-out-smooth);
