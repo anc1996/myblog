@@ -87,6 +87,18 @@ function triggerMarkdownDownload(markdown, title) {
     setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+function buildConversionOptions(fetchImgEnabled, { forLocalDownload = false, maxImages } = {}) {
+    const keepImages = Boolean(fetchImgEnabled);
+    const opts = {
+        importRemoteImages: forLocalDownload ? false : keepImages,
+        stripImages: !keepImages,
+    };
+    if (maxImages !== undefined) {
+        opts.maxImages = maxImages;
+    }
+    return opts;
+}
+
 function copyTextSafe(text) {
     if (typeof GM_setClipboard === 'function') {
         GM_setClipboard(text, 'text');
@@ -646,7 +658,7 @@ function mountUserscriptUI() {
 
             <label class="mb-check-row">
               <input type="checkbox" id="mb-fetch-img" checked />
-              <span id="mb-fetch-img-label">抓图转存到博客媒体库（自动防盗链 · 单篇上限 50 图）</span>
+              <span id="mb-fetch-img-label">抓图转存到博客媒体库（自动防盗链 · 单篇上限 50 图；取消则不保留图片链接）</span>
             </label>
           </div>
 
@@ -758,10 +770,13 @@ function mountUserscriptUI() {
             useSelection: Boolean(opts.useSelection),
             forceFallback: Boolean(opts.forceFallback),
         });
-        converted = convertTargetToMarkdown(articleTarget, {
-            importRemoteImages: $('mb-fetch-img').checked,
-            maxImages: Number(catalogLimits.max_assets_per_job || 50),
-        });
+        const fetchImgEnabled = $('mb-fetch-img').checked;
+        converted = convertTargetToMarkdown(
+            articleTarget,
+            buildConversionOptions(fetchImgEnabled, {
+                maxImages: Number(catalogLimits.max_assets_per_job || 50),
+            })
+        );
         $('mb-title').value = articleTarget.title;
         // 简介默认保持留空（将摘录提示放 placeholder），便于 AI 直接自动填充；若用户手动填过则保留不覆盖
         $('mb-summary').placeholder = converted.introGuess
@@ -776,9 +791,11 @@ function mountUserscriptUI() {
         if (extraFieldRefs.authored_on && articleTarget.authoredOn) {
             extraFieldRefs.authored_on.setValue(articleTarget.authoredOn);
         }
-        const imgLabel = converted.overflowImages > 0
-            ? `${converted.images.length} 图（+${converted.overflowImages} 超限保留外链）`
-            : `${converted.images.length} 图`;
+        const imgLabel = !fetchImgEnabled
+            ? '已跳过图片（不保留外链）'
+            : (converted.overflowImages > 0
+                ? `${converted.images.length} 图（+${converted.overflowImages} 超限保留外链）`
+                : `${converted.images.length} 图`);
         $('mb-extract-stats').textContent = `正文 ${converted.charCount} 字 · ${imgLabel}`;
         $('mb-rescue-cur').textContent = `当前: ${articleTarget.matchedSelector}`;
         $('mb-selector-input').value = articleTarget.matchedSelector.startsWith(':') ? '' : articleTarget.matchedSelector;
@@ -786,10 +803,14 @@ function mountUserscriptUI() {
             const userTag = actorInfo.username ? ` (${actorInfo.username})` : '';
             $('mb-conn-text').textContent = `已连接 ${client.origin}${userTag} · 命中「${articleTarget.matchedVariant}」`;
         }
-        const overflowNote = converted.overflowImages > 0
-            ? `；超出单篇 ${catalogLimits.max_assets_per_job || 50} 图上限的 ${converted.overflowImages} 张将保留原外链`
-            : '';
-        setStatus(`已提取正文（${converted.charCount} 字、${converted.images.length} 张待转存图片${overflowNote}），请点「1) 预检」。`);
+        if (!fetchImgEnabled) {
+            setStatus(`已提取正文（${converted.charCount} 字，已按设置跳过图片与外链），请点「1) 预检」。`);
+        } else {
+            const overflowNote = converted.overflowImages > 0
+                ? `；超出单篇 ${catalogLimits.max_assets_per_job || 50} 图上限的 ${converted.overflowImages} 张将保留原外链`
+                : '';
+            setStatus(`已提取正文（${converted.charCount} 字、${converted.images.length} 张待转存图片${overflowNote}），请点「1) 预检」。`);
+        }
     }
 
     function renderExtraFields(typeKey, autoExpand = false) {
@@ -1012,7 +1033,7 @@ function mountUserscriptUI() {
             parentSearch.resetAll({ nextContainersOnly: $('mb-containers-only').checked });
             actorInfo = catalog.actor || { username: '', is_superuser: false, can_use_ai: true };
             catalogLimits = catalog.limits || catalogLimits;
-            $('mb-fetch-img-label').textContent = `抓图转存到博客媒体库（防盗链 · 上限 ${catalogLimits.max_assets_per_job || 50} 图 / 单图 ${Math.round((catalogLimits.max_image_bytes || 10485760) / 1048576)} MiB）`;
+            $('mb-fetch-img-label').textContent = `抓图转存到博客媒体库（防盗链 · 上限 ${catalogLimits.max_assets_per_job || 50} 图 / 单图 ${Math.round((catalogLimits.max_image_bytes || 10485760) / 1048576)} MiB；取消则不保留图片链接）`;
 
             cfg.siteUrl = client.origin;
             cfg.rememberToken = Boolean($('mb-remember').checked);
@@ -1201,9 +1222,18 @@ function mountUserscriptUI() {
     $('mb-btn-dl').addEventListener('click', () => {
         try {
             if (!articleTarget) runExtraction();
-            const localMd = convertTargetToMarkdown(articleTarget, { importRemoteImages: false }).markdown;
+            const keepImages = $('mb-fetch-img').checked;
+            const localMd = convertTargetToMarkdown(
+                articleTarget,
+                buildConversionOptions(keepImages, { forLocalDownload: true })
+            ).markdown;
             triggerMarkdownDownload(localMd, $('mb-title').value.trim() || articleTarget.title);
-            setStatus('已开始下载本地 .md 文件。', 'ok');
+            setStatus(
+                keepImages
+                    ? '已开始下载本地 .md 文件（保留原图片外链）。'
+                    : '已开始下载本地 .md 文件（已按设置移除图片）。',
+                'ok'
+            );
         } catch (err) {
             setStatus(`下载失败：${err.message}`, 'err');
         }
@@ -1428,14 +1458,17 @@ function mountUserscriptUI() {
         resetPrepared();
         $('mb-btn-preflight').disabled = true;
         try {
-            converted = convertTargetToMarkdown(articleTarget, {
-                importRemoteImages: $('mb-fetch-img').checked,
-                maxImages: Number(catalogLimits.max_assets_per_job || 50),
-            });
+            const fetchImgEnabled = $('mb-fetch-img').checked;
+            converted = convertTargetToMarkdown(
+                articleTarget,
+                buildConversionOptions(fetchImgEnabled, {
+                    maxImages: Number(catalogLimits.max_assets_per_job || 50),
+                })
+            );
             let readyAssets = [];
             let failedMap = {};
             let imgWarnings = [];
-            if ($('mb-fetch-img').checked && converted.images.length > 0) {
+            if (fetchImgEnabled && converted.images.length > 0) {
                 setProgress(5, true);
                 const dl = await downloadRemoteImagesForImport(converted.images, {
                     refererUrl: articleTarget.sourceUrl,

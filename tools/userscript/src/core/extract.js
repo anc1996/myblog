@@ -326,8 +326,186 @@ function _recoverMathExpressions(clone) {
     });
 }
 
+function _trimFooterByPatterns(clone, patterns) {
+    if (!Array.isArray(patterns) || !patterns.length) return 0;
+    const regexes = [];
+    for (const raw of patterns) {
+        if (typeof raw !== 'string' || !raw.trim()) continue;
+        try {
+            regexes.push(new RegExp(raw, 'i'));
+        } catch (_err) { /* ignore invalid rule pattern */ }
+    }
+    if (!regexes.length) return 0;
+
+    const norm = (node) => {
+        if (!node) return '';
+        const raw = node.nodeType === 3 ? node.nodeValue : node.textContent;
+        return String(raw || '').replace(/\s+/g, ' ').trim();
+    };
+    const EMPTY_PROTECT_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'CODE', 'IFRAME']);
+    const EMPTY_PROTECT_SELECTOR = 'img, video, audio, svg, table, pre, code, iframe';
+    const isEmptyNode = (node) => {
+        if (!node) return true;
+        if (node.nodeType === 3) return !String(node.nodeValue || '').trim();
+        if (node.nodeType !== 1) return true;
+        if (EMPTY_PROTECT_TAGS.has(String(node.nodeName || '').toUpperCase())) return false;
+        if (node.querySelector && node.querySelector(EMPTY_PROTECT_SELECTOR)) return false;
+        return !norm(node);
+    };
+    const DIVIDER_EXCLUDE_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'CODE', 'IFRAME']);
+    const DIVIDER_EXCLUDE_SELECTOR = 'img, video, audio, svg, table, pre, code, iframe';
+    const isDividerNode = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        const tag = String(node.nodeName || '').toUpperCase();
+        if (tag === 'HR') return true;
+        if (DIVIDER_EXCLUDE_TAGS.has(tag)) return false;
+        if (node.querySelector && node.querySelector(DIVIDER_EXCLUDE_SELECTOR)) return false;
+        const t = norm(node);
+        return /^[-—─_=*·]{3,}$/.test(t);
+    };
+    const BUBBLE_PROTECT_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'IFRAME']);
+    const hasProtectedNodeOutside = (container, excludedSubtree) => {
+        const walk = (node) => {
+            for (const child of (node.childNodes || [])) {
+                if (child === excludedSubtree) continue;
+                if (child.nodeType !== 1) continue;
+                if (BUBBLE_PROTECT_TAGS.has(String(child.nodeName || '').toUpperCase())) {
+                    return true;
+                }
+                if (walk(child)) return true;
+            }
+            return false;
+        };
+        return walk(container);
+    };
+
+    // 从文末向前查找命中的短声明节点，避免误伤包裹整篇文章的大容器
+    const allEls = [...clone.querySelectorAll('*')];
+    let hit = null;
+    for (let i = allEls.length - 1; i >= 0; i -= 1) {
+        const el = allEls[i];
+        const txt = norm(el);
+        if (!txt || txt.length > 120) continue;
+        if (regexes.some((re) => re.test(txt))) {
+            hit = el;
+            break;
+        }
+    }
+    if (!hit) return 0;
+
+    // 仅当父容器文本与命中节点严格一致且不包含 cutoff 之外的媒体/代码块时才上浮，
+    // 防止短容器上浮误吞前置图片、表格或结语段落。
+    const hitText = norm(hit);
+    let cutoff = hit;
+    while (cutoff.parentNode && cutoff.parentNode !== clone) {
+        const p = cutoff.parentNode;
+        if (p.nodeType !== 1) break;
+        if (norm(p) !== hitText) break;
+        if (hasProtectedNodeOutside(p, cutoff)) break;
+        cutoff = p;
+    }
+
+    // 文末位置守卫：统计 cutoff 之后（含祖先层后续兄弟）的可见纯文本总量。
+    // 若命中位置后仍跟着大量正文（> 200 字，或 > 80 字且占全文 > 20%），
+    // 视为正文中段引用了该声明，直接放弃裁剪以避免误截后半篇。
+    const totalTextLen = norm(clone).length;
+    let afterTextLen = 0;
+    let anc = cutoff;
+    while (anc && anc !== clone) {
+        let sib = anc.nextSibling;
+        while (sib) {
+            afterTextLen += norm(sib).length;
+            sib = sib.nextSibling;
+        }
+        anc = anc.parentNode;
+    }
+    if (afterTextLen > 200 || (afterTextLen > 80 && afterTextLen / Math.max(totalTextLen, 1) > 0.2)) {
+        return 0;
+    }
+
+    let removed = 0;
+    // 若声明紧邻前置分割线（<hr> 或纯 ---- 分割行，中间仅隔空段落），一并移除
+    const pendingEmpty = [];
+    let prev = cutoff.previousSibling;
+    while (prev) {
+        if (isDividerNode(prev)) {
+            const dividerToRemove = prev;
+            prev = prev.previousSibling;
+            dividerToRemove.remove();
+            removed += 1;
+            for (const emp of pendingEmpty) {
+                emp.remove();
+                removed += 1;
+            }
+            break;
+        }
+        if (isEmptyNode(prev)) {
+            pendingEmpty.push(prev);
+            prev = prev.previousSibling;
+            continue;
+        }
+        break;
+    }
+
+    // 删除声明块及其后全部兄弟节点（如公众号版权图、引导关注 GIF、隐藏样式节点等）
+    let cur = cutoff;
+    while (cur) {
+        const next = cur.nextSibling;
+        cur.remove();
+        removed += 1;
+        cur = next;
+    }
+    return removed;
+}
+
+function _removeImageAndCleanAncestors(imgNode, root) {
+    const normText = (node) => {
+        if (!node) return '';
+        const raw = node.nodeType === 3 ? node.nodeValue : node.textContent;
+        return String(raw || '').replace(/\s+/g, ' ').trim();
+    };
+    const FIGURE_CONTENT_TAGS = new Set([
+        'IMG', 'VIDEO', 'AUDIO', 'SVG', 'IFRAME', 'TABLE', 'PRE', 'CODE', 'CANVAS', 'OBJECT', 'EMBED',
+    ]);
+    const hasNonFigcaptionContent = (node) => {
+        for (const child of (node.childNodes || [])) {
+            if (child.nodeType === 3) {
+                if (String(child.nodeValue || '').trim()) return true;
+            } else if (child.nodeType === 1) {
+                const tag = String(child.nodeName || '').toUpperCase();
+                if (tag === 'FIGCAPTION') continue;
+                if (FIGURE_CONTENT_TAGS.has(tag)) return true;
+                if (hasNonFigcaptionContent(child)) return true;
+            }
+        }
+        return false;
+    };
+
+    const startParent = imgNode.parentNode;
+    imgNode.remove();
+
+    // 沿父级链清理因去图产生的空 <a>（防止 Turndown 输出 [](url)）与仅剩 <figcaption> 的孤立 <figure>
+    let cur = startParent;
+    while (cur && cur !== root && cur.nodeType === 1) {
+        const parent = cur.parentNode;
+        const tag = String(cur.nodeName || '').toUpperCase();
+        if (tag === 'A') {
+            const hasMedia = Boolean(cur.querySelector && cur.querySelector('img, video, audio, svg, iframe'));
+            if (!normText(cur) && !hasMedia) {
+                cur.remove();
+            }
+        } else if (tag === 'FIGURE') {
+            if (!hasNonFigcaptionContent(cur)) {
+                cur.remove();
+            }
+        }
+        cur = parent;
+    }
+}
+
 function convertTargetToMarkdown(articleTarget, options = {}) {
     const importRemoteImages = options.importRemoteImages !== false;
+    const stripImages = options.stripImages === true;
     const maxImages = Number(options.maxImages || 50);
     const siteRule = articleTarget.siteRule || null;
     const imageAttrs = [
@@ -347,6 +525,11 @@ function convertTargetToMarkdown(articleTarget, options = {}) {
         } catch (_err) { /* ignore */ }
     }
     clone.querySelectorAll('picture source').forEach((s) => s.remove());
+
+    // 裁剪站点规则声明的尾部版权/免责声明及其下方全部冗余图片与节点（用户手动划选文本时跳过自动裁剪）
+    if (articleTarget.matchedSelector !== ':selection') {
+        _trimFooterByPatterns(clone, siteRule?.cutoffFooterPatterns || []);
+    }
 
     // 公式提前还原为 TeX 文本，避免 Turndown 拆成乱码
     _recoverMathExpressions(clone);
@@ -377,12 +560,12 @@ function convertTargetToMarkdown(articleTarget, options = {}) {
         const w = Number(img.getAttribute('width') || 0);
         const h = Number(img.getAttribute('height') || 0);
         if ((w === 1 && h === 1) || img.getAttribute('aria-hidden') === 'true') {
-            img.remove();
+            _removeImageAndCleanAncestors(img, clone);
             return;
         }
         const absUrl = _extractImageUrl(img, imageAttrs, articleTarget.sourceUrl);
         if (!absUrl) {
-            img.remove();
+            _removeImageAndCleanAncestors(img, clone);
             return;
         }
         if (importRemoteImages) {
@@ -408,7 +591,12 @@ function convertTargetToMarkdown(articleTarget, options = {}) {
             } else {
                 img.setAttribute('data-mb-target', absUrl);
             }
+        } else if (stripImages) {
+            // 未勾选「抓图转存到博客媒体库」且明确去图时，移除图片并清理空 <a> 与孤立 <figure>
+            _removeImageAndCleanAncestors(img, clone);
+            return;
         } else {
+            // 不抓图转存但保留图片（如勾选抓图时的本地「下载 .md」）：保留原图片外链地址
             img.setAttribute('data-mb-target', absUrl);
         }
         img.removeAttribute('src');
