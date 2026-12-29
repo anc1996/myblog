@@ -9,267 +9,6 @@
    ========================================================================== */
 
 /* --------------------------------------------------------------------------
-   1. 详情页轻量阅读操作条 (_detail_reading_tools.html)
-   -------------------------------------------------------------------------- */
-.detail-reading-bar {
-    margin: var(--space-4) 0;
-    padding: var(--space-2) 0;
-    border-top: 1px solid var(--color-border);
-    border-bottom: 1px solid var(--color-border);
-    color: var(--color-text-secondary);
-    font-size: var(--text-sm);
-    font-variant-numeric: tabular-nums;
-}
-
-.detail-reading-bar-main {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--space-2) var(--space-3);
-    min-width: 0;
-}
-
-.detail-reading-bar-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    min-width: 0;
-}
-
-.detail-reading-bookmark-form {
-    display: inline-flex;
-    margin: 0;
-}
-
-.detail-reading-btn,
-.detail-reading-link {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--space-1);
-    min-height: var(--touch-target);
-    padding: 0 var(--space-3);
-    border-radius: var(--radius-sm);
-    font-family: inherit;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    line-height: 1.3;
-    text-decoration: none;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color var(--dur-fast) var(--ease-out-smooth),
-                border-color var(--dur-fast) var(--ease-out-smooth),
-                color var(--dur-fast) var(--ease-out-smooth);
-}
-
-.detail-reading-btn {
-    border: 1px solid var(--color-border-strong);
-    background: var(--color-surface);
-    color: var(--color-text);
-}
-
-.detail-reading-btn:hover {
-    border-color: var(--color-primary);
-    background: var(--color-primary-soft);
-    color: var(--color-on-primary-soft);
-}
-
-.detail-reading-btn:disabled {
-    opacity: 0.65;
-    cursor: wait;
-}
-
-.detail-reading-btn--primary {
-    border-color: var(--color-primary);
-    background: var(--color-primary);
-    color: var(--color-on-primary);
-    font-weight: 600;
-}
-
-.detail-reading-btn--primary:hover {
-    border-color: var(--color-primary-hover);
-    background: var(--color-primary-hover);
-    color: var(--color-on-primary);
-}
-
-.detail-reading-bookmark-btn.is-bookmarked,
-.detail-reading-bookmark-btn[aria-pressed="true"] {
-    border-color: var(--color-primary);
-    background: var(--color-primary-soft);
-    color: var(--color-on-primary-soft);
-    font-weight: 600;
-}
-
-.detail-reading-bookmark-btn.is-bookmarked .ui-icon,
-.detail-reading-bookmark-btn[aria-pressed="true"] .ui-icon {
-    fill: currentColor;
-}
-
-.detail-reading-link {
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--color-text-secondary);
-}
-
-.detail-reading-link:hover {
-    background: var(--color-surface-subtle);
-    color: var(--color-primary);
-}
-
-.detail-reading-btn:focus-visible,
-.detail-reading-link:focus-visible,
-.detail-reading-dismiss-btn:focus-visible,
-.reading-btn:focus-visible,
-.reading-tab:focus-visible,
-.reading-item-title:focus-visible,
-.reading-switch-input:focus-visible {
-    outline: 2px solid var(--color-focus);
-    outline-offset: 2px;
-    box-shadow: 0 0 0 3px var(--color-focus-ring);
-}
-
-.detail-reading-btn-icon {
-    display: inline-flex;
-    align-items: center;
-    flex-shrink: 0;
-}
-
-.detail-reading-status {
-    margin-left: auto;
-    color: var(--color-muted);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.detail-reading-status:empty {
-    display: none;
-}
-
-.detail-reading-status.is-warning {
-    padding: var(--space-1) var(--space-2);
-    border: 1px solid var(--color-warning-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-warning-soft);
-    color: var(--color-on-warning-soft);
-}
-
-.detail-reading-resume-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--space-2) var(--space-3);
-    margin-top: var(--space-2);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm);
-    background: var(--color-surface-subtle);
-    border-left: 3px solid var(--color-primary);
-}
-
-.detail-reading-resume-banner[hidden] {
-    display: none;
-}
-
-.detail-reading-resume-info {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
-    color: var(--color-text);
-    min-width: 0;
-    flex: 1 1 200px;
-}
-
-.detail-reading-resume-text {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.detail-reading-resume-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    flex-shrink: 0;
-}
-
-.detail-reading-dismiss-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: var(--touch-target);
-    min-height: var(--touch-target);
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--color-muted);
-    cursor: pointer;
-    transition: background-color var(--dur-fast) var(--ease-out-smooth),
-                color var(--dur-fast) var(--ease-out-smooth);
-}
-
-.detail-reading-dismiss-btn:hover {
-    background: var(--color-surface);
-    color: var(--color-text);
-}
-
-/* 详情页 #review= 定位失效/版本变更可见可访问提示条 (UX-18) */
-.detail-study-jump-notice {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--space-3);
-    margin: var(--space-3) 0;
-    padding: var(--space-2) var(--space-3);
-    border: 1px solid var(--color-warning-border);
-    border-left: 3px solid var(--color-warning);
-    border-radius: var(--radius-sm);
-    background: var(--color-warning-soft);
-    color: var(--color-on-warning-soft);
-    font-size: var(--text-sm);
-    line-height: 1.55;
-}
-
-.detail-study-jump-notice[hidden] {
-    display: none;
-}
-
-.detail-study-jump-notice-main {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-2);
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: var(--space-1) 0;
-}
-
-.detail-study-jump-notice-icon {
-    display: inline-flex;
-    align-items: center;
-    margin-top: 2px;
-    color: var(--color-warning);
-    flex-shrink: 0;
-}
-
-.detail-study-jump-notice-text {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.detail-study-jump-notice-dismiss {
-    color: var(--color-on-warning-soft);
-    flex-shrink: 0;
-}
-
-.detail-study-jump-notice-dismiss:hover {
-    background: var(--color-surface);
-    color: var(--color-text);
-}
-
-/* --------------------------------------------------------------------------
    2. 个人中心「我的阅读」快捷入口 (identity/profile.html)
    -------------------------------------------------------------------------- */
 .profile-reading-card-main {
@@ -279,6 +18,15 @@
     flex-wrap: wrap;
     gap: var(--space-4);
     min-width: 0;
+}
+
+.reading-btn:focus-visible,
+.reading-tab:focus-visible,
+.reading-item-title:focus-visible,
+.reading-switch-input:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 3px var(--color-focus-ring);
 }
 
 .profile-reading-card-info {
@@ -1203,38 +951,12 @@ a.reading-item-title:hover {
         padding: var(--space-3);
     }
 
-    .detail-study-jump-notice {
-        padding: var(--space-2);
-        gap: var(--space-2);
-    }
-
-    .detail-reading-bar-main {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .detail-reading-status {
-        margin-left: 0;
-    }
-
-    .detail-reading-resume-banner {
-        flex-direction: column;
-        align-items: stretch;
-    }
-
-    .detail-reading-resume-actions {
-        justify-content: flex-end;
-    }
-
     .profile-reading-card-actions {
         width: 100%;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .detail-reading-btn,
-    .detail-reading-link,
-    .detail-reading-dismiss-btn,
     .reading-tab,
     .reading-btn,
     .reading-list-item,
@@ -1244,8 +966,6 @@ a.reading-item-title:hover {
 }
 
 @media print {
-    .detail-reading-bar,
-    .detail-study-jump-notice,
     .reading-verify-banner,
     .reading-toolbar-right,
     .reading-item-actions {

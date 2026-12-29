@@ -16,7 +16,7 @@
 {% if detail.has_series or detail.column_reading %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/series.css' %}?v=20261229b">{% endif %}
 {% if detail.author_card %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/author-card.css' %}?v=20261229a">{% endif %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261217a">
-<link rel="stylesheet" type="text/css" href="{% static 'css/reading.css' %}?v=20261216b">
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail/reading-tools.css' %}?v=20261229c">
 <link rel="stylesheet" type="text/css" href="{% static 'analytics/css/article-rating.css' %}?v=20261124a">
 {% if page.supports_comments is not None %}{% if page.supports_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}{% elif page.allow_comments %}<link rel="stylesheet" type="text/css" href="{% static 'comments/css/comments_widget.css' %}?v=20261128a">{% endif %}
 {% block detail_extra_css %}{% endblock %}

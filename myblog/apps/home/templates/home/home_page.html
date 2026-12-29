@@ -9,7 +9,6 @@
 {% block ui_assets_css %}{% if needs_carousel or featured_carousel_items|length >= 4 %}{% include "includes/_ui_assets_css.html" with needs_carousel=True %}{% else %}{% include "includes/_ui_assets_css.html" %}{% endif %}{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" type="text/css" href="{% static 'blog/css/article.css' %}?v=20261126a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/pages/home.css' %}?v=20261228d">
 {% endblock extra_css %}
 
