@@ -85,7 +85,8 @@ const FRONTEND_PALETTE_VAR_RATCHET = {
 const FRONTEND_DATA_PALETTE_RATCHET = {
     "myblog/apps/guides/static/guides/css/guide.css": 3,
     "myblog/static/css/detail/author-card.css": 1,
-    "myblog/static/css/detail-layout.css": 16,
+    "myblog/static/css/detail/series.css": 3,
+    "myblog/static/css/detail-layout.css": 13,
     "myblog/static/css/identity-auth.css": 2,
     "myblog/static/css/member-public-profile.css": 2,
     "myblog/static/css/myblog.css": 4,
@@ -119,7 +120,7 @@ const DUPLICATE_SELECTOR_WHITELIST = new Set([
 
 const MONOLITH_BYTE_RATCHET = {
     [MYBLOG_CSS_REL]: 52187,
-    [DETAIL_LAYOUT_CSS_REL]: 73569,
+    [DETAIL_LAYOUT_CSS_REL]: 54565,
 };
 
 const REQUIRED_SEMANTIC_TOKENS = [
