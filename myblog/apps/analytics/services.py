@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta
+import hashlib
+import json
 import re
 from typing import Any
 
@@ -46,7 +48,7 @@ from discovery.pagination import (
     COUNT_PROBE_LIMIT,
     PageWindowExceededError,
     build_count_meta,
-    build_pagination_payload,
+    build_page_links,
     compute_max_jump_page,
     try_summary_count_from_archive_daily,
 )
@@ -671,18 +673,162 @@ def _encode_analytics_cursor(payload: dict[str, Any]) -> str:
     return signing.dumps(payload, salt=_CURSOR_SALT, compress=True)
 
 
-def _decode_analytics_cursor(token: str | None, expected_sort: str) -> dict[str, Any] | None:
+def _analytics_query_fingerprint(
+    *,
+    site_id: int | None,
+    days: int,
+    type_key: str,
+    include_today: bool,
+    q: str,
+    effective_sort: str,
+    quality_filter: str,
+    from_term: str,
+    scope_key: str,
+) -> str:
+    values = {
+        "site_id": site_id,
+        "days": days,
+        "type_key": type_key,
+        "include_today": bool(include_today),
+        "q": q,
+        "effective_sort": effective_sort,
+        "quality_filter": quality_filter,
+        "from_term": from_term,
+        "scope_key": scope_key,
+    }
+    raw = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _decode_analytics_cursor(
+    token: str | None,
+    expected_sort: str,
+    *,
+    expected_fp: str | None = None,
+) -> dict[str, Any] | None:
     if not token or not isinstance(token, str) or len(token) > 1024:
-        return None
+        return {"_invalid": True}
     try:
         data = signing.loads(token, salt=_CURSOR_SALT, max_age=_CURSOR_MAX_AGE)
     except signing.BadSignature:
-        return None
-    if not isinstance(data, dict) or data.get("sort") != expected_sort:
-        return None
+        return {"_invalid": True}
+    if not isinstance(data, dict):
+        return {"_invalid": True}
+    if "fp" in data and expected_fp is not None and data.get("fp") != expected_fp:
+        return {"_fingerprint_mismatch": True}
+    if data.get("sort") != expected_sort:
+        return {"_fingerprint_mismatch": True} if "fp" in data else {"_invalid": True}
     if data.get("dir") not in ("next", "prev"):
-        return None
+        return {"_invalid": True}
+    keys = data.get("k")
+    if not isinstance(keys, list) or not keys:
+        return {"_invalid": True}
+    expected_key_count = {
+        "latest": 1,
+        "author_latest": 1,
+        "total_pv": 2,
+        "window_valid": 4,
+    }.get(expected_sort)
+    if expected_key_count is not None and len(keys) != expected_key_count:
+        return {"_invalid": True}
+    try:
+        [int(value) for value in keys]
+    except (TypeError, ValueError):
+        return {"_invalid": True}
+    if "page" in data:
+        try:
+            if int(data["page"]) < 1:
+                return {"_invalid": True}
+            data["page"] = int(data["page"])
+        except (TypeError, ValueError):
+            return {"_invalid": True}
     return data
+
+
+def _build_analytics_pagination(
+    *,
+    mode: str,
+    page: int | None,
+    per_page: int,
+    total_count: int,
+    count_kind: str,
+    has_next: bool,
+    has_previous: bool,
+    next_cursor: str | None,
+    previous_cursor: str | None,
+    pagination_notice: str | None = None,
+) -> dict[str, Any]:
+    max_jump_page = compute_max_jump_page(per_page)
+    is_lower_bound = count_kind == "lower_bound"
+    total_pages = (
+        max(1, (total_count + per_page - 1) // per_page)
+        if count_kind in ("exact", "summary")
+        else None
+    )
+    min_total_pages = (
+        max(1, (total_count + per_page - 1) // per_page)
+        if is_lower_bound
+        else None
+    )
+    reachable_pages = total_pages if total_pages is not None else min_total_pages
+    is_window_capped = bool(is_lower_bound or (total_pages is not None and total_pages > max_jump_page))
+    last_page = (
+        total_pages
+        if not is_lower_bound and total_pages is not None and total_pages <= max_jump_page
+        else None
+    )
+
+    page_links: list[dict[str, Any]] = []
+    if page is not None and page <= max_jump_page and reachable_pages is not None:
+        page_links = build_page_links(
+            current_page=page,
+            reachable_last_page=reachable_pages,
+            max_jump_page=max_jump_page,
+        )
+        for link in page_links:
+            link["cursor"] = None
+    elif page is not None and page > max_jump_page:
+        page_links = [{"type": "page", "page": 1, "label": "1", "is_current": False, "cursor": None}]
+        page_links.append({"type": "ellipsis", "page": None, "label": "…", "is_current": False, "cursor": None})
+        if has_previous:
+            page_links.append({
+                "type": "page", "page": page - 1, "label": str(page - 1),
+                "is_current": False, "cursor": previous_cursor,
+            })
+        page_links.append({
+            "type": "page", "page": page, "label": str(page), "is_current": True, "cursor": None,
+        })
+        if has_next:
+            page_links.append({
+                "type": "page", "page": page + 1, "label": str(page + 1),
+                "is_current": False, "cursor": next_cursor,
+            })
+
+    return {
+        # Keep the old names as compatibility aliases for the other admin consumers.
+        "mode": mode,
+        "page": page,
+        "per_page": per_page,
+        "page_size": per_page,
+        "total_count": int(total_count),
+        "count_kind": count_kind,
+        "total_pages": total_pages,
+        "min_total_pages": min_total_pages,
+        "is_lower_bound": is_lower_bound,
+        "max_jump_page": max_jump_page,
+        "is_window_capped": is_window_capped,
+        "last_page": last_page,
+        "has_first": bool(has_previous or (page is not None and page > 1)),
+        "has_previous": bool(has_previous),
+        "has_next": bool(has_next),
+        "previous_cursor": previous_cursor,
+        "next_cursor": next_cursor,
+        "pagination_notice": pagination_notice,
+        "page_links": page_links,
+        "reachable_last_page": min(reachable_pages, max_jump_page) if reachable_pages is not None else None,
+        "prev_page": page - 1 if page is not None and page > 1 else None,
+        "next_page": page + 1 if page is not None and has_next and page < max_jump_page else None,
+    }
 
 
 def _bounded_count(qs, *, site_id: int | None = None, type_key: str = "", allow_archive_summary: bool = False) -> tuple[int, str]:
@@ -960,10 +1106,10 @@ def get_site_dashboard_data(
             ),
             "top_pages": [],
             "count_meta": build_count_meta(value=0, kind="exact"),
-            "pages_pagination": build_pagination_payload(
+            "pages_pagination": _build_analytics_pagination(
                 mode="shallow_page",
-                current_page=1,
-                page_size=per_page,
+                page=1,
+                per_page=per_page,
                 total_count=0,
                 count_kind="exact",
                 has_next=False,
@@ -1274,9 +1420,38 @@ def get_site_dashboard_data(
 
     # 若携带搜索关键词或质量维护筛选，一律搜索全站所有可访问详情页（包含 0 PV 或未发布页面）
     effective_sort = "latest" if (q or quality_filter) else sort
-    cursor_data = _decode_analytics_cursor(cursor, effective_sort) if cursor else None
+    scope_key = "site"
+    query_fp = _analytics_query_fingerprint(
+        site_id=site.id,
+        days=days,
+        type_key=type_key,
+        include_today=include_today,
+        q=q,
+        effective_sort=effective_sort,
+        quality_filter=quality_filter,
+        from_term=from_term,
+        scope_key=scope_key,
+    )
+    cursor_data = (
+        _decode_analytics_cursor(cursor, effective_sort, expected_fp=query_fp)
+        if cursor
+        else None
+    )
+    pagination_notice: str | None = None
+    if cursor_data and cursor_data.get("_invalid"):
+        cursor_data = None
+        page_num = 1
+        pagination_notice = "分页游标已失效，已回到第 1 页。"
+    elif cursor_data and cursor_data.get("_fingerprint_mismatch"):
+        cursor_data = None
+        page_num = 1
+        pagination_notice = "筛选条件已变化，已重置到第 1 页。"
     page_mode = "keyset" if cursor_data is not None else "shallow_page"
-    current_page: int | None = None if page_mode == "keyset" else page_num
+    current_page: int | None = (
+        int(cursor_data["page"])
+        if cursor_data is not None and cursor_data.get("page") is not None
+        else (None if page_mode == "keyset" else page_num)
+    )
 
     precomputed_window: dict[int, dict[str, Any]] = {}
     slice_ids: list[int] = []
@@ -1312,9 +1487,19 @@ def get_site_dashboard_data(
             slice_ids = rows_plus[:per_page]
             has_previous = page_num > 1 and bool(slice_ids)
         if has_next and slice_ids:
-            next_cursor = _encode_analytics_cursor({"sort": "latest", "dir": "next", "k": [slice_ids[-1]]})
+            next_payload: dict[str, Any] = {
+                "sort": "latest", "dir": "next", "k": [slice_ids[-1]], "fp": query_fp,
+            }
+            if current_page is not None:
+                next_payload["page"] = current_page + 1
+            next_cursor = _encode_analytics_cursor(next_payload)
         if has_previous and slice_ids:
-            previous_cursor = _encode_analytics_cursor({"sort": "latest", "dir": "prev", "k": [slice_ids[0]]})
+            prev_payload: dict[str, Any] = {
+                "sort": "latest", "dir": "prev", "k": [slice_ids[0]], "fp": query_fp,
+            }
+            if current_page is not None:
+                prev_payload["page"] = max(1, current_page - 1)
+            previous_cursor = _encode_analytics_cursor(prev_payload)
 
     elif effective_sort == "total_pv":
         tot_base_qs = PageAnalyticsTotal.objects.filter(site=site, page__in=candidate_pages_qs)
@@ -1351,9 +1536,23 @@ def get_site_dashboard_data(
             has_previous = page_num > 1 and bool(chosen)
         slice_ids = [r[0] for r in chosen]
         if has_next and chosen:
-            next_cursor = _encode_analytics_cursor({"sort": "total_pv", "dir": "next", "k": [int(chosen[-1][1]), int(chosen[-1][0])]})
+            next_payload = {
+                "sort": "total_pv", "dir": "next",
+                "k": [int(chosen[-1][1]), int(chosen[-1][0])],
+                "fp": query_fp,
+            }
+            if current_page is not None:
+                next_payload["page"] = current_page + 1
+            next_cursor = _encode_analytics_cursor(next_payload)
         if has_previous and chosen:
-            previous_cursor = _encode_analytics_cursor({"sort": "total_pv", "dir": "prev", "k": [int(chosen[0][1]), int(chosen[0][0])]})
+            prev_payload = {
+                "sort": "total_pv", "dir": "prev",
+                "k": [int(chosen[0][1]), int(chosen[0][0])],
+                "fp": query_fp,
+            }
+            if current_page is not None:
+                prev_payload["page"] = max(1, current_page - 1)
+            previous_cursor = _encode_analytics_cursor(prev_payload)
 
     else:  # window_valid（在 PostgreSQL GROUP BY + Keyset HAVING 上执行，绝不拉全表 ID）
         grouped_qs = (
@@ -1428,18 +1627,26 @@ def get_site_dashboard_data(
             }
         if has_next and chosen:
             lr = chosen[-1]
-            next_cursor = _encode_analytics_cursor({
+            next_payload = {
                 "sort": "window_valid",
                 "dir": "next",
                 "k": [int(lr["win_valid"] or 0), int(lr["win_comp"] or 0), int(lr["win_pv"] or 0), int(lr["page_id"])],
-            })
+                "fp": query_fp,
+            }
+            if current_page is not None:
+                next_payload["page"] = current_page + 1
+            next_cursor = _encode_analytics_cursor(next_payload)
         if has_previous and chosen:
             fr = chosen[0]
-            previous_cursor = _encode_analytics_cursor({
+            prev_payload = {
                 "sort": "window_valid",
                 "dir": "prev",
                 "k": [int(fr["win_valid"] or 0), int(fr["win_comp"] or 0), int(fr["win_pv"] or 0), int(fr["page_id"])],
-            })
+                "fp": query_fp,
+            }
+            if current_page is not None:
+                prev_payload["page"] = max(1, current_page - 1)
+            previous_cursor = _encode_analytics_cursor(prev_payload)
 
     top_pages = _hydrate_page_rows_by_slice(
         site=site,
@@ -1467,16 +1674,24 @@ def get_site_dashboard_data(
                 "matched_count_label": count_meta["label"],
                 "has_matches": total_count > 0,
             }
-    pagination_payload = build_pagination_payload(
+    pagination_payload = _build_analytics_pagination(
         mode=page_mode,
-        current_page=current_page,
-        page_size=per_page,
+        page=current_page,
+        per_page=per_page,
         total_count=total_count,
         count_kind=count_kind,
         has_next=has_next,
         has_previous=has_previous,
         next_cursor=next_cursor,
         previous_cursor=previous_cursor,
+        pagination_notice=(
+            pagination_notice
+            or (
+                "当前为旧版游标链接，暂无法确定绝对页码；点击第 1 页可启用页码导航。"
+                if cursor_data is not None and cursor_data.get("page") is None
+                else None
+            )
+        ),
     )
 
     coverage_warning = _build_coverage_warning(
@@ -2047,9 +2262,38 @@ def get_author_pages_analytics_list(
     )
     total_count, count_kind = _bounded_count(filtered_qs)
 
-    cursor_data = _decode_analytics_cursor(cursor, "author_latest") if cursor else None
+    scope_key = f"author:{user.pk}"
+    query_fp = _analytics_query_fingerprint(
+        site_id=site.id if site is not None else None,
+        days=days,
+        type_key="",
+        include_today=include_today,
+        q=q,
+        effective_sort="author_latest",
+        quality_filter=quality_filter,
+        from_term="",
+        scope_key=scope_key,
+    )
+    cursor_data = (
+        _decode_analytics_cursor(cursor, "author_latest", expected_fp=query_fp)
+        if cursor
+        else None
+    )
+    pagination_notice: str | None = None
+    if cursor_data and cursor_data.get("_invalid"):
+        cursor_data = None
+        page_num = 1
+        pagination_notice = "分页游标已失效，已回到第 1 页。"
+    elif cursor_data and cursor_data.get("_fingerprint_mismatch"):
+        cursor_data = None
+        page_num = 1
+        pagination_notice = "筛选条件已变化，已重置到第 1 页。"
     page_mode = "keyset" if cursor_data is not None else "shallow_page"
-    current_page: int | None = None if page_mode == "keyset" else page_num
+    current_page: int | None = (
+        int(cursor_data["page"])
+        if cursor_data is not None and cursor_data.get("page") is not None
+        else (None if page_mode == "keyset" else page_num)
+    )
 
     slice_ids: list[int] = []
     has_next = False
@@ -2073,16 +2317,18 @@ def get_author_pages_analytics_list(
         slice_ids = rows_plus[:per_page]
         has_previous = page_num > 1 and bool(slice_ids)
 
-    next_cursor = (
-        _encode_analytics_cursor({"sort": "author_latest", "dir": "next", "k": [slice_ids[-1]]})
-        if (has_next and slice_ids)
-        else None
-    )
-    previous_cursor = (
-        _encode_analytics_cursor({"sort": "author_latest", "dir": "prev", "k": [slice_ids[0]]})
-        if (has_previous and slice_ids)
-        else None
-    )
+    next_cursor = None
+    if has_next and slice_ids:
+        next_payload = {"sort": "author_latest", "dir": "next", "k": [slice_ids[-1]], "fp": query_fp}
+        if current_page is not None:
+            next_payload["page"] = current_page + 1
+        next_cursor = _encode_analytics_cursor(next_payload)
+    previous_cursor = None
+    if has_previous and slice_ids:
+        prev_payload = {"sort": "author_latest", "dir": "prev", "k": [slice_ids[0]], "fp": query_fp}
+        if current_page is not None:
+            prev_payload["page"] = max(1, current_page - 1)
+        previous_cursor = _encode_analytics_cursor(prev_payload)
     pages_items = (
         _hydrate_page_rows_by_slice(
             site=site,
@@ -2097,16 +2343,24 @@ def get_author_pages_analytics_list(
         else []
     )
     count_meta = build_count_meta(value=total_count, kind=count_kind)
-    pagination_payload = build_pagination_payload(
+    pagination_payload = _build_analytics_pagination(
         mode=page_mode,
-        current_page=current_page,
-        page_size=per_page,
+        page=current_page,
+        per_page=per_page,
         total_count=total_count,
         count_kind=count_kind,
         has_next=has_next,
         has_previous=has_previous,
         next_cursor=next_cursor,
         previous_cursor=previous_cursor,
+        pagination_notice=(
+            pagination_notice
+            or (
+                "当前为旧版游标链接，暂无法确定绝对页码；点击第 1 页可启用页码导航。"
+                if cursor_data is not None and cursor_data.get("page") is None
+                else None
+            )
+        ),
     )
     return {
         "site": site,

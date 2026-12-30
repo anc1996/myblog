@@ -80,6 +80,19 @@ def _parse_int_param(raw: str | None, default: int | None = None) -> int | None:
         return default
 
 
+def _parse_page_param(params, *, default: int = 1) -> tuple[int, str | None]:
+    """页码以 page 为规范参数，保留 p；负数和 0 归一化但不提示。"""
+    key = "page" if "page" in params else "p"
+    if key not in params:
+        return default, None
+    raw = params.get(key)
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default, "页码格式无效，已回到第 1 页。"
+    return max(1, value), None
+
+
 def _parse_bool_param(raw: str | None, default: bool = True) -> bool:
     return parse_bool_flag(raw, default=default)
 
@@ -214,7 +227,7 @@ def admin_analytics_dashboard_view(request):
     sort = (request.GET.get("sort") or "window_valid").strip()
     quality_filter = (request.GET.get("quality_filter") or "").strip()
     from_term = (request.GET.get("from_term") or "").strip()
-    page_num = _parse_int_param(request.GET.get("p"), default=1) or 1
+    page_num, page_notice = _parse_page_param(request.GET)
     cursor = (request.GET.get("cursor") or "").strip() or None
 
     try:
@@ -237,6 +250,8 @@ def admin_analytics_dashboard_view(request):
             status=422,
             content_type="text/plain; charset=utf-8",
         )
+    if page_notice and not cursor and not data["pages_pagination"].get("pagination_notice"):
+        data["pages_pagination"]["pagination_notice"] = page_notice
     return render(
         request,
         "analytics/admin/dashboard.html",
@@ -258,7 +273,7 @@ def admin_analytics_my_pages_view(request):
     include_today = _parse_bool_param(request.GET.get("include_today"), default=True)
     q = (request.GET.get("q") or "").strip()
     quality_filter = (request.GET.get("quality_filter") or "").strip()
-    page_num = _parse_int_param(request.GET.get("p"), default=1) or 1
+    page_num, page_notice = _parse_page_param(request.GET)
     cursor = (request.GET.get("cursor") or "").strip() or None
     try:
         data = get_author_pages_analytics_list(
@@ -276,6 +291,8 @@ def admin_analytics_my_pages_view(request):
             status=422,
             content_type="text/plain; charset=utf-8",
         )
+    if page_notice and not cursor and not data["pages_pagination"].get("pagination_notice"):
+        data["pages_pagination"]["pagination_notice"] = page_notice
     return render(
         request,
         "analytics/admin/dashboard.html",

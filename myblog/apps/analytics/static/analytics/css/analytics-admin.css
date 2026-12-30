@@ -144,3 +144,121 @@
     gap: 10px;
     font-size: 13px;
 }
+
+/* 热门页面分页栏：提示条、页码摘要、页码按钮与原生 GET 页码跳转 */
+.analytics-pagination {
+    gap: 10px 14px;
+}
+
+.analytics-pagination-notice {
+    flex: 1 0 100%;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--wb-warn-border);
+    background: var(--wb-warn-bg);
+    color: var(--wb-warn);
+    font-size: 13px;
+    line-height: 1.45;
+}
+
+.analytics-pagination-summary {
+    font-variant-numeric: tabular-nums;
+    line-height: 1.5;
+}
+
+.analytics-pagination-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+    max-width: 100%;
+}
+
+.analytics-pagination-links {
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+}
+
+.analytics-pagination-links .button {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.admin-wb-page-jump {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--wb-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* 重置 Wagtail 后台表单 label 的块级/粗体默认规则，保持单行紧凑 */
+.analytics-shell .admin-wb-page-jump .admin-wb-page-jump__label,
+.analytics-shell .admin-wb-page-jump .admin-wb-page-jump__unit {
+    display: inline;
+    width: auto;
+    float: none;
+    margin: 0;
+    padding: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--wb-muted);
+    white-space: nowrap;
+}
+
+/* 提高选择器权重覆盖 Wagtail core.css 对 input[type="number"] 的 100% 宽度与 42px 高度 */
+.analytics-shell .admin-wb-page-jump input[type="number"].admin-wb-jump-input {
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 68px;
+    min-width: 68px;
+    max-width: 68px;
+    height: 30px;
+    min-height: 30px;
+    padding: 4px 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--wb-border);
+    border-radius: 4px;
+    background: var(--wb-surface-elevated);
+    color: var(--wb-text);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    line-height: 1.2;
+}
+
+.analytics-shell .admin-wb-page-jump input[type="number"].admin-wb-jump-input:focus-visible {
+    outline: 2px solid var(--wb-accent);
+    outline-offset: 2px;
+}
+
+.analytics-shell .admin-wb-page-jump .admin-wb-page-jump__submit {
+    height: 30px;
+    min-height: 30px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+    .analytics-pagination {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+
+    .analytics-pagination-controls {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .analytics-pagination-links,
+    .admin-wb-page-jump {
+        width: 100%;
+    }
+}

@@ -8,7 +8,7 @@
 {% block extra_css %}
 {{ block.super }}
 <link rel="stylesheet" href="{% static 'css/admin-workbench.css' %}?v=20261129b">
-<link rel="stylesheet" href="{% static 'analytics/css/analytics-admin.css' %}?v=20261215a">
+<link rel="stylesheet" href="{% static 'analytics/css/analytics-admin.css' %}?v=20261230a">
 <style>
 .analytics-wb-tabs {
     display: flex;
@@ -526,37 +526,87 @@
                 </tbody>
             </table>
         </div>
-        {% if dashboard.pages_pagination.has_previous or dashboard.pages_pagination.has_next or dashboard.pages_pagination.page_links|length > 1 %}
-        <div class="admin-wb-pagination">
-            <span class="admin-wb-note">
-                {% if dashboard.pages_pagination.mode == "keyset" %}
-                    游标深翻模式（{{ dashboard.count_meta.label }}）
-                {% else %}
-                    第 {{ dashboard.pages_pagination.page }} 页（{{ dashboard.count_meta.label }}{% if dashboard.pages_pagination.is_window_capped %} · 浅页直跳上限 {{ dashboard.pages_pagination.max_jump_page }} 页，更深请用「下一页」游标或搜索{% endif %}）
-                {% endif %}
-            </span>
-            <div class="admin-wb-pills">
-                {% if dashboard.pages_pagination.has_previous and dashboard.pages_pagination.previous_cursor %}
-                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&cursor={{ dashboard.pages_pagination.previous_cursor|urlencode }}">← 上一页</a>
-                {% endif %}
-                {% for pl in dashboard.pages_pagination.page_links %}
-                    {% if pl.type == "ellipsis" %}
-                        <span class="admin-wb-note admin-wb-ellipsis">…</span>
-                    {% elif pl.is_current %}
-                        <span class="button button-small button-primary" aria-current="page">{{ pl.label }}</span>
-                    {% else %}
-                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&p={{ pl.page }}">{{ pl.label }}</a>
-                    {% endif %}
-                {% endfor %}
-                {% if dashboard.pages_pagination.has_next and dashboard.pages_pagination.next_cursor %}
-                    <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&{% endif %}days={{ dashboard.filters.days }}&type_key={{ dashboard.filters.type_key|default:''|urlencode }}&include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&q={{ dashboard.filters.q|urlencode }}&sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&from_term={{ dashboard.filters.from_term|default:''|urlencode }}&cursor={{ dashboard.pages_pagination.next_cursor|urlencode }}">下一页 →</a>
-                {% endif %}
-            </div>
-        </div>
-        {% endif %}
         {% else %}
         <p class="admin-wb-note">当前筛选条件下暂无匹配的授权页面。</p>
         {% endif %}
+        {% with pg=dashboard.pages_pagination %}
+        {% if pg.has_previous or pg.has_next or pg.page_links|length > 1 or pg.pagination_notice %}
+        <nav class="admin-wb-pagination analytics-pagination" aria-label="热门页面分页">
+            {% if pg.pagination_notice %}
+            <div class="analytics-pagination-notice" role="status">{{ pg.pagination_notice }}</div>
+            {% endif %}
+            <span class="admin-wb-note analytics-pagination-summary">
+                {% if pg.page and pg.total_pages %}
+                    第 {{ pg.page }} / {{ pg.total_pages }} 页（{{ dashboard.count_meta.label }}）
+                {% elif pg.page and pg.min_total_pages %}
+                    第 {{ pg.page }} / 至少 {{ pg.min_total_pages }} 页（{{ dashboard.count_meta.label }}）
+                {% elif pg.page %}
+                    第 {{ pg.page }} 页（{{ dashboard.count_meta.label }}）
+                {% else %}
+                    游标深翻模式（{{ dashboard.count_meta.label }}）
+                {% endif %}
+                {% if pg.is_window_capped and pg.max_jump_page %}
+                    · 浅页直跳上限 {{ pg.max_jump_page }} 页
+                {% endif %}
+            </span>
+            <div class="analytics-pagination-controls">
+                <div class="admin-wb-pills analytics-pagination-links">
+                    {% if pg.has_first and pg.page != 1 %}
+                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&amp;quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&amp;from_term={{ dashboard.filters.from_term|default:''|urlencode }}&amp;page=1">首页</a>
+                    {% endif %}
+                    {% if pg.has_previous and pg.previous_cursor %}
+                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&amp;quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&amp;from_term={{ dashboard.filters.from_term|default:''|urlencode }}&amp;cursor={{ pg.previous_cursor|urlencode }}">← 上一页</a>
+                    {% endif %}
+                    {% for pl in pg.page_links %}
+                        {% if pl.type == "ellipsis" %}
+                            <span class="admin-wb-note admin-wb-ellipsis" aria-hidden="true">…</span>
+                        {% elif pl.is_current %}
+                            <span class="button button-small button-primary" aria-current="page">{{ pl.label }}</span>
+                        {% else %}
+                            <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&amp;quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&amp;from_term={{ dashboard.filters.from_term|default:''|urlencode }}{% if pl.cursor %}&amp;cursor={{ pl.cursor|urlencode }}{% else %}&amp;page={{ pl.page }}{% endif %}">{{ pl.label }}</a>
+                        {% endif %}
+                    {% endfor %}
+                    {% if pg.has_next and pg.next_cursor %}
+                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&amp;quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&amp;from_term={{ dashboard.filters.from_term|default:''|urlencode }}&amp;cursor={{ pg.next_cursor|urlencode }}">下一页 →</a>
+                    {% endif %}
+                    {% if pg.last_page and pg.page != pg.last_page %}
+                        <a class="button button-small button-secondary" href="?{% if not is_author_scope and dashboard.filters.site_id %}site_id={{ dashboard.filters.site_id }}&amp;{% endif %}days={{ dashboard.filters.days }}&amp;type_key={{ dashboard.filters.type_key|default:''|urlencode }}&amp;include_today={% if dashboard.filters.include_today %}1{% else %}0{% endif %}&amp;q={{ dashboard.filters.q|urlencode }}&amp;sort={{ dashboard.filters.sort|default:'window_valid'|urlencode }}&amp;quality_filter={{ dashboard.filters.quality_filter|default:''|urlencode }}&amp;from_term={{ dashboard.filters.from_term|default:''|urlencode }}&amp;page={{ pg.last_page }}">末页</a>
+                    {% endif %}
+                </div>
+                {% if pg.max_jump_page %}
+                    {% if pg.total_pages and pg.total_pages > 1 or pg.min_total_pages and pg.min_total_pages > 1 or pg.has_next or pg.has_previous %}
+                    <form method="get" class="admin-wb-page-jump">
+                        {% if not is_author_scope and dashboard.filters.site_id %}
+                        <input type="hidden" name="site_id" value="{{ dashboard.filters.site_id }}">
+                        {% endif %}
+                        <input type="hidden" name="days" value="{{ dashboard.filters.days }}">
+                        <input type="hidden" name="type_key" value="{{ dashboard.filters.type_key|default:'' }}">
+                        <input type="hidden" name="include_today" value="{% if dashboard.filters.include_today %}1{% else %}0{% endif %}">
+                        <input type="hidden" name="q" value="{{ dashboard.filters.q|default:'' }}">
+                        <input type="hidden" name="sort" value="{{ dashboard.filters.sort|default:'window_valid' }}">
+                        <input type="hidden" name="quality_filter" value="{{ dashboard.filters.quality_filter|default:'' }}">
+                        <input type="hidden" name="from_term" value="{{ dashboard.filters.from_term|default:'' }}">
+                        <label for="analytics-page-jump-input" class="admin-wb-page-jump__label">跳至</label>
+                        <input
+                            id="analytics-page-jump-input"
+                            type="number"
+                            name="page"
+                            min="1"
+                            max="{{ pg.max_jump_page }}"
+                            value="{% if pg.page and pg.page <= pg.max_jump_page %}{{ pg.page }}{% else %}1{% endif %}"
+                            class="admin-wb-jump-input"
+                            inputmode="numeric"
+                            aria-label="跳转页码"
+                        >
+                        <span class="admin-wb-page-jump__unit">页</span>
+                        <button type="submit" class="button button-small button-secondary admin-wb-page-jump__submit">跳转</button>
+                    </form>
+                    {% endif %}
+                {% endif %}
+            </div>
+        </nav>
+        {% endif %}
+        {% endwith %}
     </div>
 </div>
 
