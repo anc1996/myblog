@@ -16,6 +16,8 @@ import argparse
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -51,6 +53,8 @@ def validate_rules_config(config: dict) -> list[str]:
     seen_ids: set[str] = set()
     seen_matches: set[str] = set()
     ordered_matches: list[str] = []
+    node_bin = shutil.which("node")
+    warned_missing_node = False
 
     for idx, site in enumerate(sites):
         if not isinstance(site, dict):
@@ -74,6 +78,44 @@ def validate_rules_config(config: dict) -> list[str]:
             if m_str not in seen_matches:
                 seen_matches.add(m_str)
                 ordered_matches.append(m_str)
+
+        if "cutoffFooterPatterns" in site:
+            patterns = site["cutoffFooterPatterns"]
+            if not isinstance(patterns, list):
+                raise ValueError(f"站点 {sid!r} cutoffFooterPatterns 必须是数组。")
+            for pattern_idx, pattern in enumerate(patterns):
+                if not isinstance(pattern, str) or not pattern.strip():
+                    raise ValueError(
+                        f"站点 {sid!r} cutoffFooterPatterns[{pattern_idx}] 必须是非空字符串。"
+                    )
+                if node_bin:
+                    proc = subprocess.run(
+                        [
+                            node_bin,
+                            "-e",
+                            "new RegExp(JSON.parse(process.argv[1]), 'i');",
+                            json.dumps(pattern, ensure_ascii=False),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if proc.returncode != 0:
+                        detail = (proc.stderr or proc.stdout).strip().splitlines()
+                        detail_text = detail[-1] if detail else "Node 未提供错误详情"
+                        raise ValueError(
+                            f"站点 {sid!r} cutoffFooterPatterns[{pattern_idx}] "
+                            f"不是合法的 JavaScript 正则: {pattern!r} ({detail_text})"
+                        )
+                elif not warned_missing_node:
+                    print(
+                        "[WARN] 未找到 node，cutoffFooterPatterns 仅执行数组和非空字符串校验，"
+                        "未验证 JavaScript 正则语法。",
+                        file=sys.stderr,
+                    )
+                    warned_missing_node = True
+
+        if "trimSignatureDividers" in site and not isinstance(site["trimSignatureDividers"], bool):
+            raise ValueError(f"站点 {sid!r} trimSignatureDividers 必须是布尔值。")
 
         variants = site.get("variants")
         if not isinstance(variants, list) or not variants:

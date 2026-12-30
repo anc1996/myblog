@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "default_image_attrs": [
     "data-original",
     "data-actualsrc",
@@ -279,7 +279,8 @@
       "imageAttrs": ["data-src", "data-original", "src"],
       "cutoffFooterPatterns": [
         "本微信平台部分图片与视频可能源于网络[，,、\\s]*如涉(?:权属争议|侵权)[，,、\\s]*联系即删"
-      ]
+      ],
+      "trimSignatureDividers": true
     },
     {
       "id": "segmentfault",

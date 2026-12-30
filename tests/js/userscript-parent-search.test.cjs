@@ -8,6 +8,7 @@ const vm = require("node:vm");
 
 const API_JS_PATH = path.resolve(__dirname, "../../tools/userscript/src/core/api.js");
 const EXTRACT_JS_PATH = path.resolve(__dirname, "../../tools/userscript/src/core/extract.js");
+const SITES_JSON_PATH = path.resolve(__dirname, "../../tools/userscript/rules/sites.json");
 const TURNDOWN_JS_PATH = path.resolve(__dirname, "../../tools/userscript/src/vendor/turndown_gfm.js");
 const UI_JS_PATH = path.resolve(__dirname, "../../tools/userscript/src/core/ui_shadow.js");
 const BUILT_JS_PATH = path.resolve(__dirname, "../../tools/userscript/myblog_markdown_importer.user.js");
@@ -306,7 +307,7 @@ function loadExtractEngine() {
         URLSearchParams,
         console,
         SITE_RULES_CONFIG: {
-            version: "1.0.8",
+            version: "1.0.9",
             default_image_attrs: ["data-original", "data-actualsrc", "data-src", "data-lazy-src", "src"],
             default_remove_selectors: ["script", "style", "noscript", "iframe", "nav", "footer", "aside"],
             sites: [],
@@ -339,7 +340,7 @@ function loadUserscriptCore(gmRequestImpl) {
         GM_xmlhttpRequest: gmRequestImpl,
         GM_getValue: (_k, fallback) => fallback,
         GM_setValue: () => {},
-        SITE_RULES_CONFIG: { version: "1.0.8", sites: [] },
+        SITE_RULES_CONFIG: { version: "1.0.9", sites: [] },
     };
     vm.createContext(context);
     const apiCode = fs.readFileSync(API_JS_PATH, "utf8");
@@ -634,14 +635,26 @@ test("error state exposes retryable last load and recovers cleanly", async () =>
     assert.equal(ctrl.getSnapshot().selectedParent.id, 88);
 });
 
-test("userscript source and built bundle respect style hygiene and v1.0.8 markers", () => {
+test("sites.json declares v1.0.9 and enables trimSignatureDividers only for weixin_mp", () => {
+    const rules = JSON.parse(fs.readFileSync(SITES_JSON_PATH, "utf8"));
+    assert.equal(rules.version, "1.0.9");
+    const weixin = rules.sites.find((s) => s.id === "weixin_mp");
+    assert.ok(weixin, "weixin_mp site rule must exist");
+    assert.equal(weixin.trimSignatureDividers, true);
+    const othersEnabled = rules.sites.filter((s) => s.id !== "weixin_mp" && s.trimSignatureDividers);
+    assert.deepEqual(othersEnabled, []);
+});
+
+test("userscript source and built bundle respect style hygiene and v1.0.9 markers", () => {
     const uiSrc = fs.readFileSync(UI_JS_PATH, "utf8");
     const built = fs.readFileSync(BUILT_JS_PATH, "utf8");
 
     assert.doesNotMatch(uiSrc, /transition\s*:\s*all\b/i);
     assert.doesNotMatch(uiSrc, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
-    assert.match(built, /\/\/ @version\s+1\.0\.8/);
+    assert.match(built, /\/\/ @version\s+1\.0\.9/);
     assert.match(built, /cutoffFooterPatterns/);
+    assert.match(built, /trimSignatureDividers/);
+    assert.match(built, /PROTECTED_CONTENT_TAGS/);
     assert.match(built, /_trimFooterByPatterns/);
     assert.match(built, /取消则不保留图片链接/);
     assert.match(built, /mode:\s*'parents'/);
@@ -769,6 +782,203 @@ test("_trimFooterByPatterns aborts when disclaimer is quoted mid-article and nev
         { importRemoteImages: false, stripImages: false }
     );
     assert.match(selResult.markdown, /本微信平台部分图片与视频/);
+});
+
+test("weixin_mp RqFGgWttq2oDsDkIujlyuw tail cleans signature dividers and footer junk while preserving body and all signatures", () => {
+    const { convertTargetToMarkdown } = loadExtractEngine();
+    const { h } = createMiniDom();
+    const rules = JSON.parse(fs.readFileSync(SITES_JSON_PATH, "utf8"));
+    const weixinRule = rules.sites.find((s) => s.id === "weixin_mp");
+
+    // 1. 真实样页扁平尾部结构：正文 -> 文 / 记者 -> -------------------------------- -> 编辑/版式/终审/总监 -> <hr> -> 免责声明 -> 底部垃圾图
+    const flatArticle = h("div", { id: "js_content" }, [
+        h("p", {}, "会议还研究了其他事项。"),
+        h("p", {}, "文 / 电白区新闻中心全媒体记者 吴祖武"),
+        h("p", {}, "--------------------------------"),
+        h("p", {}, "编辑：晨希"),
+        h("p", {}, "版式：崔华星"),
+        h("p", {}, "终审：谢文明"),
+        h("p", {}, "总监：陈妍"),
+        h("hr"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉权属争议，联系即删。"),
+        h("p", {}, [h("img", { "data-src": "https://mmbiz.qpic.cn/mmbiz_gif/footer-junk/0?wx_fmt=gif" })]),
+    ]);
+
+    const flatRes = convertTargetToMarkdown(
+        {
+            title: "电白区委常委会会议",
+            element: flatArticle,
+            sourceUrl: "https://mp.weixin.qq.com/s/RqFGgWttq2oDsDkIujlyuw",
+            matchedSelector: "#js_content",
+            siteRule: weixinRule,
+        },
+        { importRemoteImages: true, stripImages: false }
+    );
+    assert.match(flatRes.markdown, /会议还研究了其他事项。/);
+    assert.match(flatRes.markdown, /文 \/ 电白区新闻中心全媒体记者 吴祖武/);
+    assert.match(flatRes.markdown, /编辑：晨希/);
+    assert.match(flatRes.markdown, /版式：崔华星/);
+    assert.match(flatRes.markdown, /终审：谢文明/);
+    assert.match(flatRes.markdown, /总监：陈妍/);
+    assert.doesNotMatch(flatRes.markdown, /-{8,}/);
+    assert.doesNotMatch(flatRes.markdown, /^\*\s*\*\s*\*$/m);
+    assert.doesNotMatch(flatRes.markdown, /本微信平台部分图片与视频/);
+    assert.equal(flatRes.images.length, 0);
+
+    // 2. 嵌套 section > p 结构：安全跨过同层级叶段落，不误删含正文的父容器，仅清理变空的纯装饰包装
+    const nestedArticle = h("div", { id: "js_content" }, [
+        h("section", { class: "body-wrap" }, [
+            h("p", {}, "会议还研究了其他事项。"),
+            h("p", {}, "文 / 电白区新闻中心全媒体记者 吴祖武"),
+            h("section", { class: "divider-only" }, [
+                h("p", {}, [h("span", {}, "--------------------------------")]),
+            ]),
+            h("p", {}, "编辑：晨希"),
+        ]),
+        h("section", { class: "sig-wrap" }, [
+            h("p", {}, "版式：崔华星"),
+            h("p", {}, "终审：谢文明"),
+            h("p", {}, "总监：陈妍"),
+        ]),
+        h("section", { class: "hr-wrap" }, [h("hr")]),
+        h("section", { class: "disclaimer-wrap" }, [
+            h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉权属争议，联系即删。"),
+        ]),
+        h("p", {}, [h("img", { "data-src": "https://mmbiz.qpic.cn/mmbiz_gif/footer-junk/0?wx_fmt=gif" })]),
+    ]);
+
+    const nestedRes = convertTargetToMarkdown(
+        {
+            title: "电白区委常委会会议（嵌套结构）",
+            element: nestedArticle,
+            sourceUrl: "https://mp.weixin.qq.com/s/RqFGgWttq2oDsDkIujlyuw",
+            matchedSelector: "#js_content",
+            siteRule: weixinRule,
+        },
+        { importRemoteImages: true, stripImages: false }
+    );
+    assert.match(nestedRes.markdown, /会议还研究了其他事项。/);
+    assert.match(nestedRes.markdown, /文 \/ 电白区新闻中心全媒体记者 吴祖武/);
+    assert.match(nestedRes.markdown, /编辑：晨希/);
+    assert.match(nestedRes.markdown, /版式：崔华星/);
+    assert.match(nestedRes.markdown, /终审：谢文明/);
+    assert.match(nestedRes.markdown, /总监：陈妍/);
+    assert.doesNotMatch(nestedRes.markdown, /-{8,}/);
+    assert.doesNotMatch(nestedRes.markdown, /^\*\s*\*\s*\*$/m);
+    assert.doesNotMatch(nestedRes.markdown, /本微信平台部分图片与视频/);
+    assert.equal(nestedRes.images.length, 0);
+});
+
+test("signature divider cleanup enforces strict symbol repetition, protects body/code/mixed text, and respects site opt-in", () => {
+    const { _trimFooterByPatterns, _removeImageAndCleanAncestors, convertTargetToMarkdown } = loadExtractEngine();
+    const { h } = createMiniDom();
+
+    // 1. 署名区内的 · · · / ———— / ==== 被清理，而正文中间的单个 <hr> 与 ---- 绝对不被误删
+    const mixedZoneRoot = h("div", { id: "js_content" }, [
+        h("p", {}, "上半部分正文内容。"),
+        h("hr"),
+        h("p", {}, "----"),
+        h("p", {}, "下半部分正文内容，会议还研究了其他事项。"),
+        h("p", {}, "————"),
+        h("p", {}, "记者：吴祖武"),
+        h("p", {}, "· \u200B · ·"),
+        h("p", {}, "编辑：晨希"),
+        h("p", {}, "===="),
+        h("p", {}, "总监：陈妍"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+    ]);
+    _trimFooterByPatterns(mixedZoneRoot, [WECHAT_FOOTER_PATTERN], { trimSignatureDividers: true });
+    assert.equal(mixedZoneRoot.querySelectorAll("hr").length, 1);
+    assert.match(mixedZoneRoot.textContent, /----/);
+    assert.match(mixedZoneRoot.textContent, /下半部分正文内容，会议还研究了其他事项。/);
+    assert.match(mixedZoneRoot.textContent, /记者：吴祖武/);
+    assert.match(mixedZoneRoot.textContent, /编辑：晨希/);
+    assert.match(mixedZoneRoot.textContent, /总监：陈妍/);
+    assert.doesNotMatch(mixedZoneRoot.textContent, /————/);
+    assert.doesNotMatch(mixedZoneRoot.textContent, /·/);
+    assert.doesNotMatch(mixedZoneRoot.textContent, /====/);
+    assert.doesNotMatch(mixedZoneRoot.textContent, /如涉侵权/);
+
+    // 2. <pre><code>--------------------------------</code></pre> 绝不被误删
+    const preCodeRoot = h("div", { id: "js_content" }, [
+        h("p", {}, "代码块分隔线示例："),
+        h("pre", {}, [h("code", {}, "--------------------------------")]),
+        h("p", {}, "编辑：晨希"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+    ]);
+    _trimFooterByPatterns(preCodeRoot, [WECHAT_FOOTER_PATTERN], { trimSignatureDividers: true });
+    assert.equal(preCodeRoot.querySelectorAll("pre").length, 1);
+    assert.equal(preCodeRoot.querySelector("code").textContent, "--------------------------------");
+    assert.match(preCodeRoot.textContent, /编辑：晨希/);
+
+    // 3. 混合符号（-a- / --标题-- / -_-）绝不被误判为分隔线
+    const mixedSymbolsRoot = h("div", { id: "js_content" }, [
+        h("p", {}, "正文结束。"),
+        h("p", {}, "-a-"),
+        h("p", {}, "--标题--"),
+        h("p", {}, "-_-"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+    ]);
+    _trimFooterByPatterns(mixedSymbolsRoot, [WECHAT_FOOTER_PATTERN], { trimSignatureDividers: true });
+    assert.match(mixedSymbolsRoot.textContent, /-a-/);
+    assert.match(mixedSymbolsRoot.textContent, /--标题--/);
+    assert.match(mixedSymbolsRoot.textContent, /-_-/);
+    assert.doesNotMatch(mixedSymbolsRoot.textContent, /如涉侵权/);
+
+    // 4. 未开启 trimSignatureDividers 的站点保持原有行为（不跨越署名行清理装饰线）
+    const optOutRoot = h("div", { id: "js_content" }, [
+        h("p", {}, "会议还研究了其他事项。"),
+        h("p", {}, "文 / 记者 吴祖武"),
+        h("p", {}, "--------------------------------"),
+        h("p", {}, "编辑：晨希"),
+        h("hr"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+    ]);
+    _trimFooterByPatterns(optOutRoot, [WECHAT_FOOTER_PATTERN]);
+    assert.equal(optOutRoot.querySelectorAll("hr").length, 0);
+    assert.match(optOutRoot.textContent, /--------------------------------/);
+    assert.match(optOutRoot.textContent, /编辑：晨希/);
+
+    // 5. :selection 手动划选模式即使规则开启 trimSignatureDividers 仍跳过自动裁剪
+    const selRoot = h("div", {}, [
+        h("p", {}, "文 / 记者 吴祖武"),
+        h("p", {}, "--------------------------------"),
+        h("p", {}, "编辑：晨希"),
+        h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+    ]);
+    const selRes = convertTargetToMarkdown(
+        {
+            title: "划选跳过测试",
+            element: selRoot,
+            sourceUrl: "https://mp.weixin.qq.com/s/demo",
+            matchedSelector: ":selection",
+            siteRule: { cutoffFooterPatterns: [WECHAT_FOOTER_PATTERN], trimSignatureDividers: true },
+        },
+        { importRemoteImages: false, stripImages: false }
+    );
+    assert.match(selRes.markdown, /本微信平台部分图片与视频/);
+
+    // 6. 统一 PROTECTED_CONTENT_TAGS：code/canvas/object/embed 在上浮保护与空 <a> 清理中口径一致
+    const bubbleProtectRoot = h("div", { id: "js_content" }, [
+        h("p", {}, "正文内容。"),
+        h("section", {}, [
+            h("canvas", { width: "100", height: "40" }),
+            h("p", {}, "本微信平台部分图片与视频可能源于网络，如涉侵权，联系即删"),
+        ]),
+    ]);
+    _trimFooterByPatterns(bubbleProtectRoot, [WECHAT_FOOTER_PATTERN], { trimSignatureDividers: true });
+    assert.equal(bubbleProtectRoot.querySelectorAll("canvas").length, 1);
+    assert.doesNotMatch(bubbleProtectRoot.textContent, /如涉侵权/);
+
+    const linkCanvasRoot = h("article", {}, [
+        h("a", { href: "https://example.com/chart" }, [
+            h("img", { src: "https://cdn.example.com/icon.png" }),
+            h("canvas", { width: "20", height: "20" }),
+        ]),
+    ]);
+    _removeImageAndCleanAncestors(linkCanvasRoot.querySelector("img"), linkCanvasRoot);
+    assert.equal(linkCanvasRoot.querySelectorAll("a").length, 1);
+    assert.equal(linkCanvasRoot.querySelectorAll("canvas").length, 1);
 });
 
 test("convertTargetToMarkdown separates stripImages from importRemoteImages and cleans empty <a> / orphan <figure>", () => {
@@ -1010,7 +1220,7 @@ test("ui_shadow.js passes accurate stripImages semantics in runExtraction, #mb-b
             }
             opts.onload({ status: 200, responseText: "{}" });
         },
-        SITE_RULES_CONFIG: { version: "1.0.8", sites: [] },
+        SITE_RULES_CONFIG: { version: "1.0.9", sites: [] },
         resolveArticleTarget: () => ({
             title: "测试文章",
             element: {},

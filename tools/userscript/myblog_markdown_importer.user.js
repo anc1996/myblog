@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         myblog 网页文章 Markdown 导入助手
 // @namespace    https://github.com/anc1996/myblog/userscript
-// @version      1.0.8
+// @version      1.0.9
 // @description  兼容 AdGuard / Tampermonkey / 脚本猫：将支持网站的正文转换为 Markdown，支持多页面类型、AI 10 套模板补全、防盗链图片转存与应急选择器热修，创建未发布草稿；请尊重原文版权。
 // @author       myblog
 // @match        *://blog.csdn.net/*
@@ -1216,7 +1216,7 @@ var TurndownService = (function () {
 // ===== tools/userscript/rules/sites.json =====
 const SITE_RULES_CONFIG = {
   "schema_version": 1,
-  "version": "1.0.8",
+  "version": "1.0.9",
   "default_image_attrs": [
     "data-original",
     "data-actualsrc",
@@ -1676,7 +1676,8 @@ const SITE_RULES_CONFIG = {
       ],
       "cutoffFooterPatterns": [
         "本微信平台部分图片与视频可能源于网络[，,、\\s]*如涉(?:权属争议|侵权)[，,、\\s]*联系即删"
-      ]
+      ],
+      "trimSignatureDividers": true
     },
     {
       "id": "segmentfault",
@@ -2212,6 +2213,19 @@ function uuidV4() {
 // 三层抗改版正文提取引擎 + DOM 安全清洗 + Turndown Markdown 转换
 // 依赖由构建脚本前置注入的 SITE_RULES_CONFIG、TurndownService、turndownPluginGfm
 
+// 统一受保护内容标签集合：用于空节点判定、装饰分隔行排除、免责声明上浮保护与空链接/图注清理，
+// 避免各清洗步骤对媒体、代码或嵌入元素的口径不一致导致误删。
+const PROTECTED_CONTENT_TAGS = new Set([
+    'IMG', 'VIDEO', 'AUDIO', 'SVG', 'IFRAME', 'TABLE', 'PRE', 'CODE', 'CANVAS', 'OBJECT', 'EMBED',
+]);
+const PROTECTED_CONTENT_SELECTOR = 'img, video, audio, svg, iframe, table, pre, code, canvas, object, embed';
+
+function _hasProtectedContent(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (PROTECTED_CONTENT_TAGS.has(String(node.nodeName || '').toUpperCase())) return true;
+    return Boolean(node.querySelector && node.querySelector(PROTECTED_CONTENT_SELECTOR));
+}
+
 function _hostMatchesSuffix(currentHost, suffix) {
     const h = String(currentHost || '').toLowerCase().split(':')[0];
     const s = String(suffix || '').toLowerCase().split(':')[0];
@@ -2537,8 +2551,9 @@ function _recoverMathExpressions(clone) {
     });
 }
 
-function _trimFooterByPatterns(clone, patterns) {
+function _trimFooterByPatterns(clone, patterns, options = {}) {
     if (!Array.isArray(patterns) || !patterns.length) return 0;
+    const trimSignatureDividers = Boolean(options && options.trimSignatureDividers);
     const regexes = [];
     for (const raw of patterns) {
         if (typeof raw !== 'string' || !raw.trim()) continue;
@@ -2551,36 +2566,36 @@ function _trimFooterByPatterns(clone, patterns) {
     const norm = (node) => {
         if (!node) return '';
         const raw = node.nodeType === 3 ? node.nodeValue : node.textContent;
-        return String(raw || '').replace(/\s+/g, ' ').trim();
+        return String(raw || '').replace(/[\u200B\uFEFF]+/g, '').replace(/\s+/g, ' ').trim();
     };
-    const EMPTY_PROTECT_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'CODE', 'IFRAME']);
-    const EMPTY_PROTECT_SELECTOR = 'img, video, audio, svg, table, pre, code, iframe';
     const isEmptyNode = (node) => {
         if (!node) return true;
-        if (node.nodeType === 3) return !String(node.nodeValue || '').trim();
+        if (node.nodeType === 3) return !norm(node);
         if (node.nodeType !== 1) return true;
-        if (EMPTY_PROTECT_TAGS.has(String(node.nodeName || '').toUpperCase())) return false;
-        if (node.querySelector && node.querySelector(EMPTY_PROTECT_SELECTOR)) return false;
+        const tag = String(node.nodeName || '').toUpperCase();
+        if (tag === 'HR') return false;
+        if (_hasProtectedContent(node)) return false;
+        if (node.querySelector && node.querySelector('hr')) return false;
         return !norm(node);
     };
-    const DIVIDER_EXCLUDE_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'CODE', 'IFRAME']);
-    const DIVIDER_EXCLUDE_SELECTOR = 'img, video, audio, svg, table, pre, code, iframe';
     const isDividerNode = (node) => {
         if (!node || node.nodeType !== 1) return false;
         const tag = String(node.nodeName || '').toUpperCase();
         if (tag === 'HR') return true;
-        if (DIVIDER_EXCLUDE_TAGS.has(tag)) return false;
-        if (node.querySelector && node.querySelector(DIVIDER_EXCLUDE_SELECTOR)) return false;
+        if (_hasProtectedContent(node)) return false;
         const t = norm(node);
-        return /^[-—─_=*·]{3,}$/.test(t);
+        if (!t) {
+            return Boolean(node.querySelector && node.querySelector('hr'));
+        }
+        const compact = t.replace(/[\s\u200B\uFEFF]+/g, '');
+        return /^([-—─_=*·])\1{2,}$/u.test(compact);
     };
-    const BUBBLE_PROTECT_TAGS = new Set(['IMG', 'VIDEO', 'AUDIO', 'SVG', 'TABLE', 'PRE', 'IFRAME']);
     const hasProtectedNodeOutside = (container, excludedSubtree) => {
         const walk = (node) => {
             for (const child of (node.childNodes || [])) {
                 if (child === excludedSubtree) continue;
                 if (child.nodeType !== 1) continue;
-                if (BUBBLE_PROTECT_TAGS.has(String(child.nodeName || '').toUpperCase())) {
+                if (PROTECTED_CONTENT_TAGS.has(String(child.nodeName || '').toUpperCase())) {
                     return true;
                 }
                 if (walk(child)) return true;
@@ -2588,6 +2603,82 @@ function _trimFooterByPatterns(clone, patterns) {
             return false;
         };
         return walk(container);
+    };
+
+    // 仅识别独立短署名行（文 /、作者：、记者：、编辑：、责任编辑：、排版：、版式：、审核：、终审：、总监：等），
+    // 避免误跨正文短句、标题或媒体容器。
+    const SIGNATURE_LINE_RE = /^(?:(?:文\s*[/／]\s*图|图\s*[/／]\s*文|文|图)\s*[:：/／|｜]|(?:文字|图片|摄影|摄像|视频|采写|撰文|撰稿|作者|记者|通讯员|编辑|责编|责任编辑|执行编辑|值班编辑|美编|排版|版式|校对|审校|审核|初审|复审|终审|编审|总监|监制|签发|统筹|策划|来源|供稿)\s*(?:[:：/／|｜]|\s+))\S/u;
+    const stripOuterParens = (text) => text.replace(/^[（(]\s*/, '').replace(/\s*[）)]$/, '').trim();
+    const extractLogicalLines = (node) => {
+        const lines = [''];
+        const walk = (cur) => {
+            if (!cur) return;
+            if (cur.nodeType === 3) {
+                lines[lines.length - 1] += String(cur.nodeValue || '');
+                return;
+            }
+            if (cur.nodeType !== 1) return;
+            if (String(cur.nodeName || '').toUpperCase() === 'BR') {
+                lines.push('');
+                return;
+            }
+            for (const child of (cur.childNodes || [])) {
+                walk(child);
+            }
+        };
+        walk(node);
+        return lines
+            .map((line) => line.replace(/[\u200B\uFEFF]+/g, '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+    };
+    const isSignatureNode = (node) => {
+        if (!node || (node.nodeType !== 1 && node.nodeType !== 3)) return false;
+        if (node.nodeType === 1) {
+            const tag = String(node.nodeName || '').toUpperCase();
+            if (/^H[1-6]$/.test(tag)) return false;
+            if (_hasProtectedContent(node)) return false;
+        }
+        const lines = node.nodeType === 3 ? [norm(node)].filter(Boolean) : extractLogicalLines(node);
+        if (!lines.length || lines.length > 6) return false;
+        return lines.every((line) => {
+            if (line.length > 60 || /[。！？；]/.test(line)) return false;
+            return SIGNATURE_LINE_RE.test(stripOuterParens(line));
+        });
+    };
+
+    const DESCEND_CONTAINER_TAGS = new Set(['SECTION', 'DIV', 'ARTICLE', 'MAIN']);
+    const WRAPPER_CONTAINER_TAGS = new Set(['SECTION', 'DIV']);
+    const BLOCK_CHILD_SELECTOR = 'p, div, section, article, main, hr, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, table, pre, figure';
+    const shouldDescendContainer = (node) => {
+        if (!node || node.nodeType !== 1) return false;
+        const tag = String(node.nodeName || '').toUpperCase();
+        if (!DESCEND_CONTAINER_TAGS.has(tag)) return false;
+        if (isEmptyNode(node) || isDividerNode(node)) return false;
+        return Boolean(node.querySelector && node.querySelector(BLOCK_CHILD_SELECTOR));
+    };
+    const findPrevCandidate = (fromNode, root) => {
+        let cur = fromNode;
+        while (cur && cur !== root) {
+            let prev = cur.previousSibling;
+            while (prev) {
+                if (prev.nodeType === 3 && !norm(prev)) {
+                    prev = prev.previousSibling;
+                    continue;
+                }
+                if (prev.nodeType !== 1 && prev.nodeType !== 3) {
+                    prev = prev.previousSibling;
+                    continue;
+                }
+                if (prev.nodeType === 1 && shouldDescendContainer(prev)) {
+                    cur = prev;
+                    prev = cur.lastChild;
+                    continue;
+                }
+                return prev;
+            }
+            cur = cur.parentNode;
+        }
+        return null;
     };
 
     // 从文末向前查找命中的短声明节点，避免误伤包裹整篇文章的大容器
@@ -2635,27 +2726,86 @@ function _trimFooterByPatterns(clone, patterns) {
     }
 
     let removed = 0;
-    // 若声明紧邻前置分割线（<hr> 或纯 ---- 分割行，中间仅隔空段落），一并移除
-    const pendingEmpty = [];
-    let prev = cutoff.previousSibling;
-    while (prev) {
-        if (isDividerNode(prev)) {
-            const dividerToRemove = prev;
-            prev = prev.previousSibling;
-            dividerToRemove.remove();
-            removed += 1;
-            for (const emp of pendingEmpty) {
-                emp.remove();
+    const touchedParents = new Set();
+
+    if (trimSignatureDividers) {
+        // 仅在站点显式启用且文末免责声明已定位时，从 cutoff 向前做有界扫描（最多 12 个节点）：
+        // 跨过独立短署名行，清理署名区前后/之间的纯装饰分隔行与紧邻冗余空白节点，绝对保留署名行与正文。
+        const MAX_SIGNATURE_SCAN_STEPS = 12;
+        const pendingEmpty = [];
+        let justRemovedDivider = false;
+        let steps = 0;
+        let candidate = findPrevCandidate(cutoff, clone);
+        while (candidate && steps < MAX_SIGNATURE_SCAN_STEPS) {
+            steps += 1;
+            const nextCandidate = findPrevCandidate(candidate, clone);
+            if (isDividerNode(candidate)) {
+                if (candidate.parentNode && candidate.parentNode !== clone) {
+                    touchedParents.add(candidate.parentNode);
+                }
+                candidate.remove();
                 removed += 1;
+                for (const emp of pendingEmpty) {
+                    if (emp.parentNode && emp.parentNode !== clone) {
+                        touchedParents.add(emp.parentNode);
+                    }
+                    emp.remove();
+                    removed += 1;
+                }
+                pendingEmpty.length = 0;
+                justRemovedDivider = true;
+                candidate = nextCandidate;
+                continue;
+            }
+            if (isEmptyNode(candidate)) {
+                if (justRemovedDivider) {
+                    if (candidate.parentNode && candidate.parentNode !== clone) {
+                        touchedParents.add(candidate.parentNode);
+                    }
+                    candidate.remove();
+                    removed += 1;
+                } else {
+                    pendingEmpty.push(candidate);
+                }
+                candidate = nextCandidate;
+                continue;
+            }
+            if (isSignatureNode(candidate)) {
+                // 保留署名行本身，不删除署名行与非分隔行之间的空白
+                pendingEmpty.length = 0;
+                justRemovedDivider = false;
+                candidate = nextCandidate;
+                continue;
             }
             break;
         }
-        if (isEmptyNode(prev)) {
-            pendingEmpty.push(prev);
-            prev = prev.previousSibling;
-            continue;
+    } else {
+        // 默认保守模式：若声明紧邻前置分割线（<hr> 或纯装饰分隔行，中间仅隔空段落），一并移除
+        const pendingEmpty = [];
+        let prev = cutoff.previousSibling;
+        while (prev) {
+            if (isDividerNode(prev)) {
+                const dividerToRemove = prev;
+                prev = prev.previousSibling;
+                dividerToRemove.remove();
+                removed += 1;
+                for (const emp of pendingEmpty) {
+                    emp.remove();
+                    removed += 1;
+                }
+                break;
+            }
+            if (isEmptyNode(prev)) {
+                pendingEmpty.push(prev);
+                prev = prev.previousSibling;
+                continue;
+            }
+            break;
         }
-        break;
+    }
+
+    if (trimSignatureDividers && cutoff.parentNode && cutoff.parentNode !== clone) {
+        touchedParents.add(cutoff.parentNode);
     }
 
     // 删除声明块及其后全部兄弟节点（如公众号版权图、引导关注 GIF、隐藏样式节点等）
@@ -2666,6 +2816,19 @@ function _trimFooterByPatterns(clone, patterns) {
         removed += 1;
         cur = next;
     }
+
+    // 仅清理因移除分隔行或尾部声明而变成空的无内容包装容器，绝不删除含正文的父容器
+    for (const parent of touchedParents) {
+        let p = parent;
+        while (p && p !== clone && p.parentNode && p.nodeType === 1) {
+            const tag = String(p.nodeName || '').toUpperCase();
+            if (!WRAPPER_CONTAINER_TAGS.has(tag)) break;
+            if (!isEmptyNode(p)) break;
+            const nextP = p.parentNode;
+            p.remove();
+            p = nextP;
+        }
+    }
     return removed;
 }
 
@@ -2675,9 +2838,6 @@ function _removeImageAndCleanAncestors(imgNode, root) {
         const raw = node.nodeType === 3 ? node.nodeValue : node.textContent;
         return String(raw || '').replace(/\s+/g, ' ').trim();
     };
-    const FIGURE_CONTENT_TAGS = new Set([
-        'IMG', 'VIDEO', 'AUDIO', 'SVG', 'IFRAME', 'TABLE', 'PRE', 'CODE', 'CANVAS', 'OBJECT', 'EMBED',
-    ]);
     const hasNonFigcaptionContent = (node) => {
         for (const child of (node.childNodes || [])) {
             if (child.nodeType === 3) {
@@ -2685,7 +2845,7 @@ function _removeImageAndCleanAncestors(imgNode, root) {
             } else if (child.nodeType === 1) {
                 const tag = String(child.nodeName || '').toUpperCase();
                 if (tag === 'FIGCAPTION') continue;
-                if (FIGURE_CONTENT_TAGS.has(tag)) return true;
+                if (PROTECTED_CONTENT_TAGS.has(tag)) return true;
                 if (hasNonFigcaptionContent(child)) return true;
             }
         }
@@ -2701,8 +2861,8 @@ function _removeImageAndCleanAncestors(imgNode, root) {
         const parent = cur.parentNode;
         const tag = String(cur.nodeName || '').toUpperCase();
         if (tag === 'A') {
-            const hasMedia = Boolean(cur.querySelector && cur.querySelector('img, video, audio, svg, iframe'));
-            if (!normText(cur) && !hasMedia) {
+            const hasProtectedContent = Boolean(cur.querySelector && cur.querySelector(PROTECTED_CONTENT_SELECTOR));
+            if (!normText(cur) && !hasProtectedContent) {
                 cur.remove();
             }
         } else if (tag === 'FIGURE') {
@@ -2739,7 +2899,9 @@ function convertTargetToMarkdown(articleTarget, options = {}) {
 
     // 裁剪站点规则声明的尾部版权/免责声明及其下方全部冗余图片与节点（用户手动划选文本时跳过自动裁剪）
     if (articleTarget.matchedSelector !== ':selection') {
-        _trimFooterByPatterns(clone, siteRule?.cutoffFooterPatterns || []);
+        _trimFooterByPatterns(clone, siteRule?.cutoffFooterPatterns || [], {
+            trimSignatureDividers: Boolean(siteRule?.trimSignatureDividers),
+        });
     }
 
     // 公式提前还原为 TeX 文本，避免 Turndown 拆成乱码

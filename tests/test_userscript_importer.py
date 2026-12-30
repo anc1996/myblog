@@ -34,7 +34,7 @@ class UserscriptBuildAndSecurityTests(TestCase):
         self.assertNotIn("本文摘录自", built_text)
         self.assertIn("采用覆盖", built_text)
         self.assertIn("恢复原值", built_text)
-        self.assertIn("// @version      1.0.8", built_text)
+        self.assertIn("// @version      1.0.9", built_text)
         self.assertIn("cutoffFooterPatterns", built_text)
         self.assertIn("_trimFooterByPatterns", built_text)
         self.assertIn("timeout: 65000", built_text)
@@ -44,7 +44,7 @@ class UserscriptBuildAndSecurityTests(TestCase):
         self.assertIn("syncAiButtonState", built_text)
 
     def test_sites_json_validator_rejects_broken_rules(self):
-        """sites.json 校验器必须拦截重复 id、非法 @match 与空选择器。"""
+        """sites.json 校验器必须拦截结构错误和非法站点字段。"""
         base = json.loads(build_userscript.RULES_PATH.read_text(encoding="utf-8"))
         matches = build_userscript.validate_rules_config(base)
         self.assertGreaterEqual(len(matches), 40)
@@ -63,6 +63,34 @@ class UserscriptBuildAndSecurityTests(TestCase):
         empty_sel_cfg["sites"][0]["variants"][0]["contentSelectors"] = []
         with self.assertRaises(ValueError):
             build_userscript.validate_rules_config(empty_sel_cfg)
+
+        bad_cutoff_type_cfg = json.loads(json.dumps(base))
+        bad_cutoff_type_cfg["sites"][0]["cutoffFooterPatterns"] = "not-a-list"
+        with self.assertRaisesRegex(ValueError, "cutoffFooterPatterns.*数组"):
+            build_userscript.validate_rules_config(bad_cutoff_type_cfg)
+
+        empty_cutoff_cfg = json.loads(json.dumps(base))
+        empty_cutoff_cfg["sites"][0]["cutoffFooterPatterns"] = [""]
+        with self.assertRaisesRegex(ValueError, "cutoffFooterPatterns.*非空字符串"):
+            build_userscript.validate_rules_config(empty_cutoff_cfg)
+
+        if not shutil.which("node"):
+            self.skipTest("当前运行环境未安装 node，跳过 JavaScript 正则语法校验")
+        bad_js_regex_cfg = json.loads(json.dumps(base))
+        bad_js_regex_cfg["sites"][0]["cutoffFooterPatterns"] = ["["]
+        with self.assertRaisesRegex(ValueError, "JavaScript 正则"):
+            build_userscript.validate_rules_config(bad_js_regex_cfg)
+
+        bad_trim_signature_cfg = json.loads(json.dumps(base))
+        bad_trim_signature_cfg["sites"][0]["trimSignatureDividers"] = "true"
+        with self.assertRaisesRegex(ValueError, "trimSignatureDividers.*布尔值"):
+            build_userscript.validate_rules_config(bad_trim_signature_cfg)
+
+    def test_weixin_mp_trims_signature_dividers(self):
+        """微信公众号规则必须启用签名分隔线裁剪。"""
+        base = json.loads(build_userscript.RULES_PATH.read_text(encoding="utf-8"))
+        weixin_mp = next(site for site in base["sites"] if site["id"] == "weixin_mp")
+        self.assertIs(weixin_mp["trimSignatureDividers"], True)
 
     def test_pure_js_sha256_matches_python_hashlib(self):
         """纯 JS SHA-256 兜底实现必须与标准 FIPS 180-4 / hashlib.sha256 逐字节一致（保障 http:// 网页抓图）。"""
