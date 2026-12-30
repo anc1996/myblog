@@ -12,7 +12,7 @@ from django.urls import reverse
 from wagtail.admin.staticfiles import versioned_static
 
 
-CB_ADMIN_ASSET_VERSION = "20261218.1"
+CB_ADMIN_ASSET_VERSION = "20261230.1"
 
 
 def cb_admin_static(path: str) -> str:
@@ -50,6 +50,8 @@ class VditorMarkdownWidget(forms.Textarea):
             css={
                 "all": (
                     versioned_static("vendor/vditor/dist/index.css"),
+                    versioned_static("css/themes/tokens.css"),
+                    versioned_static("css/content-body.css"),
                     cb_admin_static("content_blocks/css/table.css"),
                     cb_admin_static("content_blocks/css/content-images.css"),
                     cb_admin_static("content_blocks/css/admin-split-editors.css"),

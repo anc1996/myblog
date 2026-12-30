@@ -22,6 +22,11 @@ from .admin_views import (
 )
 from .widgets import cb_admin_static
 from . import widget_adapters  # noqa: F401
+from .semantic_marks import (
+    SEMANTIC_MARK_FEATURE_TO_CLASS,
+    SEMANTIC_MARK_LABELS,
+    SEMANTIC_MARK_STYLE_TYPES,
+)
 
 
 @hooks.register("register_admin_urls")
@@ -109,6 +114,62 @@ def register_underline_feature(features):
         "to_database_format": {"style_map": {type_: tag}},
     }
     features.register_converter_rule("contentstate", feature_name, db_conversion)
+
+
+@hooks.register("register_rich_text_features")
+def register_semantic_mark_features(features):
+    """
+    Register the five semantic marks as Draftail inline styles.
+
+    Wagtail 8.1's HTMLRuleset supports exact attribute-value selectors, but
+    does not support CSS class-token selectors such as ``[class~="..."]``.
+    Keep the stored contract deliberately narrow: Draftail recognises only a
+    single-class ``<span class="cb-semantic-*">``. A span with additional
+    classes remains safe HTML after sanitising, but is not treated as a
+    Draftail semantic style during import.
+    """
+    from wagtail.admin.rich_text.converters.html_to_contentstate import (
+        InlineStyleElementHandler,
+    )
+    from wagtail.admin.rich_text.editors.draftail import features as draftail_features
+
+    for feature_name, class_name in SEMANTIC_MARK_FEATURE_TO_CLASS.items():
+        label, description = SEMANTIC_MARK_LABELS[feature_name]
+        style_type = SEMANTIC_MARK_STYLE_TYPES[feature_name]
+        features.register_editor_plugin(
+            "draftail",
+            feature_name,
+            draftail_features.InlineStyleFeature(
+                {
+                    "type": style_type,
+                    "label": label,
+                    "description": description,
+                    "style": {
+                        "color": f"var(--{class_name}-fg)",
+                        "backgroundColor": f"var(--{class_name}-bg)",
+                        "borderRadius": "4px",
+                        "padding": "0.06em 0.28em",
+                    },
+                }
+            ),
+        )
+        features.register_converter_rule(
+            "contentstate",
+            feature_name,
+            {
+                "from_database_format": {
+                    f'span[class="{class_name}"]': InlineStyleElementHandler(style_type),
+                },
+                "to_database_format": {
+                    "style_map": {
+                        style_type: {
+                            "element": "span",
+                            "props": {"class": class_name},
+                        }
+                    }
+                },
+            },
+        )
 
 
 @hooks.register("register_rich_text_features")

@@ -1482,3 +1482,471 @@ body.cb-ih-expanded-active .w-minimap__collapse-all {
         outline: 2px solid Highlight;
     }
 }
+
+/* ==========================================================================
+   B3 + B4：Vditor 模式安全、语义色控件与后台正文排版统一
+   设计约束：
+     1. 严格限定后台编辑器作用域，不写全局 body/h1/p；
+     2. 仅消费 tokens.css 与 Wagtail --w-color-* 语义令牌，不使用裸 hex、!important 或全属性过渡；
+     3. 非全屏高度限制不干扰既有 .vditor--fullscreen 主工作区全屏几何。
+   ========================================================================== */
+
+.cb-vditor-status.is-warning {
+    background-color: color-mix(in srgb, var(--w-color-warning-100, var(--cb-semantic-yellow-fg)) 16%, var(--w-color-surface-page, var(--color-surface)));
+    border-color: var(--w-color-warning-100, var(--cb-semantic-yellow-fg));
+    color: var(--w-color-text-label, var(--color-text));
+}
+
+.cb-vditor-editor.vditor:not(.vditor--fullscreen),
+.cb-vditor-editor .vditor:not(.vditor--fullscreen) {
+    min-height: 320px;
+    height: clamp(460px, 65vh, 800px);
+    max-height: 800px;
+}
+
+.cb-vditor-editor .vditor-toolbar button[data-mode="wysiwyg"] {
+    display: none;
+}
+
+.cb-vditor-field[data-cb-vditor-uploading="true"] .vditor-toolbar button[data-type="edit-mode"] {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.cb-vditor-editor .cb-vditor-semantic-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    border: 1px solid var(--color-border-strong, var(--w-color-border-field-default));
+    flex: 0 0 auto;
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--red {
+    background-color: var(--cb-semantic-red-bg);
+    border-color: var(--cb-semantic-red-fg);
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--orange {
+    background-color: var(--cb-semantic-orange-bg);
+    border-color: var(--cb-semantic-orange-fg);
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--yellow {
+    background-color: var(--cb-semantic-yellow-bg);
+    border-color: var(--cb-semantic-yellow-fg);
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--green {
+    background-color: var(--cb-semantic-green-bg);
+    border-color: var(--cb-semantic-green-fg);
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--blue {
+    background-color: var(--cb-semantic-blue-bg);
+    border-color: var(--cb-semantic-blue-fg);
+}
+
+.cb-vditor-editor .cb-vditor-semantic-swatch--clear {
+    background-color: transparent;
+    border-style: dashed;
+    border-color: var(--color-muted, var(--w-color-text-meta));
+}
+
+/* 后台五色语义令牌基线与 Wagtail 昼夜主题桥接（严格作用域，零裸色值，兼容纯 Draftail 页面） */
+.cb-vditor-field,
+.Draftail-Editor,
+.Draftail-Toolbar {
+    color-scheme: light;
+    --cb-semantic-red-fg: color-mix(in srgb, var(--w-color-critical-200) 76%, var(--w-color-black));
+    --cb-semantic-red-bg: color-mix(in srgb, var(--w-color-critical-200) 12%, transparent);
+    --cb-semantic-orange-fg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-200) 45%, var(--w-color-warning-100)) 66%, var(--w-color-black));
+    --cb-semantic-orange-bg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-200) 45%, var(--w-color-warning-100)) 14%, transparent);
+    --cb-semantic-yellow-fg: color-mix(in srgb, var(--w-color-warning-100) 52%, var(--w-color-black));
+    --cb-semantic-yellow-bg: color-mix(in srgb, var(--w-color-warning-100) 22%, transparent);
+    --cb-semantic-green-fg: color-mix(in srgb, var(--w-color-positive-100) 82%, var(--w-color-black));
+    --cb-semantic-green-bg: color-mix(in srgb, var(--w-color-positive-100) 12%, transparent);
+    --cb-semantic-blue-fg: color-mix(in srgb, var(--w-color-info-125) 88%, var(--w-color-black));
+    --cb-semantic-blue-bg: color-mix(in srgb, var(--w-color-info-100) 12%, transparent);
+}
+
+.Draftail-Editor,
+.Draftail-Toolbar {
+    --color-text: var(--w-color-text-label);
+    --color-muted: var(--w-color-text-meta);
+    --color-border: var(--w-color-border-furniture);
+}
+
+html.w-theme-dark .cb-vditor-field,
+html.w-theme-dark .Draftail-Editor,
+html.w-theme-dark .Draftail-Toolbar {
+    color-scheme: dark;
+    --color-bg: var(--w-color-surface-page);
+    --color-surface: var(--w-color-surface-page);
+    --color-surface-subtle: var(--w-color-surface-header);
+    --color-text: var(--w-color-text-label);
+    --color-text-secondary: var(--w-color-text-context);
+    --color-muted: var(--w-color-text-meta);
+    --color-border: var(--w-color-border-furniture);
+    --color-border-strong: var(--w-color-border-field-default);
+    --color-primary: var(--w-color-secondary);
+    --color-link: var(--w-color-text-link-default);
+    --color-link-hover: var(--w-color-text-link-hover);
+    --color-focus: var(--w-color-focus);
+    --code-bg: var(--w-color-surface-header);
+    --code-text: var(--w-color-text-label);
+    --code-border: var(--w-color-border-furniture);
+    --table-head-bg: var(--w-color-surface-header);
+    --table-head-text: var(--w-color-text-label);
+    --table-stripe-bg: color-mix(in srgb, var(--w-color-surface-header) 55%, var(--w-color-surface-page));
+    --cb-semantic-red-fg: color-mix(in srgb, var(--w-color-critical-100) 62%, var(--w-color-white));
+    --cb-semantic-red-bg: color-mix(in srgb, var(--w-color-critical-100) 20%, transparent);
+    --cb-semantic-orange-fg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-100) 35%, var(--w-color-warning-100)) 70%, var(--w-color-white));
+    --cb-semantic-orange-bg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-100) 35%, var(--w-color-warning-100)) 18%, transparent);
+    --cb-semantic-yellow-fg: color-mix(in srgb, var(--w-color-warning-100) 62%, var(--w-color-white));
+    --cb-semantic-yellow-bg: color-mix(in srgb, var(--w-color-warning-100) 18%, transparent);
+    --cb-semantic-green-fg: color-mix(in srgb, var(--w-color-positive-100) 52%, var(--w-color-white));
+    --cb-semantic-green-bg: color-mix(in srgb, var(--w-color-positive-100) 22%, transparent);
+    --cb-semantic-blue-fg: color-mix(in srgb, var(--w-color-info-100) 52%, var(--w-color-white));
+    --cb-semantic-blue-bg: color-mix(in srgb, var(--w-color-info-100) 22%, transparent);
+}
+
+@media (prefers-color-scheme: dark) {
+    html:not(.w-theme-light) .cb-vditor-field,
+    html:not(.w-theme-light) .Draftail-Editor,
+    html:not(.w-theme-light) .Draftail-Toolbar {
+        color-scheme: dark;
+        --cb-semantic-red-fg: color-mix(in srgb, var(--w-color-critical-100) 62%, var(--w-color-white));
+        --cb-semantic-red-bg: color-mix(in srgb, var(--w-color-critical-100) 20%, transparent);
+        --cb-semantic-orange-fg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-100) 35%, var(--w-color-warning-100)) 70%, var(--w-color-white));
+        --cb-semantic-orange-bg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-100) 35%, var(--w-color-warning-100)) 18%, transparent);
+        --cb-semantic-yellow-fg: color-mix(in srgb, var(--w-color-warning-100) 62%, var(--w-color-white));
+        --cb-semantic-yellow-bg: color-mix(in srgb, var(--w-color-warning-100) 18%, transparent);
+        --cb-semantic-green-fg: color-mix(in srgb, var(--w-color-positive-100) 52%, var(--w-color-white));
+        --cb-semantic-green-bg: color-mix(in srgb, var(--w-color-positive-100) 22%, transparent);
+        --cb-semantic-blue-fg: color-mix(in srgb, var(--w-color-info-100) 52%, var(--w-color-white));
+        --cb-semantic-blue-bg: color-mix(in srgb, var(--w-color-info-100) 22%, transparent);
+    }
+
+    html.w-theme-light .cb-vditor-field,
+    html.w-theme-light .Draftail-Editor,
+    html.w-theme-light .Draftail-Toolbar {
+        color-scheme: light;
+        --color-bg: var(--w-color-surface-page);
+        --color-surface: var(--w-color-surface-page);
+        --color-surface-subtle: var(--w-color-surface-header);
+        --color-text: var(--w-color-text-label);
+        --color-text-secondary: var(--w-color-text-context);
+        --color-muted: var(--w-color-text-meta);
+        --color-border: var(--w-color-border-furniture);
+        --color-border-strong: var(--w-color-border-field-default);
+        --color-primary: var(--w-color-secondary);
+        --color-link: var(--w-color-text-link-default);
+        --color-link-hover: var(--w-color-text-link-hover);
+        --color-focus: var(--w-color-focus);
+        --code-bg: var(--w-color-surface-header);
+        --code-text: var(--w-color-text-label);
+        --code-border: var(--w-color-border-furniture);
+        --table-head-bg: var(--w-color-surface-header);
+        --table-head-text: var(--w-color-text-label);
+        --table-stripe-bg: color-mix(in srgb, var(--w-color-surface-header) 55%, var(--w-color-surface-page));
+        --cb-semantic-red-fg: color-mix(in srgb, var(--w-color-critical-200) 76%, var(--w-color-black));
+        --cb-semantic-red-bg: color-mix(in srgb, var(--w-color-critical-200) 12%, transparent);
+        --cb-semantic-orange-fg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-200) 45%, var(--w-color-warning-100)) 66%, var(--w-color-black));
+        --cb-semantic-orange-bg: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-200) 45%, var(--w-color-warning-100)) 14%, transparent);
+        --cb-semantic-yellow-fg: color-mix(in srgb, var(--w-color-warning-100) 52%, var(--w-color-black));
+        --cb-semantic-yellow-bg: color-mix(in srgb, var(--w-color-warning-100) 22%, transparent);
+        --cb-semantic-green-fg: color-mix(in srgb, var(--w-color-positive-100) 82%, var(--w-color-black));
+        --cb-semantic-green-bg: color-mix(in srgb, var(--w-color-positive-100) 12%, transparent);
+        --cb-semantic-blue-fg: color-mix(in srgb, var(--w-color-info-125) 88%, var(--w-color-black));
+        --cb-semantic-blue-bg: color-mix(in srgb, var(--w-color-info-100) 12%, transparent);
+    }
+}
+
+/* 后台 Vditor 预览（.vditor-preview .vditor-reset）与即时渲染（.vditor-ir .vditor-reset）
+   复用共享 content-body.css 排版令牌标尺，消除前后台视觉漂移。 */
+.cb-vditor-editor .vditor-reset,
+.cb-vditor-editor .vditor-ir .vditor-reset,
+.cb-vditor-editor .vditor-preview .vditor-reset {
+    min-width: 0;
+    max-width: 100%;
+    color: var(--color-text);
+    background-color: var(--w-color-surface-page, var(--color-surface));
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.8;
+    word-break: normal;
+    overflow-wrap: break-word;
+}
+
+.cb-vditor-editor .vditor-reset p,
+.cb-vditor-editor .vditor-ir .vditor-reset p,
+.cb-vditor-editor .vditor-preview .vditor-reset p {
+    margin: 14px 0;
+    text-wrap: pretty;
+}
+
+.cb-vditor-editor .vditor-reset :is(h1, h2, h3, h4, h5, h6),
+.cb-vditor-editor .vditor-ir .vditor-reset :is(h1, h2, h3, h4, h5, h6),
+.cb-vditor-editor .vditor-preview .vditor-reset :is(h1, h2, h3, h4, h5, h6) {
+    color: var(--color-text);
+    font-weight: 700;
+    line-height: 1.35;
+    text-wrap: pretty;
+    overflow-wrap: anywhere;
+}
+
+.cb-vditor-editor .vditor-reset h1,
+.cb-vditor-editor .vditor-ir .vditor-reset h1,
+.cb-vditor-editor .vditor-preview .vditor-reset h1 {
+    font-family: var(--font-display);
+    font-size: 1.75rem;
+    line-height: 1.28;
+    margin: 34px 0 16px 0;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.cb-vditor-editor .vditor-reset h2,
+.cb-vditor-editor .vditor-ir .vditor-reset h2,
+.cb-vditor-editor .vditor-preview .vditor-reset h2 {
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+    line-height: 1.32;
+    margin: 32px 0 14px 0;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.cb-vditor-editor .vditor-reset h3,
+.cb-vditor-editor .vditor-ir .vditor-reset h3,
+.cb-vditor-editor .vditor-preview .vditor-reset h3 {
+    font-size: var(--text-heading);
+    margin: 24px 0 10px 0;
+}
+
+.cb-vditor-editor .vditor-reset h4,
+.cb-vditor-editor .vditor-ir .vditor-reset h4,
+.cb-vditor-editor .vditor-preview .vditor-reset h4 {
+    font-size: 1.08rem;
+    margin: 20px 0 8px 0;
+}
+
+.cb-vditor-editor .vditor-reset h5,
+.cb-vditor-editor .vditor-ir .vditor-reset h5,
+.cb-vditor-editor .vditor-preview .vditor-reset h5 {
+    font-size: 1rem;
+    margin: 18px 0 8px 0;
+    color: var(--color-text-secondary);
+}
+
+.cb-vditor-editor .vditor-reset h6,
+.cb-vditor-editor .vditor-ir .vditor-reset h6,
+.cb-vditor-editor .vditor-preview .vditor-reset h6 {
+    font-size: var(--text-body);
+    margin: 16px 0 6px 0;
+    color: var(--color-muted);
+}
+
+.cb-vditor-editor .vditor-reset blockquote,
+.cb-vditor-editor .vditor-ir .vditor-reset blockquote,
+.cb-vditor-editor .vditor-preview .vditor-reset blockquote {
+    margin: 18px 0;
+    padding: 12px 18px;
+    border-left: 4px solid var(--color-primary);
+    background-color: var(--color-surface-subtle);
+    color: var(--color-text-secondary);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.cb-vditor-editor .vditor-reset hr,
+.cb-vditor-editor .vditor-ir .vditor-reset hr,
+.cb-vditor-editor .vditor-preview .vditor-reset hr {
+    border: 0;
+    border-top: 1px solid var(--color-border);
+    margin: 24px 0;
+}
+
+.cb-vditor-editor .vditor-reset :is(ul, ol),
+.cb-vditor-editor .vditor-ir .vditor-reset :is(ul, ol),
+.cb-vditor-editor .vditor-preview .vditor-reset :is(ul, ol) {
+    margin: 12px 0;
+    padding-left: 1.65em;
+}
+
+.cb-vditor-editor .vditor-reset li + li,
+.cb-vditor-editor .vditor-ir .vditor-reset li + li,
+.cb-vditor-editor .vditor-preview .vditor-reset li + li {
+    margin-top: 5px;
+}
+
+.cb-vditor-editor .vditor-reset pre,
+.cb-vditor-editor .vditor-ir .vditor-reset pre,
+.cb-vditor-editor .vditor-preview .vditor-reset pre {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    line-height: 1.55;
+    border-radius: var(--radius-sm);
+    background-color: var(--code-bg);
+    color: var(--code-text);
+    border: 1px solid var(--code-border);
+}
+
+.cb-vditor-editor .vditor-reset :not(pre) > code,
+.cb-vditor-editor .vditor-ir .vditor-reset :not(pre) > code,
+.cb-vditor-editor .vditor-preview .vditor-reset :not(pre) > code {
+    font-family: var(--font-mono);
+    background-color: var(--color-surface-subtle);
+    color: var(--color-text);
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-size: 0.88em;
+    border: 1px solid var(--color-border);
+}
+
+.cb-vditor-editor .vditor-reset table,
+.cb-vditor-editor .vditor-ir .vditor-reset table,
+.cb-vditor-editor .vditor-preview .vditor-reset table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-body);
+    line-height: 1.55;
+    font-variant-numeric: tabular-nums;
+}
+
+.cb-vditor-editor .vditor-reset :is(table th, table td),
+.cb-vditor-editor .vditor-ir .vditor-reset :is(table th, table td),
+.cb-vditor-editor .vditor-preview .vditor-reset :is(table th, table td) {
+    padding: 10px 14px;
+    border: 1px solid var(--color-border);
+    color: var(--color-text);
+}
+
+.cb-vditor-editor .vditor-reset table thead th,
+.cb-vditor-editor .vditor-ir .vditor-reset table thead th,
+.cb-vditor-editor .vditor-preview .vditor-reset table thead th {
+    background-color: var(--table-head-bg);
+    color: var(--table-head-text);
+    font-weight: 600;
+}
+
+.cb-vditor-editor .vditor-reset table tbody tr:nth-child(even),
+.cb-vditor-editor .vditor-ir .vditor-reset table tbody tr:nth-child(even),
+.cb-vditor-editor .vditor-preview .vditor-reset table tbody tr:nth-child(even) {
+    background-color: var(--table-stripe-bg);
+}
+
+.cb-vditor-editor .vditor-reset a,
+.cb-vditor-editor .vditor-ir .vditor-reset a,
+.cb-vditor-editor .vditor-preview .vditor-reset a {
+    color: var(--color-link);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 42%, transparent);
+    text-underline-offset: 3px;
+    transition: color var(--dur-fast) var(--ease-out-smooth),
+        text-decoration-color var(--dur-fast) var(--ease-out-smooth);
+}
+
+.cb-vditor-editor .vditor-reset a:hover,
+.cb-vditor-editor .vditor-ir .vditor-reset a:hover,
+.cb-vditor-editor .vditor-preview .vditor-reset a:hover {
+    color: var(--color-link-hover);
+    text-decoration-color: currentColor;
+}
+
+.cb-vditor-editor .vditor-reset img,
+.cb-vditor-editor .vditor-ir .vditor-reset img,
+.cb-vditor-editor .vditor-preview .vditor-reset img {
+    max-width: 100%;
+    height: auto;
+    border-radius: var(--radius-sm);
+}
+
+/* Vditor 即时渲染（IR）无 .cb-markdown-body 外壳，严格映射五色语义类 */
+.cb-vditor-editor .vditor-reset :is(
+    .cb-semantic-red,
+    .cb-semantic-orange,
+    .cb-semantic-yellow,
+    .cb-semantic-green,
+    .cb-semantic-blue
+) {
+    padding: 0.06em 0.28em;
+    border-radius: 4px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+}
+
+.cb-vditor-editor .vditor-reset .cb-semantic-red {
+    color: var(--cb-semantic-red-fg);
+    background-color: var(--cb-semantic-red-bg);
+}
+
+.cb-vditor-editor .vditor-reset .cb-semantic-orange {
+    color: var(--cb-semantic-orange-fg);
+    background-color: var(--cb-semantic-orange-bg);
+}
+
+.cb-vditor-editor .vditor-reset .cb-semantic-yellow {
+    color: var(--cb-semantic-yellow-fg);
+    background-color: var(--cb-semantic-yellow-bg);
+}
+
+.cb-vditor-editor .vditor-reset .cb-semantic-green {
+    color: var(--cb-semantic-green-fg);
+    background-color: var(--cb-semantic-green-bg);
+}
+
+.cb-vditor-editor .vditor-reset .cb-semantic-blue {
+    color: var(--cb-semantic-blue-fg);
+    background-color: var(--cb-semantic-blue-bg);
+}
+
+/* Draftail 浮动工具栏语义色按钮高对比亮色提示（适配深色工具栏底色，严格作用域，零裸 hex，零 !important） */
+.Draftail-ToolbarButton[name="CB_SEMANTIC_RED"] {
+    --cb-toolbar-semantic: color-mix(in srgb, var(--w-color-critical-100) 54%, var(--w-color-white));
+    color: var(--cb-toolbar-semantic);
+}
+
+.Draftail-ToolbarButton[name="CB_SEMANTIC_ORANGE"] {
+    --cb-toolbar-semantic: color-mix(in srgb, color-mix(in srgb, var(--w-color-critical-100) 45%, var(--w-color-warning-100)) 64%, var(--w-color-white));
+    color: var(--cb-toolbar-semantic);
+}
+
+.Draftail-ToolbarButton[name="CB_SEMANTIC_YELLOW"] {
+    --cb-toolbar-semantic: color-mix(in srgb, var(--w-color-warning-100) 68%, var(--w-color-white));
+    color: var(--cb-toolbar-semantic);
+}
+
+.Draftail-ToolbarButton[name="CB_SEMANTIC_GREEN"] {
+    --cb-toolbar-semantic: color-mix(in srgb, var(--w-color-positive-100) 46%, var(--w-color-white));
+    color: var(--cb-toolbar-semantic);
+}
+
+.Draftail-ToolbarButton[name="CB_SEMANTIC_BLUE"] {
+    --cb-toolbar-semantic: color-mix(in srgb, var(--w-color-info-100) 44%, var(--w-color-white));
+    color: var(--cb-toolbar-semantic);
+}
+
+.Draftail-Toolbar .Draftail-ToolbarButton[name^="CB_SEMANTIC_"].Draftail-ToolbarButton--active,
+.Draftail-ToolbarButton[name^="CB_SEMANTIC_"].Draftail-ToolbarButton--active {
+    background-color: color-mix(in srgb, var(--cb-toolbar-semantic) 24%, transparent);
+    border-color: color-mix(in srgb, var(--cb-toolbar-semantic) 48%, transparent);
+    box-shadow: inset 0 -2px 0 currentColor;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .cb-vditor-editor .vditor-reset a,
+    .cb-vditor-editor .vditor-ir .vditor-reset a,
+    .cb-vditor-editor .vditor-preview .vditor-reset a {
+        transition: none;
+    }
+}

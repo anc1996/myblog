@@ -11,6 +11,7 @@ import re
 import nh3
 
 from content_blocks.embeds.providers import is_canonical_player_url, is_safe_embed_url
+from content_blocks.semantic_marks import SEMANTIC_MARK_CLASSES
 
 _SAFE_IMG_STYLE_DECL_RE = re.compile(
     r"^\s*((?:max-)?width)\s*:\s*(\d{1,4}(?:px|%)|auto)\s*$",
@@ -133,6 +134,16 @@ def _filter_attributes(
         return value if _GATEWAY_IMG_SRC_RE.match(value or "") else None
     if tag == "img" and attr == "data-full-src":
         return value if _GATEWAY_IMG_SRC_RE.match(value or "") else None
+    if tag == "span" and attr == "class":
+        # Preserve the established span class vocabulary (task boxes,
+        # Pygments tokens, badges, and other renderers). Only the new
+        # cb-semantic-* namespace is closed to its exact five-class whitelist.
+        kept = [
+            cls
+            for cls in (value or "").split()
+            if not cls.lower().startswith("cb-semantic-") or cls in SEMANTIC_MARK_CLASSES
+        ]
+        return " ".join(kept) if kept else None
     if tag == "p" and attr == "class":
         kept = [c for c in (value or "").split() if c in _SAFE_P_CLASSES]
         return " ".join(kept) if kept else None

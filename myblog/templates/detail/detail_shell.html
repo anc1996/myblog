@@ -12,6 +12,7 @@
 {% else %}
 {% include "content_blocks/includes/_block_assets_css.html" %}
 {% endif %}
+<link rel="stylesheet" type="text/css" href="{% static 'css/content-body.css' %}?v=20261230a">
 <link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261229b">
 {% if detail.has_series or detail.column_reading %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/series.css' %}?v=20261229b">{% endif %}
 {% if detail.author_card %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/author-card.css' %}?v=20261229a">{% endif %}

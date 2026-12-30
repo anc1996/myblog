@@ -24,7 +24,11 @@ from content_blocks.embeds import render_embed_wrapper_html
 from content_blocks.blocks.media import _resolve_asset_id
 from content_blocks.rendering.media_refs import extract_media_references
 from content_blocks.sanitizer import sanitize_html
+from content_blocks.semantic_marks import SEMANTIC_MARK_FEATURES
 
+# Keep this list unchanged for standalone RichTextField declarations. The
+# semantic marks are intentionally added only to CustomRichTextBlock below so
+# existing RichTextField feature contracts do not change unexpectedly.
 DEFAULT_RICH_TEXT_FEATURES = [
     "bold",
     "italic",
@@ -51,6 +55,7 @@ DEFAULT_RICH_TEXT_FEATURES = [
     "image",
     "embed",
 ]
+CUSTOM_RICH_TEXT_BLOCK_FEATURES = [*DEFAULT_RICH_TEXT_FEATURES, *SEMANTIC_MARK_FEATURES]
 
 _EMBED_TAG_RE = re.compile(r"<embed\b([^>]*?)/?>", re.IGNORECASE)
 _A_TAG_RE = re.compile(r"<a\b([^>]*?)>", re.IGNORECASE)
@@ -246,7 +251,7 @@ class CustomRichTextBlock(blocks.RichTextBlock):
     schema_version = 1
 
     def __init__(self, **kwargs):
-        features = kwargs.pop("features", list(DEFAULT_RICH_TEXT_FEATURES))
+        features = kwargs.pop("features", list(CUSTOM_RICH_TEXT_BLOCK_FEATURES))
         super().__init__(features=features, **kwargs)
 
     def validate_value(self, value: Any, context: Any = None) -> BlockValidationResult:
