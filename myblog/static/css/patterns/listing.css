@@ -2,10 +2,11 @@
    公共列表页模式样式（F3b 自 myblog.css 拆分）
    覆盖：栏目列表、子栏目导航、筛选栏、分页器、学习目录（study_toc）、
    资料索引（reference_index）、栏目页头 3 预设与长导读折叠。
-   仅由 6 个列表类顶层模板在 myblog.css 之后按需加载：
+   由 8 个复用公共列表/筛选/分页模式的顶层模板在 myblog.css 之后按需加载：
    blog_index_page / guide_index_page / portfolio_index_page /
-   detail_children_listing / timeline_page / tag_index_page。
-   首页、详情页、搜索页、作者页与 404 不加载本文件。
+   detail_children_listing / timeline_page / tag_index_page /
+   search / author_detail。
+   首页、正文详情页、作者目录大厅与 404 不加载本文件。
    ======================================================================== */
 
 .listing-header-title,

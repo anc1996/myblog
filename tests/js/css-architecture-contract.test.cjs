@@ -189,6 +189,33 @@ function discoverProjectCssFiles() {
     return files.sort();
 }
 
+function walkHtmlFiles(dir, out) {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+            if (SKIP_DIRS.has(entry.name)) continue;
+            walkHtmlFiles(path.join(dir, entry.name), out);
+        } else if (entry.isFile() && entry.name.endsWith(".html")) {
+            const rel = path.relative(PROJECT_ROOT, path.join(dir, entry.name)).replace(/\\/g, "/");
+            out.push(rel);
+        }
+    }
+}
+
+function discoverProjectHtmlFiles() {
+    const files = [];
+    walkHtmlFiles(path.join(PROJECT_ROOT, "myblog", "templates"), files);
+    const appsDir = path.join(PROJECT_ROOT, "myblog", "apps");
+    if (fs.existsSync(appsDir)) {
+        for (const entry of fs.readdirSync(appsDir, { withFileTypes: true })) {
+            if (entry.isDirectory() && !SKIP_DIRS.has(entry.name)) {
+                walkHtmlFiles(path.join(appsDir, entry.name, "templates"), files);
+            }
+        }
+    }
+    return files.sort();
+}
+
 function splitSelectorList(prelude) {
     const selectors = [];
     let current = "";
@@ -673,5 +700,53 @@ test("f. 后台 CSS 只读棘轮（仅防恶化，不触碰后台视觉）", () 
         violations,
         [],
         `后台 CSS 只读棘轮检查失败：\n${violations.join("\n")}`,
+    );
+});
+
+test("g. 复用公共列表/筛选/分页模式的前台顶层模板必须加载 css/patterns/listing.css", () => {
+    const LISTING_CSS_REF = "css/patterns/listing.css";
+    const LISTING_PATTERN_RE = /\blisting-search-group\b|\blisting-date-range\b|_listing_pagination\.html|_listing_filters\.html/;
+    const REQUIRED_SEARCH_PROTECTED = [
+        "myblog/apps/search/templates/search/search.html",
+        "myblog/apps/people/templates/people/author_detail.html",
+    ];
+
+    const htmlFiles = discoverProjectHtmlFiles();
+    const topLevelFrontendTemplates = htmlFiles.filter((rel) => {
+        const base = path.basename(rel);
+        if (base.startsWith("_")) return false;
+        if (rel.includes("/admin/") || rel.includes("/wagtailadmin/")) return false;
+        return true;
+    });
+
+    const matchedConsumers = [];
+    const violations = [];
+    for (const rel of topLevelFrontendTemplates) {
+        const content = readNormalized(rel);
+        if (!LISTING_PATTERN_RE.test(content)) continue;
+        matchedConsumers.push(rel);
+        if (!content.includes(LISTING_CSS_REF)) {
+            violations.push(`${rel}: 使用了公共列表筛选/分页模式，但未加载 ${LISTING_CSS_REF}`);
+        }
+    }
+
+    for (const protectedRel of REQUIRED_SEARCH_PROTECTED) {
+        assert.ok(
+            matchedConsumers.includes(protectedRel),
+            `受保护模板未被回归用例覆盖: ${protectedRel}`,
+        );
+        const content = readNormalized(protectedRel);
+        const listingIdx = content.indexOf(LISTING_CSS_REF);
+        const searchIdx = content.indexOf("css/pages/search.css");
+        assert.ok(
+            listingIdx !== -1 && (searchIdx === -1 || listingIdx < searchIdx),
+            `${protectedRel}: ${LISTING_CSS_REF} 必须在 css/pages/search.css 之前加载`,
+        );
+    }
+
+    assert.deepEqual(
+        violations,
+        [],
+        `公共列表模式 CSS 加载契约检查失败：\n${violations.join("\n")}`,
     );
 });
