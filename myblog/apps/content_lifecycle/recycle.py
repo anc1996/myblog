@@ -24,7 +24,11 @@ from wagtail.models import Page, Revision
 
 from content_lifecycle.models import RecycleBatch, RecycleEntry, guard_draft_trial_action
 from content_lifecycle.guard import content_mutation_guard
-from content_lifecycle.permissions import is_page_or_ancestor_recycled, user_is_restricted_author_for_page
+from content_lifecycle.permissions import (
+    disable_recycled_snapshot_for_request,
+    is_page_or_ancestor_recycled,
+    user_is_restricted_author_for_page,
+)
 from external_content.models import OutboxEvent
 
 logger = logging.getLogger(__name__)
@@ -58,6 +62,7 @@ class RecycleService:
         - entry (RecycleEntry): 对应每个页面的元数据快照（包含原父节点、原 slug、原兄弟排序等）。
         """
         requested_page = page
+        disable_recycled_snapshot_for_request()
         with content_mutation_guard(timeout_seconds=3):
             page = Page.objects.select_for_update().get(id=page.id).specific
             if is_page_or_ancestor_recycled(page):
@@ -320,6 +325,7 @@ class RecycleService:
         """
         slug_overrides = slug_overrides or {}
 
+        disable_recycled_snapshot_for_request()
         with content_mutation_guard(timeout_seconds=3):
             try:
                 batch = RecycleBatch.objects.select_for_update().get(batch_id=batch_id)
@@ -577,6 +583,7 @@ class RecycleService:
            物理清空外部 MongoDB 中的所有不可变正文快照，并级联清理媒体引用表；
         4. 本地数据库硬删除：调用 Wagtail 原生 node.delete(allow_physical_purge=True) 执行物理抹除。
         """
+        disable_recycled_snapshot_for_request()
         with content_mutation_guard(timeout_seconds=3):
             if not system_authorized:
                 if (

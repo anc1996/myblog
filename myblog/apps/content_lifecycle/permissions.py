@@ -9,10 +9,15 @@
 4. 回收批次视图 (RecycleBatchViewSet) 同步实施只读列表与超管专属物理清库 (Purge)。
 """
 
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from functools import lru_cache
+
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
+from django.db import connection
 from django.db.models import Q
 from wagtail import VERSION as WAGTAIL_VERSION
 from wagtail.models import (
@@ -78,14 +83,63 @@ def get_author_allow_own_child_content_type_ids() -> list[int]:
     return [ct.id for ct in ct_map.values()]
 
 
-def _get_recycled_page_ids() -> set[int]:
+@dataclass
+class _RecycledSnapshot:
+    """只读 HTTP 请求内的回收站状态懒加载快照（写入口或事务内自动旁路）。"""
+
+    disabled: bool = False
+    recycled_ids: frozenset[int] | None = None
+    path_prefixes: tuple[str, ...] | None = None
+
+
+_recycled_snapshot_var: ContextVar[_RecycledSnapshot | None] = ContextVar(
+    "content_lifecycle_recycled_snapshot",
+    default=None,
+)
+
+
+def begin_recycled_snapshot() -> Token:
+    return _recycled_snapshot_var.set(_RecycledSnapshot())
+
+
+def end_recycled_snapshot(token: Token) -> None:
+    _recycled_snapshot_var.reset(token)
+
+
+def disable_recycled_snapshot_for_request() -> None:
+    """一旦进入回收/恢复/清理等写操作，在本请求剩余生命周期内永久关闭快照。"""
+    snap = _recycled_snapshot_var.get()
+    if snap is not None:
+        snap.disabled = True
+        snap.recycled_ids = None
+        snap.path_prefixes = None
+
+
+def _active_recycled_snapshot() -> _RecycledSnapshot | None:
+    # 每次调用都实时检查 in_atomic_block，确保中途进入事务或锁内复核时回退直查数据库。
+    if connection.in_atomic_block:
+        return None
+    snap = _recycled_snapshot_var.get()
+    if snap is None or snap.disabled:
+        return None
+    return snap
+
+
+def _get_recycled_page_ids() -> frozenset[int]:
+    snap = _active_recycled_snapshot()
+    if snap is not None and snap.recycled_ids is not None:
+        return snap.recycled_ids
     from content_lifecycle.models import RecycleEntry
 
-    return set(
+    ids = frozenset(
         RecycleEntry.objects.filter(status__in=["recycled", "restoring"]).values_list("page_id", flat=True)
     )
+    if snap is not None:
+        snap.recycled_ids = ids
+    return ids
 
 
+@lru_cache(maxsize=1)
 def _get_recycled_flag_page_models() -> tuple[type[Page], ...]:
     """动态收集全站定义了 is_recycled 数据库字段的具体 Page 子类（零单页面硬编码）。"""
     models_list = []
@@ -104,6 +158,9 @@ def _get_recycled_path_prefixes() -> tuple[str, ...]:
     获取所有已回收节点的 treebeard path 去重最短前缀集合：
     同时覆盖 RecycleEntry(status in recycled/restoring) 与具体页面模型自身的 is_recycled=True 标志。
     """
+    snap = _active_recycled_snapshot()
+    if snap is not None and snap.path_prefixes is not None:
+        return snap.path_prefixes
     raw_path_set: set[str] = set()
     recycled_ids = _get_recycled_page_ids()
     if recycled_ids:
@@ -111,13 +168,19 @@ def _get_recycled_path_prefixes() -> tuple[str, ...]:
     for model in _get_recycled_flag_page_models():
         raw_path_set.update(p for p in model.objects.filter(is_recycled=True).values_list("path", flat=True) if p)
     if not raw_path_set:
-        return ()
+        result: tuple[str, ...] = ()
+        if snap is not None:
+            snap.path_prefixes = result
+        return result
     raw_paths = sorted(raw_path_set, key=len)
     shortest: list[str] = []
     for path in raw_paths:
         if not any(path.startswith(prefix) for prefix in shortest):
             shortest.append(path)
-    return tuple(shortest)
+    result = tuple(shortest)
+    if snap is not None:
+        snap.path_prefixes = result
+    return result
 
 
 def _exclude_recycled_subtrees_q(recycled_paths: tuple[str, ...] | None = None) -> Q:
@@ -457,6 +520,8 @@ class OwnershipPagePermissionTester(PagePermissionTester):
             if specific_obj is not self.page and getattr(specific_obj, "is_recycled", False):
                 return True
         if self.page.pk:
+            if _active_recycled_snapshot() is not None:
+                return self.page.pk in _get_recycled_page_ids()
             from content_lifecycle.models import RecycleEntry
 
             return RecycleEntry.objects.filter(
