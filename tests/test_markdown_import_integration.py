@@ -683,3 +683,116 @@ class MarkdownImportIntegrationTests(TestCase):
         tpl_resp = c.get("/api/markdown-import/ai/templates/", **auth)
         self.assertEqual(tpl_resp.status_code, 200)
         self.assertIn("templates", tpl_resp.json())
+
+    def test_explicit_author_ids_binding_and_permission_guard(self):
+        """非受限超级用户可通过 edits.author_ids 绑定多个署名人物；受限作者与无效/匿名 ID 均被拒绝。"""
+        target_p1 = Person.objects.create(name="作者甲")
+        target_p2 = Person.objects.create(name="作者乙")
+        anon, _ = Person.objects.get_or_create(
+            slug="anonymous",
+            defaults={"name": "佚名", "is_system_anonymous": True},
+        )
+
+        # 1. 受限作者禁止指定他人署名
+        author_token = self._exchange_author_token()
+        c = Client()
+        auth_user = {"HTTP_AUTHORIZATION": f"Bearer {author_token}"}
+        md_text = "---\ntitle: 作者越权测试\ndate: 2026-12-01\n---\n\n正文内容。\n"
+        r_denied = c.post(
+            "/api/markdown-import/preflight/",
+            data=json.dumps(
+                {
+                    "type_key": "blog_page",
+                    "parent_id": self.blog_idx.id,
+                    "source_name": "a.md",
+                    "markdown": md_text,
+                    "edits": {"author_ids": [target_p1.id]},
+                }
+            ),
+            content_type="application/json",
+            **auth_user,
+        )
+        self.assertEqual(r_denied.status_code, 403, r_denied.content)
+        self.assertEqual(r_denied.json()["code"], "author_binding_forbidden")
+
+        # 2. 超级用户兑换令牌：匿名与不存在 ID 被 422 拦截
+        admin = User.objects.create_superuser("md_super_authors", "super_authors@example.com", "PassWord12345!")
+        _, raw_code = issue_pair_code(user=admin, site=self.site)
+        r_ex = c.post(
+            "/api/markdown-import/pair/exchange/",
+            data=json.dumps({"pair_code": raw_code}),
+            content_type="application/json",
+        )
+        self.assertEqual(r_ex.status_code, 200, r_ex.content)
+        auth_admin = {"HTTP_AUTHORIZATION": f"Bearer {r_ex.json()['token']}"}
+
+        for bad_ids in ([anon.id], [999999], [True], "not-a-list"):
+            r_bad = c.post(
+                "/api/markdown-import/preflight/",
+                data=json.dumps(
+                    {
+                        "type_key": "blog_page",
+                        "parent_id": self.blog_idx.id,
+                        "source_name": "bad.md",
+                        "markdown": md_text,
+                        "edits": {"author_ids": bad_ids},
+                    }
+                ),
+                content_type="application/json",
+                **auth_admin,
+            )
+            self.assertEqual(r_bad.status_code, 422, f"bad_ids={bad_ids} resp={r_bad.content}")
+            self.assertEqual(r_bad.json()["code"], "invalid_author_ids")
+
+        # 3. 合法多作者去重按序绑定，同时校验 preflight 返回、数据库与最新 Revision 快照
+        edits = {"author_ids": [target_p2.id, target_p1.id, target_p2.id]}
+        r_pre = c.post(
+            "/api/markdown-import/preflight/",
+            data=json.dumps(
+                {
+                    "type_key": "blog_page",
+                    "parent_id": self.blog_idx.id,
+                    "source_name": "multi_author.md",
+                    "markdown": md_text,
+                    "edits": edits,
+                }
+            ),
+            content_type="application/json",
+            **auth_admin,
+        )
+        self.assertEqual(r_pre.status_code, 200, r_pre.content)
+        pre = r_pre.json()
+        self.assertEqual(pre["normalized_metadata"]["author_ids"], [target_p2.id, target_p1.id])
+        self.assertEqual(pre["normalized_metadata"]["author_names"], ["作者乙", "作者甲"])
+
+        r_job = c.post(
+            "/api/markdown-import/jobs/",
+            data=json.dumps(
+                {
+                    "plan_token": pre["plan_token"],
+                    "type_key": "blog_page",
+                    "parent_id": self.blog_idx.id,
+                    "source_name": "multi_author.md",
+                    "markdown": md_text,
+                    "edits": edits,
+                }
+            ),
+            content_type="application/json",
+            HTTP_IDEMPOTENCY_KEY="idem-explicit-authors-001",
+            **auth_admin,
+        )
+        self.assertEqual(r_job.status_code, 201, r_job.content)
+        job_id = r_job.json()["job_id"]
+
+        r_commit = c.post(f"/api/markdown-import/jobs/{job_id}/commit/", **auth_admin)
+        self.assertEqual(r_commit.status_code, 200, r_commit.content)
+        page = BlogPage.objects.get(id=r_commit.json()["page_id"])
+        self.assertEqual(
+            list(page.authors.order_by("sort_order").values_list("person_id", "role")),
+            [(target_p2.id, "primary_author"), (target_p1.id, "primary_author")],
+        )
+        rev_obj = page.latest_revision.as_object()
+        self.assertEqual(
+            [a.person_id for a in rev_obj.authors.all()],
+            [target_p2.id, target_p1.id],
+        )

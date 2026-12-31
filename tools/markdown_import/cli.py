@@ -75,6 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     p_imp.add_argument("--ai-instruction", default="", help="传递给 AI 的补充生成要求（最多 300 字）")
     p_imp.add_argument("--cover", help="普通导入可覆盖封面；html-embed 试导请在 Front Matter 设置 cover")
     p_imp.add_argument("--allow-new-tags", action="store_true", help="允许创建站内词库尚无的新标签")
+    p_imp.add_argument(
+        "--author-id",
+        type=int,
+        action="append",
+        dest="author_ids",
+        help="可选：绑定站内公开人物/作者 ID（可重复传参；仅超管/编辑等非受限角色可用）",
+    )
     p_imp.add_argument("--allow-insecure-http", action="store_true", help="仅内网开发测试允许非本机 HTTP")
     p_imp.add_argument(
         "--allow-html-embeds", action="store_true",
@@ -110,6 +117,8 @@ def main(argv: list[str] | None = None) -> int:
                 return _cli_error("--allow-html-embeds 不可与 --ai 或 AI 参数同用。")
             if args.cover is not None:
                 return _cli_error("html-embed 试导不接受 --cover；请在 Markdown 的 Front Matter 中用 cover 指定资料目录内的相对图片路径。")
+            if args.author_ids:
+                return _cli_error("--allow-html-embeds 不可与 --author-id 同用。")
             if not _is_html_development_url(args.url):
                 return _cli_error("请通过 --url 指定内网开发站的私网 IPv4 地址和端口。")
         try:
@@ -130,6 +139,8 @@ def main(argv: list[str] | None = None) -> int:
         edits: dict[str, object] = {}
         if args.allow_new_tags:
             edits["allow_new_tags"] = True
+        if args.author_ids:
+            edits["author_ids"] = args.author_ids
         if scanned.cover_asset_key:
             edits["cover"] = scanned.cover_asset_key
         if args.ai:

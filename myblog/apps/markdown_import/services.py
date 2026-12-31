@@ -48,6 +48,7 @@ from external_content.models import OperationResult
 from external_content.store import MongoContentStore
 from media_library.forms import ProtectedDocumentForm
 from media_library.models import CustomDocument, CustomImage, VisibilityChoices
+from people.models import Person
 
 from .auth import sign_plan_token, verify_plan_token
 from .contracts import DraftSpec, ImportIssue
@@ -81,6 +82,7 @@ MAX_MARKDOWN_BYTES = 4 * 1024 * 1024
 MAX_ASSETS_PER_JOB = 50
 MAX_HTML_EMBED_IMAGES = 160
 MAX_TOTAL_ASSETS_BYTES = 300 * 1024 * 1024
+MAX_AUTHORS_PER_IMPORT = 20
 _RASTER_EXTENSIONS = {"avif", "bmp", "gif", "jpeg", "jpg", "png", "webp"}
 JOB_TTL_HOURS = 24
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -101,6 +103,108 @@ def _parse_parent_id(value: object) -> int:
     if type(value) is not int or not 0 < value <= _MAX_PAGE_ID:
         raise ImportServiceError("invalid_parent_id", "目标父栏目 ID 必须是有效的正整数。", status=422)
     return value
+
+
+def _resolve_explicit_author_ids(
+    *,
+    actor,
+    parent_page: Page,
+    target_model: type[Any],
+    edits: dict[str, Any],
+) -> tuple[list[int], list[str]]:
+    """
+    校验并解析 edits['author_ids'] 指定的站内公开人物 ID（零页面硬编码，兼容任何带 authors->Person 的页面模型）。
+    权限边界：受限作者不可指定他人署名，仍仅由系统自动绑定本人已关联名片。
+    """
+    if "author_ids" not in edits or edits.get("author_ids") is None:
+        return [], []
+    raw = edits.get("author_ids")
+    if not isinstance(raw, (list, tuple)):
+        raise ImportServiceError("invalid_author_ids", "作者 ID 列表必须是整数数组。", status=422)
+    if len(raw) == 0:
+        return [], []
+    if len(raw) > MAX_AUTHORS_PER_IMPORT:
+        raise ImportServiceError(
+            "invalid_author_ids",
+            f"单篇最多指定 {MAX_AUTHORS_PER_IMPORT} 位作者。",
+            status=422,
+        )
+    ordered_ids: list[int] = []
+    seen: set[int] = set()
+    for item in raw:
+        if type(item) is not int or not 0 < item <= _MAX_PAGE_ID:
+            raise ImportServiceError("invalid_author_ids", "作者 ID 必须是有效的正整数。", status=422)
+        if item not in seen:
+            seen.add(item)
+            ordered_ids.append(item)
+
+    from content_lifecycle.permissions import user_is_restricted_author_for_page
+
+    if user_is_restricted_author_for_page(actor, parent_page):
+        raise ImportServiceError(
+            "author_binding_forbidden",
+            "受限作者不可手动指定他人署名，系统会自动绑定本人名片。",
+            status=403,
+        )
+
+    rel_descriptor = getattr(target_model, "authors", None)
+    rel_model = getattr(getattr(rel_descriptor, "rel", None), "related_model", None)
+    person_field = None
+    if rel_model is not None:
+        try:
+            person_field = rel_model._meta.get_field("person")
+        except Exception:
+            person_field = None
+    if person_field is None or getattr(person_field, "related_model", None) is not Person:
+        raise ImportServiceError("authors_unsupported", "目标页面类型不支持作者署名绑定。", status=422)
+
+    persons_by_id = {
+        p.pk: p
+        for p in Person.objects.filter(pk__in=ordered_ids, is_system_anonymous=False).only("id", "name")
+    }
+    missing = [pid for pid in ordered_ids if pid not in persons_by_id]
+    if missing:
+        raise ImportServiceError(
+            "invalid_author_ids",
+            f"以下作者人物 ID 不存在或不可选：{', '.join(str(pid) for pid in missing)}",
+            status=422,
+        )
+    return ordered_ids, [persons_by_id[pid].name for pid in ordered_ids]
+
+
+def _bind_explicit_authors(page: Any, author_ids: list[int]) -> bool:
+    """按指定顺序向页面 authors 关系写入署名人物；交由后续 save/save_revision 统一落库。"""
+    if not author_ids:
+        return False
+    rel_descriptor = getattr(type(page), "authors", None)
+    rel_model = getattr(getattr(rel_descriptor, "rel", None), "related_model", None)
+    if rel_model is None:
+        raise ImportServiceError("authors_unsupported", "目标页面类型不支持作者署名绑定。", status=422)
+    persons_by_id = {
+        p.pk: p
+        for p in Person.objects.filter(pk__in=author_ids, is_system_anonymous=False)
+    }
+    missing = [pid for pid in author_ids if pid not in persons_by_id]
+    if missing:
+        raise ImportServiceError(
+            "invalid_author_ids",
+            f"以下作者人物 ID 已失效或不可选：{', '.join(str(pid) for pid in missing)}",
+            status=422,
+        )
+    role_kwargs: dict[str, Any] = {}
+    try:
+        role_field = rel_model._meta.get_field("role")
+        if role_field.choices:
+            role_kwargs["role"] = "primary_author"
+        elif getattr(role_field, "default", None):
+            role_kwargs["role"] = role_field.default
+        else:
+            role_kwargs["role"] = "core_dev"
+    except Exception:
+        pass
+    for sort_idx, pid in enumerate(author_ids):
+        page.authors.add(rel_model(person=persons_by_id[pid], sort_order=sort_idx, **role_kwargs))
+    return True
 
 
 def _validate_declared_assets(declared_assets: list[dict[str, Any]]) -> int:
@@ -533,6 +637,12 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
     source_name = str(data.get("source_name") or "untitled.md").strip() or "untitled.md"
     raw_markdown = str(data.get("markdown") or "")
     edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
+    explicit_author_ids, explicit_author_names = _resolve_explicit_author_ids(
+        actor=actor,
+        parent_page=parent_page,
+        target_model=target_model,
+        edits=edits,
+    )
     html_embeds = _prepare_html_embeds(
         actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=data,
     )
@@ -630,6 +740,11 @@ def build_preflight_payload(*, actor, site: Site, data: dict[str, Any]) -> dict[
             "summary_text": draft_spec.summary_text,
             "tags": list(draft_spec.tags),
             "extra_fields": draft_spec.extra_fields,
+            **(
+                {"author_ids": explicit_author_ids, "author_names": explicit_author_names}
+                if explicit_author_ids
+                else {}
+            ),
         },
         "block_summary": {
             "total_blocks": len(draft_spec.stream_blocks),
@@ -670,7 +785,13 @@ def create_or_get_import_job(*, actor, site: Site, data: dict[str, Any], idempot
     raw_markdown = str(data.get("markdown") or "")
     edits = data.get("edits") if isinstance(data.get("edits"), dict) else {}
     target_model = resolve_model_from_label(adapter.model_label)
-    validate_import_target_parent(actor, parent_id, target_model, site)
+    parent_page = validate_import_target_parent(actor, parent_id, target_model, site)
+    _resolve_explicit_author_ids(
+        actor=actor,
+        parent_page=parent_page,
+        target_model=target_model,
+        edits=edits,
+    )
     html_embeds = _prepare_html_embeds(
         actor=actor, adapter=adapter, raw_markdown=raw_markdown, data=data,
     )
@@ -1220,6 +1341,12 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
                 _reject_duplicate_production_draft(parent_page, production_scope)
             else:
                 parent_page = validate_import_target_parent(actor, locked_job.parent_page_id, target_model, site)
+            explicit_author_ids, _ = _resolve_explicit_author_ids(
+                actor=actor,
+                parent_page=parent_page,
+                target_model=target_model,
+                edits=payload.get("edits") or {},
+            )
             if html_embeds:
                 _check_asset_upload_status(locked_job)
             resolved_objs_in_lock, current_replacements = _resolve_job_media_objects(
@@ -1249,10 +1376,12 @@ def commit_import_job(*, actor, site: Site, job_id: uuid.UUID) -> dict[str, Any]
                 # add_child() saves the model before save_revision() can bind its user.
                 with page.interactive_html_write_as(actor) if html_embeds else nullcontext():
                     parent_page.add_child(instance=page)
-                    # 受限作者预填绑定名片；超管/主编导入保留空署名。
+                    # 显式作者绑定优先（仅非受限角色允许）；否则受限作者自动绑定本人名片，超管/主编默认留空。
                     from content_lifecycle.permissions import user_is_restricted_author_for_page
                     bound_person = False
-                    if user_is_restricted_author_for_page(actor, parent_page):
+                    if explicit_author_ids:
+                        bound_person = _bind_explicit_authors(page, explicit_author_ids)
+                    elif user_is_restricted_author_for_page(actor, parent_page):
                         bound_person = bind_linked_person_for_page_owner(page)
                     has_tags = bool(draft_spec.tags and hasattr(page, "tags"))
                     if has_tags:
