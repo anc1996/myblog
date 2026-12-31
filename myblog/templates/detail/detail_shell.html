@@ -13,7 +13,7 @@
 {% include "content_blocks/includes/_block_assets_css.html" %}
 {% endif %}
 <link rel="stylesheet" type="text/css" href="{% static 'css/content-body.css' %}?v=20261230a">
-<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261229b">
+<link rel="stylesheet" type="text/css" href="{% static 'css/detail-layout.css' %}?v=20261231b">
 {% if detail.has_series or detail.column_reading %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/series.css' %}?v=20261231a">{% endif %}
 {% if detail.author_card %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail/author-card.css' %}?v=20261229a">{% endif %}
 {% if detail.has_study_candidates is not False %}<link rel="stylesheet" type="text/css" href="{% static 'css/detail-study.css' %}?v=20261217a">{% endif %}
@@ -479,6 +479,9 @@
 <script type="text/javascript" src="{% static 'js/detail-study.js' %}?v=20261217a" defer></script>
 {% endif %}
 <script type="text/javascript" src="{% static 'js/detail-reading.js' %}?v=20261229d" defer></script>
+{% if detail.body_stats.ready and detail.body_stats.total_units > 0 %}
+<script type="text/javascript" src="{% static 'js/detail-word-count.js' %}?v=20261231b" defer></script>
+{% endif %}
 <script type="text/javascript" src="{% static 'analytics/js/article-rating.js' %}?v=20261123a" defer></script>
 {% block detail_extra_js %}{% endblock %}
 {% endblock %}

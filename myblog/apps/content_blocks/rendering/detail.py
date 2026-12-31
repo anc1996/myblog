@@ -54,6 +54,72 @@ _VOID_TAGS = {
     "link", "meta", "param", "source", "track", "wbr",
 }
 
+# 正文阅读字数统计（word-count-v1），与前端 detail-word-count.js 严格保持同一口径。
+WORD_COUNT_VERSION = "word-count-v1"
+_WORD_UNIT_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[A-Za-z0-9_]+")
+_WC_EXCLUDED_TAGS = {
+    "pre", "script", "style", "svg", "noscript",
+    "template", "button", "select", "option", "textarea",
+}
+_WC_EXCLUDED_CLASSES = {
+    "cb-mermaid-header",
+    "cb-mermaid-source-wrapper",
+    "cb-mermaid-status",
+    "cb-mermaid-viewport",
+    "cb-table-toolbar",
+    "cb-table-source-pane",
+    "cb-table-copy-btn",
+    "cb-table-split-btn",
+    "code-header",
+    "code-body",
+    "step-code-container",
+    "cb-cell-code",
+    "katex-mathml",
+}
+_WC_MATH_CLASSES = {
+    "cb-math",
+    "cb-math-inline",
+    "cb-math-display",
+    "cb-math-block",
+}
+_WC_BLOCK_BOUNDARY_TAGS = {
+    "address", "article", "aside", "blockquote", "br", "caption",
+    "dd", "details", "dialog", "div", "dl", "dt", "figcaption",
+    "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+    "header", "hr", "li", "main", "nav", "ol", "p", "pre",
+    "section", "summary", "table", "tbody", "td", "tfoot", "th",
+    "thead", "tr", "ul",
+}
+
+
+def count_reading_units(text: str) -> int:
+    """按 word-count-v1 口径统计文本阅读单位：单汉字=1，连续英文/数字/下划线词=1，标点空白=0。"""
+    if not text:
+        return 0
+    return len(_WORD_UNIT_RE.findall(text))
+
+
+def _make_body_stats(total_units: int, *, ready: bool = True) -> dict[str, Any]:
+    safe_units = max(0, int(total_units)) if ready else 0
+    return {
+        "ready": bool(ready),
+        "total_units": safe_units,
+        "total_display": f"{safe_units:,}",
+        "version": WORD_COUNT_VERSION,
+    }
+
+
+def _is_valid_cached_body_stats(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and value.get("version") == WORD_COUNT_VERSION
+        and isinstance(value.get("ready"), bool)
+        and isinstance(value.get("total_units"), int)
+        and not isinstance(value.get("total_units"), bool)
+        and value.get("total_units", -1) >= 0
+        and isinstance(value.get("total_display"), str)
+    )
+
 
 def _parse_attrs_dict(attrs: list[tuple[str, str | None]]) -> dict[str, str]:
     out: dict[str, str] = {}
@@ -113,6 +179,13 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
         # 元素栈跟踪跳过区域: tuple[tag, skip_flag]
         self._stack: list[tuple[str, bool]] = []
         self._skip_depth = 0
+
+        # 独立于 TOC 跳过栈的正文阅读字数状态（保留行内 <code> 与提示/折叠正文）
+        self._wc_stack: list[tuple[str, bool, bool]] = []  # tuple[tag, is_skip, is_math]
+        self._wc_skip_depth = 0
+        self._wc_math_depth = 0
+        self._wc_text_parts: list[str] = []
+        self._wc_math_count = 0
 
         # 当前正在采集的标题状态
         self._active_heading: dict[str, Any] | None = None
@@ -190,6 +263,21 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
             if is_skip_node:
                 self._skip_depth += 1
 
+        aria_hidden = str(attr_map.get("aria-hidden", "")).strip().lower() == "true"
+        wc_is_skip = aria_hidden or (ltag in _WC_EXCLUDED_TAGS) or bool(classes & _WC_EXCLUDED_CLASSES)
+        wc_is_math = bool(classes & _WC_MATH_CLASSES)
+        if ltag in _WC_BLOCK_BOUNDARY_TAGS and self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(" ")
+        # 最外层公式容器计 1 个阅读单位并跳过内部 LaTeX 源码，避免嵌套重复计数。
+        if wc_is_math and self._wc_skip_depth == 0 and self._wc_math_depth == 0 and not wc_is_skip:
+            self._wc_math_count += 1
+        if ltag not in _VOID_TAGS:
+            self._wc_stack.append((ltag, wc_is_skip, wc_is_math))
+            if wc_is_skip:
+                self._wc_skip_depth += 1
+            if wc_is_math:
+                self._wc_math_depth += 1
+
         if self._active_heading is not None:
             self._active_heading["inner_parts"].append(_format_start_tag(tag, attrs))
             return
@@ -207,11 +295,33 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
         self.parts.append(_format_start_tag(tag, attrs))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ltag = tag.lower()
+        attr_map = _parse_attrs_dict(attrs)
+        classes = set(attr_map.get("class", "").split())
+        aria_hidden = str(attr_map.get("aria-hidden", "")).strip().lower() == "true"
+        wc_is_skip = aria_hidden or (ltag in _WC_EXCLUDED_TAGS) or bool(classes & _WC_EXCLUDED_CLASSES)
+        if ltag in _WC_BLOCK_BOUNDARY_TAGS and self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(" ")
+        elif (classes & _WC_MATH_CLASSES) and self._wc_skip_depth == 0 and self._wc_math_depth == 0 and not wc_is_skip:
+            self._wc_math_count += 1
         tag_str = _format_start_tag(tag, attrs, self_closing=True)
         if self._active_heading is not None:
             self._active_heading["inner_parts"].append(tag_str)
         else:
             self.parts.append(tag_str)
+
+    def _pop_wc_stack(self, ltag: str) -> None:
+        if ltag in _WC_BLOCK_BOUNDARY_TAGS and self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(" ")
+        for idx in range(len(self._wc_stack) - 1, -1, -1):
+            st_tag, st_skip, st_math = self._wc_stack[idx]
+            if st_tag == ltag:
+                self._wc_stack.pop(idx)
+                if st_skip and self._wc_skip_depth > 0:
+                    self._wc_skip_depth -= 1
+                if st_math and self._wc_math_depth > 0:
+                    self._wc_math_depth -= 1
+                break
 
     def handle_endtag(self, tag: str) -> None:
         ltag = tag.lower()
@@ -228,6 +338,7 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
                     if st_skip and self._skip_depth > 0:
                         self._skip_depth -= 1
                     break
+            self._pop_wc_stack(ltag)
             return
 
         for idx in range(len(self._stack) - 1, -1, -1):
@@ -237,10 +348,13 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
                 if st_skip and self._skip_depth > 0:
                     self._skip_depth -= 1
                 break
+        self._pop_wc_stack(ltag)
 
         self.parts.append(f"</{tag}>")
 
     def handle_data(self, data: str) -> None:
+        if self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(data)
         if self._active_heading is not None:
             self._active_heading["inner_parts"].append(data)
             self._active_heading["text_parts"].append(data)
@@ -249,6 +363,8 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
 
     def handle_entityref(self, name: str) -> None:
         ref = f"&{name};"
+        if self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(html.unescape(ref))
         if self._active_heading is not None:
             self._active_heading["inner_parts"].append(ref)
             self._active_heading["text_parts"].append(ref)
@@ -257,6 +373,8 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
 
     def handle_charref(self, name: str) -> None:
         ref = f"&#{name};"
+        if self._wc_skip_depth == 0 and self._wc_math_depth == 0:
+            self._wc_text_parts.append(html.unescape(ref))
         if self._active_heading is not None:
             self._active_heading["inner_parts"].append(ref)
             self._active_heading["text_parts"].append(ref)
@@ -275,6 +393,11 @@ class _SinglePassTocHTMLRewriter(HTMLParser):
         if self._active_heading is not None:
             self._flush_heading()
         return "".join(self.parts)
+
+    @property
+    def word_count(self) -> int:
+        text = "".join(self._wc_text_parts)
+        return count_reading_units(text) + self._wc_math_count
 
 
 def _resolve_tag_index_page(request: Any = None, page: Any = None):
@@ -688,7 +811,7 @@ def _detail_render_cache_key(
                 ",".join(mongo_versions),
                 str(getattr(site, "id", "") or ""),
                 public_token,
-                "detail-render-v4",
+                "detail-render-v5",
                 theme,
                 mode,
             )
@@ -769,13 +892,21 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         else None
     )
     cached_body = cache.get(body_cache_key) if body_cache_key else None
-    if isinstance(cached_body, dict) and "html" in cached_body and "toc_items" in cached_body:
+    body_stats = _make_body_stats(0, ready=False)
+    if (
+        isinstance(cached_body, dict)
+        and "html" in cached_body
+        and "toc_items" in cached_body
+        and _is_valid_cached_body_stats(cached_body.get("body_stats"))
+    ):
         rendered_blocks = [str(cached_body["html"])]
         toc_items = list(cached_body["toc_items"])
+        body_stats = dict(cached_body["body_stats"])
 
     from media_library.storage import has_private_media_prefix
 
     render_failed = False
+    total_word_units = 0
     if not rendered_blocks:
         image_ids = set()
         loaded_private_images = {}
@@ -831,6 +962,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
             rewriter.close()
             rewritten_html = rewriter.render()
             toc_items.extend(rewriter.toc_items)
+            total_word_units += rewriter.word_count
 
             rendered_blocks.append(
                 f'<div class="cb-block-root" data-cb-block="{html.escape(block_type, quote=True)}" '
@@ -839,10 +971,13 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         if render_failed:
             asset_capabilities = None
             body_cache_key = None
+            body_stats = _make_body_stats(0, ready=False)
+        else:
+            body_stats = _make_body_stats(total_word_units, ready=True)
         if body_cache_key:
             cache.set(
                 body_cache_key,
-                {"html": "".join(rendered_blocks), "toc_items": toc_items},
+                {"html": "".join(rendered_blocks), "toc_items": toc_items, "body_stats": body_stats},
                 timeout=300,
             )
 
@@ -907,7 +1042,14 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
     series = nav_data["series"]
     column_reading = _build_column_reading(nav_data) if is_anonymous_fallback else None
     recommendations = nav_data["recommendations"] if announcement is None and not is_anonymous_fallback else []
-    has_right_sidebar = bool(author_card or column_reading or tag_links or announcement or recommendations)
+    has_right_sidebar = bool(
+        author_card
+        or column_reading
+        or tag_links
+        or announcement
+        or recommendations
+        or (body_stats["ready"] and body_stats["total_units"] > 0)
+    )
 
     # 直接公开下级内容计数与 ?view=children 入口（仅公开、非预览、非别名、无访问限制树展示）
     direct_child_count = 0
@@ -999,6 +1141,7 @@ def build_detail_presentation(page: Any, request: Any = None, *, body_field: str
         "toc_items": toc_items,
         "toc_tree": toc_tree,
         "has_toc": bool(toc_items),
+        "body_stats": body_stats,
         "has_series": series is not None,
         "has_left_sidebar": bool(toc_items) or series is not None,
         "series": series,

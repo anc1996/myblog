@@ -317,8 +317,11 @@ class DetailShellAndTocTests(TestCase):
                     self.assertContains(response, "标记本篇已读")
                     self.assertNotContains(response, "已学")
                 elif not has_toc:
-                    self.assertFalse(detail["has_right_sidebar"])
-                    self.assertNotContains(response, 'id="detail-right-aside"')
+                    # 非空正文现在会展示右栏「本文统计」卡片，但仍不得误渲染同栏阅读。
+                    self.assertTrue(detail["has_right_sidebar"])
+                    self.assertTrue(detail["body_stats"]["ready"])
+                    self.assertGreater(detail["body_stats"]["total_units"], 0)
+                    self.assertContains(response, "data-word-count-card")
                     self.assertNotContains(response, "detail-side-column-reading")
 
     def test_guide_step_compat_and_preview_target_self(self):
@@ -646,7 +649,7 @@ class DetailShellAndTocTests(TestCase):
             title="无右侧栏纯净详情页",
             slug=f"no-right-plain-{uuid4().hex[:6]}",
             authored_on=date(2026, 12, 4),
-            body=[("markdown", "## 第一节\n无作者、无标签、无公告且无其他推荐文章。")],
+            body=[],
         )
         self.home.add_child(instance=blog_plain)
         blog_plain.save_revision().publish()
@@ -658,6 +661,7 @@ class DetailShellAndTocTests(TestCase):
 
         self.assertIn("no-right", html_text)
         self.assertIn("detail-main-stage", html_text)
+        self.assertNotIn("data-word-count-card", html_text)
         self.assertNotIn("detail-edge-dock", html_text)
         self.assertNotIn("detail-info-popover", html_text)
         self.assertNotIn("data-right-sentinel", html_text)
