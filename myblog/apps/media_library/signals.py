@@ -7,6 +7,8 @@ media_library.signals
 """
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 from django.db.models.signals import pre_delete
 from django.core.exceptions import PermissionDenied
 from wagtail.signals import page_published
@@ -16,32 +18,63 @@ from .references import MediaReferenceTracker
 
 logger = logging.getLogger(__name__)
 
+# 仅限当前请求/线程上下文的超级管理员强删放行令牌（绝不全局关闭 MEDIA-REF-01）
+_superuser_force_delete_var: ContextVar[tuple[int, str, str] | None] = ContextVar(
+    "media_library_superuser_force_delete",
+    default=None,
+)
+_PROTECTED_MEDIA_MODELS = (CustomImage, CustomDocument, Audio, Video)
+
+
+@contextmanager
+def allow_superuser_force_media_delete(actor, reason: str = "admin_force_delete"):
+    """
+    允许已认证、启用态的超级管理员在受控后台流程中删除仍存在引用记录的媒体。
+    底层存储文件仍由 storage.delete() 拦截保留待对账；同步清理对应 MediaReferenceRecord。
+    """
+    if not (actor and getattr(actor, "is_authenticated", False) and getattr(actor, "is_active", False) and getattr(actor, "is_superuser", False)):
+        raise PermissionDenied("仅超级管理员允许执行强制删除受引用媒体操作。")
+    token = _superuser_force_delete_var.set((actor.pk, getattr(actor, "username", str(actor.pk)), reason))
+    try:
+        yield
+    finally:
+        _superuser_force_delete_var.reset(token)
+
 
 def check_and_protect_media_delete(sender, instance, **kwargs):
-    """pre_delete 拦截：只要被任何页面（含回收站页面）引用，一票否决阻止物理删除"""
+    """pre_delete 拦截：只要被任何页面（含回收站页面）引用，默认一票否决；超管显式强删通道则审计后放行。"""
     public_id = getattr(instance, "public_id", None)
     if not public_id:
         return
 
     can_delete, reason, details = MediaReferenceTracker.check_asset_references(public_id)
     if not can_delete:
-        pages_summary = []
-        for d in details[:3]:
-            title = d.get("page_title", "未知页面")
-            status = "【回收站中】" if d.get("is_recycled") else "【活动页面】"
-            pages_summary.append(f"{status}《{title}》(ID:{d.get('page_id')})")
+        bypass = _superuser_force_delete_var.get()
+        if bypass is not None and issubclass(sender, _PROTECTED_MEDIA_MODELS):
+            actor_id, actor_name, bypass_reason = bypass
+            detail_msg = MediaReferenceTracker.format_reference_block_message(details)
+            deleted_refs, _ = MediaReferenceRecord.objects.filter(asset_id=public_id).delete()
+            logger.warning(
+                "MEDIA-REF-01 BYPASS (superuser force delete): actor=%s(id=%s) reason=%s "
+                "model=%s id=%s public_id=%s title=%r cleared_refs=%s details=%s",
+                actor_name,
+                actor_id,
+                bypass_reason,
+                sender.__name__,
+                getattr(instance, "pk", None),
+                public_id,
+                getattr(instance, "title", ""),
+                deleted_refs,
+                detail_msg,
+            )
+            return
 
-        detail_msg = "、".join(pages_summary)
-        if len(details) > 3:
-            detail_msg += f" 等共 {len(details)} 处页面引用"
-
+        block_msg = MediaReferenceTracker.format_reference_block_message(details)
         logger.warning(
             "MEDIA-REF-01: Intercepted physical deletion of %s (public_id=%s). Reason: %s",
-            sender.__name__, public_id, detail_msg
+            sender.__name__, public_id, block_msg
         )
-        raise PermissionDenied(
-            f"该媒体资源正被 {detail_msg} 引用，在解除引用或相关页面彻底销毁前严禁删除！"
-        )
+        raise PermissionDenied(block_msg)
 
 
 def promote_owner_restricted_media_on_publish(sender, instance, revision=None, **kwargs):

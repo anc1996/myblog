@@ -173,32 +173,107 @@ class MediaReferenceTracker:
         except Exception:
             return False, "非法资产 UUID 格式", []
 
-        refs = MediaReferenceRecord.objects.filter(asset_id=asset_uuid)
-        if not refs.exists():
+        refs = list(MediaReferenceRecord.objects.filter(asset_id=asset_uuid))
+        if not refs:
             return True, "全站零引用，允许执行受控物理删除", []
+
+        # 批量读取关联页面、版本与回收站快照，避免逐条引用 N+1 查询
+        page_ids = {r.page_id for r in refs}
+        rev_ids = {r.revision_id for r in refs if r.revision_id}
+
+        pages_by_id = {
+            p.id: p
+            for p in Page.objects.filter(id__in=page_ids).only(
+                "id", "title", "live", "live_revision_id", "latest_revision_id"
+            )
+        }
+        # 动态检查是否定义 is_recycled（避免共享层硬编码特定页面子类）
+        recycled_page_ids: set[int] = set()
+        from django.apps import apps as django_apps
+
+        for model_cls in django_apps.get_models():
+            if issubclass(model_cls, Page) and any(f.name == "is_recycled" for f in model_cls._meta.fields):
+                recycled_page_ids.update(
+                    model_cls.objects.filter(id__in=page_ids, is_recycled=True).values_list("id", flat=True)
+                )
+
+        scheduled_rev_ids: set[int] = set()
+        recycle_snapshot_rev_ids: set[int] = set()
+        if rev_ids:
+            from wagtail.models import Revision
+            from content_lifecycle.models import RecycleEntry
+
+            scheduled_rev_ids = set(
+                Revision.objects.filter(id__in=rev_ids, approved_go_live_at__isnull=False).values_list("id", flat=True)
+            )
+            recycle_snapshot_rev_ids = set(
+                RecycleEntry.objects.filter(snapshot_revision_id__in=rev_ids).values_list(
+                    "snapshot_revision_id", flat=True
+                )
+            )
 
         details = []
         for r in refs:
-            try:
-                page = Page.objects.get(id=r.page_id)
+            page = pages_by_id.get(r.page_id)
+            if page is not None:
                 is_live = bool(page.live and page.live_revision_id == r.revision_id)
-                is_recycled = getattr(page, "is_recycled", False)
+                is_latest = bool(page.latest_revision_id == r.revision_id)
+                is_scheduled = r.revision_id in scheduled_rev_ids
+                is_recycle_snapshot = r.revision_id in recycle_snapshot_rev_ids
+                is_recycled = page.id in recycled_page_ids
+                is_history_only = not (is_live or is_latest or is_scheduled or is_recycle_snapshot or is_recycled)
+                if is_recycled or is_recycle_snapshot:
+                    ref_kind_label = "回收站快照" if is_recycle_snapshot else "回收站页面"
+                elif is_live:
+                    ref_kind_label = "当前线上版本"
+                elif is_scheduled:
+                    ref_kind_label = "排期发布版本"
+                elif is_latest:
+                    ref_kind_label = "最新草稿"
+                else:
+                    ref_kind_label = "历史旧版本"
                 details.append({
                     "page_id": r.page_id,
                     "page_title": page.title,
                     "revision_id": r.revision_id,
                     "is_live_ref": is_live,
+                    "is_latest_ref": is_latest,
+                    "is_scheduled_ref": is_scheduled,
+                    "is_recycle_snapshot": is_recycle_snapshot,
                     "is_recycled": is_recycled,
+                    "is_history_only": is_history_only,
+                    "ref_kind_label": ref_kind_label,
                     "block_path": r.block_path,
                 })
-            except Page.DoesNotExist:
+            else:
                 details.append({
                     "page_id": r.page_id,
                     "page_title": "已物理删除的历史遗留页面",
                     "revision_id": r.revision_id,
                     "is_live_ref": False,
+                    "is_latest_ref": False,
+                    "is_scheduled_ref": False,
+                    "is_recycle_snapshot": False,
                     "is_recycled": False,
+                    "is_history_only": False,
+                    "ref_kind_label": "已物理删除的历史页面",
                     "block_path": r.block_path,
                 })
 
         return False, f"资源正被 {len(details)} 处页面版本引用，禁止物理删除！", details
+
+    @classmethod
+    def format_reference_block_message(cls, details: list[dict[str, Any]], max_items: int = 3) -> str:
+        """生成统一的中文拦截说明，明确区分线上现行版、草稿、回收站与历史旧版本。"""
+        pages_summary = []
+        for d in details[:max_items]:
+            title = d.get("page_title", "未知页面")
+            label = d.get("ref_kind_label") or ("回收站中" if d.get("is_recycled") else "活动页面")
+            rev_id = d.get("revision_id")
+            rev_text = f" Rev {rev_id}" if rev_id else ""
+            pages_summary.append(f"【{label}{rev_text}】《{title}》(ID:{d.get('page_id')})")
+
+        detail_msg = "、".join(pages_summary)
+        if len(details) > max_items:
+            detail_msg += f" 等共 {len(details)} 处页面引用"
+        return f"该媒体资源正被 {detail_msg} 引用，在解除引用或相关页面彻底销毁前严禁删除！"

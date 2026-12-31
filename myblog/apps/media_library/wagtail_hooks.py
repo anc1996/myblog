@@ -26,7 +26,8 @@ from media_library.admin_views import (
     upload_status_api,
 )
 from media_library.delivery import serve_media_asset
-from media_library.models import Audio, Video
+from media_library.delete_views import handle_media_bulk_delete
+from media_library.models import Audio, CustomDocument, CustomImage, Video
 from media_library.permissions import AuthorIsolatedSnippetPermissionPolicy
 from media_library.snippets import AudioSnippetViewSet, VideoSnippetViewSet
 
@@ -223,6 +224,20 @@ def add_subtitle_manage_button(snippet, user, next_url=None):
 def enforce_controlled_document_gateway(document, request):
     """禁止直接重定向到内网 RustFS 或绕过 CustomDocument.visibility 策略。"""
     return serve_media_asset(request, "document", document.public_id)
+
+
+@hooks.register("before_bulk_action")
+def guard_and_allow_superuser_media_bulk_delete(request, action_type, objects, bulk_action):
+    """
+    拦截 CustomImage / CustomDocument 批量删除：
+    - 非超管遇引用时返回清晰中文错误，杜绝 Wagtail 吞掉 PermissionDenied 后误报“无权访问”；
+    - 超管遇仅历史旧版本引用直接放行清理；遇活动引用展示二次确认页，确认后受控强删。
+    """
+    if action_type != "delete" or request.method != "POST":
+        return None
+    if not issubclass(bulk_action.model, (CustomImage, CustomDocument)):
+        return None
+    return handle_media_bulk_delete(request, objects, bulk_action)
 from media_library.studio_views import (
     media_studio_page,
     studio_direct_upload_api,

@@ -21,6 +21,10 @@ from content_blocks.embeds.views import (
     controlled_embed_chooser,
     controlled_embed_chooser_upload,
 )
+from media_library.delete_views import (
+    ControlledDocumentDeleteView,
+    ControlledImageDeleteView,
+)
 from content_blocks.code_runner import (
     PYODIDE_VERSION,
     code_runner_sandbox_js_view,
@@ -38,6 +42,14 @@ urlpatterns = [
     ),
     path("admin/embeds/chooser/", controlled_embed_chooser),
     path("admin/embeds/chooser/upload/", controlled_embed_chooser_upload),
+    path(
+        "admin/images/<int:image_id>/delete/",
+        never_cache(require_admin_access(ControlledImageDeleteView.as_view())),
+    ),
+    path(
+        "admin/documents/delete/<int:document_id>/",
+        never_cache(require_admin_access(ControlledDocumentDeleteView.as_view())),
+    ),
     path("admin/", include(wagtailadmin_urls)),
     path("sitemap.xml", sitemap_view, name="sitemap"),
     path("robots.txt", robots_txt_view, name="robots_txt"),

@@ -1,0 +1,67 @@
+{% extends "wagtailadmin/base.html" %}
+{% load wagtailadmin_tags %}
+
+{% block titletag %}{{ page_title }}{% endblock %}
+
+{% block content %}
+    {% include "wagtailadmin/shared/header.html" with title=page_title icon="warning" %}
+
+    <div class="nice-padding">
+        <div class="help-block help-warning">
+            {% icon name="warning" classname="default" %}
+            <p>
+                以下媒体资产仍存在页面引用记录。<strong>强制删除</strong>会移除媒体库中的记录并清理对应引用记录，
+                可能导致仍在使用该媒体的页面出现缺图或附件失效；底层存储文件仍按安全合同保留待对账。
+            </p>
+        </div>
+
+        {% if active_items %}
+            <h2>活动 / 草稿 / 排期 / 回收站引用（共 {{ active_items|length }} 项）</h2>
+            <table class="listing">
+                <thead>
+                    <tr>
+                        <th>媒体标题</th>
+                        <th>引用详情</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in active_items %}
+                        <tr>
+                            <td><strong>{{ item.obj.title }}</strong> (ID: {{ item.obj.id }})</td>
+                            <td>{{ item.message }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+
+        {% if history_items %}
+            <h2>仅历史旧版本引用（共 {{ history_items|length }} 项）</h2>
+            <table class="listing">
+                <thead>
+                    <tr>
+                        <th>媒体标题</th>
+                        <th>引用详情</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for item in history_items %}
+                        <tr>
+                            <td><strong>{{ item.obj.title }}</strong> (ID: {{ item.obj.id }})</td>
+                            <td>{{ item.message }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% endif %}
+
+        <form action="{{ action_url }}" method="POST">
+            {% csrf_token %}
+            <input type="hidden" name="force_delete_confirm" value="1">
+            <p>
+                <button type="submit" class="button serious">我已确认风险，强制删除</button>
+                <a href="{{ cancel_url }}" class="button button-secondary">取消并返回</a>
+            </p>
+        </form>
+    </div>
+{% endblock %}
