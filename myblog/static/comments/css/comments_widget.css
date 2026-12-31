@@ -905,6 +905,32 @@
   cursor: pointer;
 }
 
+.comment-reaction-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  color: currentColor;
+}
+
+.comment-reaction-glyph {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  position: relative;
+}
+
+.comment-reaction-glyph::before {
+  content: "↑";
+  display: block;
+  font-size: 15px;
+  line-height: 15px;
+  text-align: center;
+}
+
+.comment-reaction-glyph.is-dislike::before {
+  content: "↓";
+}
+
 .comment-react-btn:hover:not(:disabled) {
   border-color: var(--color-primary);
   color: var(--color-primary);

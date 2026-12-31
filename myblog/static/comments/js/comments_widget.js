@@ -1189,7 +1189,34 @@
       const userReaction = Number(c.user_reaction || 0);
       const canReact = Boolean(c.can_react);
 
-      function buildReactButton(targetVal, emoji, countClass, countVal, label) {
+      function buildReactionIcon(targetVal) {
+        if (typeof document.createElementNS !== 'function') {
+          const fallback = document.createElement('span');
+          fallback.className = `comment-reaction-glyph ${targetVal === 1 ? 'is-like' : 'is-dislike'}`;
+          fallback.setAttribute('aria-hidden', 'true');
+          return fallback;
+        }
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'comment-reaction-icon');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '1.75');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute(
+          'd',
+          targetVal === 1
+            ? 'M7 10v10H4a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h3Zm0 10h9.4a2 2 0 0 0 1.9-1.4l2.1-6.5A2 2 0 0 0 18.5 9H14l.7-3.5A2 2 0 0 0 12.8 3L7 10v10Z'
+            : 'M7 14V4H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h3Zm0-10h9.4a2 2 0 0 1 1.9 1.4l2.1 6.5A2 2 0 0 1 18.5 15H14l.7 3.5a2 2 0 0 1-1.9 2.5L7 14V4Z'
+        );
+        svg.appendChild(path);
+        return svg;
+      }
+
+      function buildReactButton(targetVal, countClass, countVal, label) {
         const btn = document.createElement('button');
         btn.type = 'button';
         const active = userReaction === targetVal;
@@ -1202,17 +1229,16 @@
           btn.disabled = true;
           btn.title = '本人评论或未登录状态下仅展示计数';
         }
-        const emojiNode = document.createTextNode(`${emoji} `);
         const numSpan = document.createElement('span');
         numSpan.className = countClass;
         numSpan.textContent = String(countVal || 0);
-        btn.appendChild(emojiNode);
+        btn.appendChild(buildReactionIcon(targetVal));
         btn.appendChild(numSpan);
         return btn;
       }
 
-      footer.appendChild(buildReactButton(1, '👍', 'like-num', c.like_count, '赞同这条评论'));
-      footer.appendChild(buildReactButton(-1, '👎', 'dislike-num', c.dislike_count, '不赞同这条评论'));
+      footer.appendChild(buildReactButton(1, 'like-num', c.like_count, '赞同这条评论'));
+      footer.appendChild(buildReactButton(-1, 'dislike-num', c.dislike_count, '不赞同这条评论'));
       card.appendChild(footer);
 
       if (!isReply) {
