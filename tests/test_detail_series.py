@@ -85,9 +85,9 @@ class DetailSeriesTests(TestCase):
         self.assertEqual(nav["prev_page"]["page_id"], page_61.pk)
         self.assertIsNone(nav["next_page"])
 
-        for current, primary, label, extras in (
-            (first, second, "下一篇", [last, page_61, pages[-1]]),
-            (last, page_61, "上一篇", pages[-3:][::-1]),
+        for current, prev_target, next_target, extras in (
+            (first, None, second, [last, page_61, pages[-1]]),
+            (last, page_61, None, pages[-3:][::-1]),
         ):
             with self.subTest(page=current.slug):
                 detail = build_detail_presentation(current, self.request())
@@ -98,8 +98,14 @@ class DetailSeriesTests(TestCase):
                 self.assertEqual(detail["recommendations"], [])
                 card = detail["column_reading"]
                 self.assertEqual(card["title"], "同栏阅读")
-                self.assertEqual(card["primary"]["page_id"], primary.pk)
-                self.assertEqual(card["primary_label"], label)
+                self.assertEqual(
+                    card["prev_page"]["page_id"] if card["prev_page"] else None,
+                    prev_target.pk if prev_target else None,
+                )
+                self.assertEqual(
+                    card["next_page"]["page_id"] if card["next_page"] else None,
+                    next_target.pk if next_target else None,
+                )
                 self.assertEqual([item["page_id"] for item in card["items"]], [page.pk for page in extras])
                 self.assertEqual([item["source"] for item in card["items"]], ["column"] * 3)
 
@@ -110,7 +116,8 @@ class DetailSeriesTests(TestCase):
         self.assertIsNone(detail["series"])
         self.assertEqual(detail["recommendations"], [])
         card = detail["column_reading"]
-        self.assertEqual(card["primary"]["page_id"], second.pk)
+        self.assertIsNone(card["prev_page"])
+        self.assertEqual(card["next_page"]["page_id"], second.pk)
         self.assertEqual(card["items"], [])
 
     def test_mixed_types_same_day_sort_and_non_circular_neighbors(self):
@@ -156,10 +163,10 @@ class DetailSeriesTests(TestCase):
 
     def test_anonymous_series_right_card_uses_nearest_items_and_never_wraps(self):
         pages = [self.chapter(f"chapter-{i}") for i in range(1, 7)]
-        for index, primary, label, extras in (
-            (0, 1, "下一篇", (2, 3, 4)),
-            (2, 3, "下一篇", (1, 0, 4)),
-            (5, 4, "上一篇", (3, 2, 1)),
+        for index, prev_idx, next_idx, extras in (
+            (0, None, 1, (2, 3, 4)),
+            (2, 1, 3, (0, 4, 5)),
+            (5, 4, None, (3, 2, 1)),
         ):
             with self.subTest(page=pages[index].slug):
                 detail = build_detail_presentation(pages[index], self.request())
@@ -171,13 +178,20 @@ class DetailSeriesTests(TestCase):
                 card = detail["column_reading"]
                 self.assertEqual(card, {
                     "title": "同栏连读",
-                    "primary": detail["next_page"] or detail["prev_page"],
-                    "primary_label": label,
+                    "prev_page": detail["prev_page"],
+                    "next_page": detail["next_page"],
                     "items": [series["items"][i] for i in extras],
                     "parent_url": series["parent_url"],
                     "parent_label": series["parent_link_label"],
                 })
-                self.assertEqual(card["primary"]["page_id"], pages[primary].pk)
+                self.assertEqual(
+                    card["prev_page"]["page_id"] if card["prev_page"] else None,
+                    pages[prev_idx].pk if prev_idx is not None else None,
+                )
+                self.assertEqual(
+                    card["next_page"]["page_id"] if card["next_page"] else None,
+                    pages[next_idx].pk if next_idx is not None else None,
+                )
 
     def test_column_only_navigation_runs_no_recommendation_queries_for_full_series(self):
         first = self.chapter("first")
@@ -221,7 +235,8 @@ class DetailSeriesTests(TestCase):
         self.assertTrue(detail["has_series"])
         self.assertTrue(detail["has_left_sidebar"])
         self.assertEqual(detail["column_reading"]["title"], "同栏连读")
-        self.assertEqual(detail["column_reading"]["primary"], detail["next_page"])
+        self.assertIsNone(detail["column_reading"]["prev_page"])
+        self.assertEqual(detail["column_reading"]["next_page"], detail["next_page"])
 
     def test_preview_flags_skip_navigation_and_keep_toc_only(self):
         first = self.chapter("first")

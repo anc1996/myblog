@@ -6,19 +6,37 @@
         <span>{{ cr.title|default:"同栏阅读" }}</span>
     </h2>
 
-    {% if cr.primary %}
-    <a href="{{ cr.primary.url }}" class="detail-cr-primary">
-        <span class="detail-cr-primary-head">
-            <span class="detail-cr-primary-label">{{ cr.primary_label|default:"继续阅读" }}</span>
-            {% if cr.primary.position %}
-            <span class="detail-cr-primary-pos">第 {{ cr.primary.position }} 篇</span>
-            {% endif %}
-        </span>
-        <span class="detail-cr-primary-body">
-            <span class="detail-cr-primary-title">{{ cr.primary.title }}</span>
-            <span class="detail-cr-primary-arrow" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-right" %}</span>
-        </span>
-    </a>
+    {% if cr.prev_page or cr.next_page %}
+    <div class="detail-cr-nav">
+        {% if cr.prev_page %}
+        <a href="{{ cr.prev_page.url }}" class="detail-cr-primary detail-cr-prev">
+            <span class="detail-cr-primary-head">
+                <span class="detail-cr-primary-label">上一篇</span>
+                {% if cr.prev_page.position %}
+                <span class="detail-cr-primary-pos">第 {{ cr.prev_page.position }} 篇</span>
+                {% endif %}
+            </span>
+            <span class="detail-cr-primary-body">
+                <span class="detail-cr-primary-arrow" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-left" %}</span>
+                <span class="detail-cr-primary-title">{{ cr.prev_page.title }}</span>
+            </span>
+        </a>
+        {% endif %}
+        {% if cr.next_page %}
+        <a href="{{ cr.next_page.url }}" class="detail-cr-primary detail-cr-next">
+            <span class="detail-cr-primary-head">
+                <span class="detail-cr-primary-label">下一篇</span>
+                {% if cr.next_page.position %}
+                <span class="detail-cr-primary-pos">第 {{ cr.next_page.position }} 篇</span>
+                {% endif %}
+            </span>
+            <span class="detail-cr-primary-body">
+                <span class="detail-cr-primary-title">{{ cr.next_page.title }}</span>
+                <span class="detail-cr-primary-arrow" aria-hidden="true">{% include "includes/_ui_icon.html" with name="chevron-right" %}</span>
+            </span>
+        </a>
+        {% endif %}
+    </div>
     {% endif %}
 
     {% if cr.items %}

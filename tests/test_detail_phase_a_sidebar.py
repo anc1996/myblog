@@ -433,14 +433,36 @@ class DetailPhaseASidebarTests(TestCase):
         card = grouped["column_reading"]
         self.assertIsNotNone(card)
         self.assertEqual(card["title"], "同栏连读")
-        self.assertEqual(card["primary"]["page_id"], neighbor.pk)
+        self.assertIsNone(card["prev_page"])
+        self.assertEqual(card["next_page"]["page_id"], neighbor.pk)
         self.assertEqual(card["items"], [])
         grouped_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": grouped})
         self.assertIn('aria-label="同栏连读"', grouped_html)
-        self.assertIn(f'href="{card["primary"]["url"]}" class="detail-cr-primary"', grouped_html)
+        self.assertNotIn("detail-cr-prev", grouped_html)
+        self.assertIn(f'href="{card["next_page"]["url"]}" class="detail-cr-primary detail-cr-next"', grouped_html)
         self.assertNotIn("detail-side-recs", grouped_html)
         self.assertNotIn("ux05-shared-tag", grouped_html)
         self.assertNotIn("ux05-site-fallback", grouped_html)
+
+        # 有上一篇和下一篇时，同时渲染两张入口；仅有上一篇时不渲染「下一篇」。
+        earlier = publish(column, "ux05-column-earlier", date(2026, 11, 19))
+        middle = build_detail_presentation(main, request)
+        middle_card = middle["column_reading"]
+        self.assertEqual(middle_card["prev_page"]["page_id"], earlier.pk)
+        self.assertEqual(middle_card["next_page"]["page_id"], neighbor.pk)
+        middle_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": middle})
+        self.assertIn(f'href="{middle_card["prev_page"]["url"]}" class="detail-cr-primary detail-cr-prev"', middle_html)
+        self.assertIn(f'href="{middle_card["next_page"]["url"]}" class="detail-cr-primary detail-cr-next"', middle_html)
+        self.assertIn("上一篇", middle_html)
+        self.assertIn("下一篇", middle_html)
+
+        last_detail = build_detail_presentation(neighbor, request)
+        last_card = last_detail["column_reading"]
+        self.assertEqual(last_card["prev_page"]["page_id"], main.pk)
+        self.assertIsNone(last_card["next_page"])
+        last_html = render_to_string("detail/_detail_right_sidebar.html", {"detail": last_detail})
+        self.assertIn(f'href="{last_card["prev_page"]["url"]}" class="detail-cr-primary detail-cr-prev"', last_html)
+        self.assertNotIn("detail-cr-next", last_html)
 
     def test_stage_c_blog_recommendations_are_bounded_and_hide_score(self):
         source = BlogPage(

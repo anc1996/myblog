@@ -506,7 +506,6 @@ def _build_column_reading(nav_data: dict[str, Any]) -> dict[str, Any] | None:
     series = nav_data["series"]
     next_page = nav_data["next_page"]
     prev_page = nav_data["prev_page"]
-    primary = next_page or prev_page
     items = []
     title = "同栏阅读"
     parent_url = parent_label = ""
@@ -516,8 +515,11 @@ def _build_column_reading(nav_data: dict[str, Any]) -> dict[str, Any] | None:
         parent_url = series["parent_url"]
         parent_label = series["parent_link_label"]
         excluded_ids = {series["current_page_id"]}
-        if primary:
-            excluded_ids.add(primary["page_id"])
+        # 排除已在上方「上一篇 / 下一篇」入口展示的相邻篇，避免同卡重复。
+        if prev_page:
+            excluded_ids.add(prev_page["page_id"])
+        if next_page:
+            excluded_ids.add(next_page["page_id"])
         current_position = series["current_position"]
         for item in sorted(series["items"], key=lambda item: abs(item["position"] - current_position)):
             if item["page_id"] not in excluded_ids:
@@ -528,12 +530,12 @@ def _build_column_reading(nav_data: dict[str, Any]) -> dict[str, Any] | None:
     else:
         items = [item for item in nav_data["recommendations"] if item["source"] == "column"][:3]
 
-    if primary is None and not items:
+    if prev_page is None and next_page is None and not items:
         return None
     return {
         "title": title,
-        "primary": primary,
-        "primary_label": "下一篇" if next_page else "上一篇" if prev_page else "",
+        "prev_page": prev_page,
+        "next_page": next_page,
         "items": items,
         "parent_url": parent_url,
         "parent_label": parent_label,
