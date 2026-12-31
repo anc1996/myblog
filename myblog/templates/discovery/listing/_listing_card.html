@@ -12,7 +12,7 @@
             <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
           {% endif %}
           <h3 class="listing-card-title">
-            <a href="{{ item.url }}">{{ item.title }}</a>
+            <a href="{{ item.url }}">{% if item.title_html %}{{ item.title_html }}{% else %}{{ item.title }}{% endif %}</a>
           </h3>
         </div>
         <time class="listing-card-date" datetime="{{ item.authored_on|date:'Y-m-d' }}">成文于 {{ item.authored_on|date:"Y-m-d" }}</time>
@@ -52,7 +52,7 @@
         {% if item.highlights %}
           {{ item.highlights.0.snippet|safe }}
         {% else %}
-          {{ item.summary|default:"暂无导语介绍" }}
+          {% if item.summary_html %}{{ item.summary_html }}{% elif item.summary %}{{ item.summary }}{% else %}暂无导语介绍{% endif %}
         {% endif %}
       </p>
 

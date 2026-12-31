@@ -401,8 +401,8 @@ test("template static contract: anonymous _comment_section.html omits csrf_token
     );
     assert.match(
         commentTpl,
-        /comments_widget\.js'\s*%\}\?v=20261229a/,
-        "_comment_section.html must bump comments_widget.js cache version to 20261229a"
+        /comments_widget\.js'\s*%\}\?v=20261231a/,
+        "_comment_section.html must bump comments_widget.js cache version to 20261231a"
     );
     for (const attr of [
         "data-cb-math-css-url",
@@ -469,6 +469,28 @@ test("template static contract: anonymous _comment_section.html omits csrf_token
         /analytics-tracker\.js'\s*%\}\?v=20261226b/,
         "base.html must bump analytics-tracker.js cache version"
     );
+});
+
+test("comments editor exposes configurable formula and Mermaid example catalogs with mobile-safe menus", () => {
+    const widgetJs = fs.readFileSync(
+        path.join(ROOT, "myblog/static/comments/js/comments_widget.js"),
+        "utf8"
+    );
+    const widgetCss = fs.readFileSync(
+        path.join(ROOT, "myblog/static/comments/css/comments_widget.css"),
+        "utf8"
+    );
+    for (const label of ["行内公式", "分数", "求和", "矩阵", "极限", "算法复杂度"]) {
+        assert.match(widgetJs, new RegExp(label), `formula catalog must include ${label}`);
+    }
+    for (const label of ["流程图", "时序图", "状态图", "系统结构图"]) {
+        assert.match(widgetJs, new RegExp(label), `Mermaid catalog must include ${label}`);
+    }
+    assert.match(widgetJs, /comment-rich-counter/, "editor must expose rich-content counters");
+    assert.match(widgetJs, /预览已更新/, "preview must expose a successful state");
+    assert.match(widgetJs, /原文已保留/, "preview failures must preserve the source");
+    assert.match(widgetCss, /\.comment-template-menu/, "template menus must have a dedicated surface");
+    assert.match(widgetCss, /overflow-x:\s*auto/, "mobile toolbar must scroll instead of overflowing the page");
 });
 
 test("comments_widget.js lazily fetches CSRF via data-csrf-url when missing, backfills form hidden input, and caches token", async () => {

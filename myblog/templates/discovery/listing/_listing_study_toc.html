@@ -22,7 +22,7 @@
             <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
           {% endif %}
           <h3 class="study-toc-title">
-            <a href="{{ item.url }}" class="study-toc-title-link">{{ item.title }}</a>
+            <a href="{{ item.url }}" class="study-toc-title-link">{% if item.title_html %}{{ item.title_html }}{% else %}{{ item.title }}{% endif %}</a>
           </h3>
           {% if item.direct_child_count > 0 %}
             <a href="{{ item.url }}?view=children"
@@ -38,6 +38,8 @@
         <p class="study-toc-summary">
           {% if item.highlights %}
             {{ item.highlights.0.snippet|safe }}
+          {% elif item.summary_html %}
+            {{ item.summary_html }}
           {% else %}
             {{ item.summary|default:"暂无导语介绍" }}
           {% endif %}

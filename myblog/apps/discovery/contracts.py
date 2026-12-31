@@ -197,6 +197,8 @@ class SearchResultItem:
     direct_child_count: int = 0
     direct_child_count_label: str = ""
     type_label: str = ""
+    title_html: str = ""
+    summary_html: str = ""
 
 
 @dataclass(frozen=True)

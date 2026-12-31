@@ -329,6 +329,52 @@
   display: inline-flex;
 }
 
+.comment-template-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.comment-template-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 1200;
+  display: grid;
+  gap: 2px;
+  min-width: 136px;
+  max-width: min(220px, calc(100vw - 48px));
+  padding: 6px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-surface);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.18);
+}
+
+.comment-template-menu[hidden],
+.comment-emoji-popover[hidden] {
+  display: none;
+}
+
+.comment-template-item {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.comment-template-item:hover,
+.comment-template-item:focus-visible {
+  background: var(--color-primary-soft);
+  border-color: var(--color-border);
+  color: var(--color-primary);
+}
+
 .comment-emoji-popover {
   position: absolute;
   top: calc(100% + 6px);
@@ -447,8 +493,9 @@
 
 .comment-editor-statusbar {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 4px 10px;
   font-size: 11px;
@@ -456,6 +503,26 @@
   background: var(--color-surface-subtle);
   border-top: 1px solid var(--color-border);
   border-radius: 0 0 var(--radius-sm, 6px) var(--radius-sm, 6px);
+}
+
+.comment-rich-counter {
+  font-variant-numeric: tabular-nums;
+}
+
+.comment-preview-state {
+  margin-left: auto;
+}
+
+.comment-preview-state.is-loading {
+  color: var(--color-primary);
+}
+
+.comment-preview-state.is-success {
+  color: var(--color-success);
+}
+
+.comment-preview-state.is-error {
+  color: var(--color-danger);
 }
 
 .comment-char-counter.is-near-limit {
@@ -469,6 +536,28 @@
 }
 
 @media (max-width: 767px) {
+  .comment-editor-tools {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+    padding-bottom: 2px;
+  }
+
+  .comment-editor-toolbar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .comment-editor-statusbar {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .comment-preview-state {
+    margin-left: 0;
+  }
+
   .comment-mode-btn[data-mode="split"] {
     display: none;
   }

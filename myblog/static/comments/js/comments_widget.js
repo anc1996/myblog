@@ -20,6 +20,39 @@
     },
   ];
 
+  const COMMENT_TEMPLATE_GROUPS = {
+    math: [
+      { id: 'inline', label: '行内公式', template: '$E = mc^2$' },
+      { id: 'fraction', label: '分数', template: '$$\n\\frac{a}{b}\n$$' },
+      { id: 'sum', label: '求和', template: '$$\n\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\n$$' },
+      { id: 'matrix', label: '矩阵', template: '$$\n\\begin{bmatrix}\n1 & 0 \\\\\n0 & 1\n\\end{bmatrix}\n$$' },
+      { id: 'limit', label: '极限', template: '$$\n\\lim_{x \\to 0} \\frac{\\sin x}{x}=1\n$$' },
+      { id: 'complexity', label: '算法复杂度', template: '$$T(n)=O(n\\log n)$$' },
+    ],
+    mermaid: [
+      {
+        id: 'flowchart',
+        label: '流程图',
+        template: '```mermaid\nflowchart TD\n  A[开始] --> B[处理]\n  B --> C[完成]\n```',
+      },
+      {
+        id: 'sequence',
+        label: '时序图',
+        template: '```mermaid\nsequenceDiagram\n  participant U as 用户\n  participant S as 服务器\n  U->>S: 提交请求\n  S-->>U: 返回结果\n```',
+      },
+      {
+        id: 'state',
+        label: '状态图',
+        template: '```mermaid\nstateDiagram-v2\n  [*] --> 待审核\n  待审核 --> 已公开\n  待审核 --> 已驳回\n```',
+      },
+      {
+        id: 'system',
+        label: '系统结构图',
+        template: '```mermaid\nflowchart LR\n  浏览器 --> 评论API\n  评论API --> PostgreSQL\n  评论API --> Redis\n```',
+      },
+    ],
+  };
+
   const richAssetPromises = new Map();
 
   function normalizeAssetKey(url) {
@@ -661,6 +694,61 @@
         tools.appendChild(inlineMathBtn);
         tools.appendChild(blockMathBtn);
         tools.appendChild(mermaidBtn);
+
+        function createTemplateMenu(label, title, group, buttonLabel) {
+          const wrap = document.createElement('div');
+          wrap.className = 'comment-template-wrap';
+          const trigger = makeToolBtn(buttonLabel, title, function () {
+            const nextOpen = menu.hidden;
+            closeTemplateMenu();
+            menu.hidden = !nextOpen;
+            trigger.classList.toggle('is-active', nextOpen);
+            trigger.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
+          });
+          trigger.setAttribute('aria-haspopup', 'menu');
+          trigger.setAttribute('aria-expanded', 'false');
+
+          const menu = document.createElement('div');
+          menu.className = 'comment-template-menu';
+          menu.hidden = true;
+          menu.setAttribute('role', 'menu');
+          menu.setAttribute('aria-label', label);
+          group.forEach((item) => {
+            const itemBtn = document.createElement('button');
+            itemBtn.type = 'button';
+            itemBtn.className = 'comment-template-item';
+            itemBtn.textContent = item.label;
+            itemBtn.setAttribute('role', 'menuitem');
+            itemBtn.addEventListener('click', function (event) {
+              event.preventDefault();
+              insertBlockSnippet(textarea, item.template);
+              closeTemplateMenu();
+            });
+            menu.appendChild(itemBtn);
+          });
+
+          function closeTemplateMenu() {
+            menu.hidden = true;
+            trigger.classList.remove('is-active');
+            trigger.setAttribute('aria-expanded', 'false');
+          }
+
+          wrap.appendChild(trigger);
+          wrap.appendChild(menu);
+          document.addEventListener('click', function (event) {
+            if (!wrap.contains(event.target)) closeTemplateMenu();
+          });
+          document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && !menu.hidden) {
+              closeTemplateMenu();
+              trigger.focus();
+            }
+          });
+          return wrap;
+        }
+
+        tools.appendChild(createTemplateMenu('公式示例', '插入公式示例', COMMENT_TEMPLATE_GROUPS.math, '公式'));
+        tools.appendChild(createTemplateMenu('Mermaid 示例', '插入 Mermaid 图表示例', COMMENT_TEMPLATE_GROUPS.mermaid, 'Mermaid'));
       }
 
       tools.appendChild(makeSep());
@@ -784,8 +872,14 @@
       tipSpan.textContent = canRich ? '支持 Markdown · Emoji · 代码 · 公式 · Mermaid' : '支持基础 Markdown · Emoji · 代码块';
       const counterSpan = document.createElement('span');
       counterSpan.className = 'comment-char-counter';
+      const richCounterSpan = document.createElement('span');
+      richCounterSpan.className = 'comment-rich-counter';
+      const previewStateSpan = document.createElement('span');
+      previewStateSpan.className = 'comment-preview-state';
       statusBar.appendChild(tipSpan);
       statusBar.appendChild(counterSpan);
+      statusBar.appendChild(richCounterSpan);
+      statusBar.appendChild(previewStateSpan);
 
       // 挂载到原 textarea 所在位置
       const parent = textarea.parentNode;
@@ -797,23 +891,40 @@
       shell.appendChild(statusBar);
 
       function updateCounter() {
-        const len = (textarea.value || '').length;
+        const raw = textarea.value || '';
+        const len = raw.length;
+        const blockFormulaText = raw.replace(/\$\$[\s\S]*?\$\$/g, '');
+        const formulaCount = (raw.match(/\$\$[\s\S]*?\$\$/g) || []).length
+          + (blockFormulaText.match(/\$[^\n$]+\$/g) || []).length;
+        const mermaidCount = (raw.match(/```mermaid[ \t]*\n/gi) || []).length;
+        const codeCount = (raw.match(/```(?:[a-zA-Z0-9_+-]*)?[ \t]*\n/g) || []).length - mermaidCount;
+        const linkCount = (raw.match(/https?:\/\/[^\s<>()\[\]"']+/gi) || []).length;
         counterSpan.textContent = `${len} / ${currentMaxChars}`;
         counterSpan.classList.toggle('is-near-limit', len >= Math.floor(currentMaxChars * 0.9) && len <= currentMaxChars);
         counterSpan.classList.toggle('is-over-limit', len > currentMaxChars);
+        richCounterSpan.textContent = canRich
+          ? `公式 ${formulaCount}/10 · Mermaid ${mermaidCount}/1 · 代码 ${Math.max(0, codeCount)}/3 · 外链 ${linkCount}`
+          : `代码 ${Math.max(0, codeCount)}/3 · 外链 ${linkCount}`;
+        richCounterSpan.classList.toggle('is-over-limit', formulaCount > 10 || mermaidCount > 1 || codeCount > 3);
       }
 
       async function renderPreview() {
         const raw = textarea.value || '';
+        previewStateSpan.textContent = '正在生成预览...';
+        previewStateSpan.className = 'comment-preview-state is-loading';
         if (!raw.trim()) {
           previewSurface.innerHTML = '';
           const emptyP = document.createElement('p');
           emptyP.className = 'comment-preview-empty';
           emptyP.textContent = '请输入内容后查看实时渲染效果。';
           previewSurface.appendChild(emptyP);
+          previewStateSpan.textContent = '等待输入';
+          previewStateSpan.className = 'comment-preview-state';
           return;
         }
         if (!currentPreviewUrl) {
+          previewStateSpan.textContent = '预览接口未配置';
+          previewStateSpan.className = 'comment-preview-state is-error';
           return;
         }
         const seq = ++previewSeq;
@@ -825,6 +936,8 @@
           errP.className = 'comment-preview-error';
           errP.textContent = '安全校验初始化失败，请重试预览。';
           previewSurface.appendChild(errP);
+          previewStateSpan.textContent = '预览失败';
+          previewStateSpan.className = 'comment-preview-state is-error';
           return;
         }
         const fd = new FormData();
@@ -849,12 +962,16 @@
                 previewSurface.innerHTML = data.safe_html;
                 renderRichContent(previewSurface);
               }
+              previewStateSpan.textContent = '预览已更新';
+              previewStateSpan.className = 'comment-preview-state is-success';
             } else {
               previewSurface.innerHTML = '';
               const errP = document.createElement('p');
               errP.className = 'comment-preview-error';
               errP.textContent = (data && data.message) || '预览解析失败，请检查语法或字符限制。';
               previewSurface.appendChild(errP);
+              previewStateSpan.textContent = '预览失败，原文已保留';
+              previewStateSpan.className = 'comment-preview-state is-error';
             }
           })
           .catch(() => {
@@ -864,6 +981,8 @@
             errP.className = 'comment-preview-error';
             errP.textContent = '网络异常，暂时无法预览。';
             previewSurface.appendChild(errP);
+            previewStateSpan.textContent = '网络异常，原文已保留';
+            previewStateSpan.className = 'comment-preview-state is-error';
           });
       }
 

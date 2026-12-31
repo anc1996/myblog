@@ -30,6 +30,7 @@ from django.http import Http404
 from django.utils import timezone
 
 from discovery.contracts import QuerySpec, QueryResult, SearchResultItem
+from discovery.rendering.listing_text import render_listing_summary, render_listing_title
 from discovery.eligibility import apply_public_eligibility_filter
 from discovery.ordering import order_boundary, order_fields
 from discovery.ranking import (
@@ -953,6 +954,8 @@ class ContentQuery:
                     direct_child_count=child_counts_map.get(doc.page_id, (0, ""))[0],
                     direct_child_count_label=child_counts_map.get(doc.page_id, (0, ""))[1],
                     type_label=get_type_display_label(doc.type_key),
+                    title_html=render_listing_title(doc.title),
+                    summary_html=render_listing_summary(doc.summary),
                 )
                 for doc in items_to_render
             ]
@@ -1254,6 +1257,8 @@ class ContentQuery:
                     direct_child_count=child_counts_map.get(doc.page_id, (0, ""))[0],
                     direct_child_count_label=child_counts_map.get(doc.page_id, (0, ""))[1],
                     type_label=get_type_display_label(doc.type_key),
+                    title_html=render_listing_title(doc.title),
+                    summary_html=render_listing_summary(doc.summary),
                 )
             )
 

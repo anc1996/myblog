@@ -97,6 +97,8 @@ Phase 0、Phase 2A/2B/2C、Phase 3A/3B/3C 已完成并同步生产：
 ## 四、后续验收与技术债跟进
 
 - [x] 媒体删除权限与引用保护修复：root 可在明确二次确认后强制删除被引用图片/文档；普通用户权限边界不变；阻断信息显示真实引用原因；删除时清理 `MediaReferenceRecord`，底层文件保留待对账；通过 `tests.test_media_force_delete`、`tests.test_s7_media_delivery`、`tests.test_media_studio_admin` 回归。
+- [x] 评论富内容体验增强 Stage 1/2：公式 6 类示例、Mermaid 4 类示例、Emoji 现有分组面板、实时内容统计、预览加载/成功/失败状态和移动端工具栏横向滚动；保持评论 API、数据库、权限、审核与安全净化链路不变。
+- [x] 统一列表标题与简介展示：搜索、标签、栏目和时间线列表使用安全的标题/简介 HTML 字段，支持行内代码与粗体，避免把 Markdown 反引号和强调标记原样显示；不改变原文、索引、分页和排序。
 
 - [x] 生产后台真实 Chromium 验证 `admin-content-suggestions.js` 面板（`ebd3907`）：桌面 `1440×900` 顶部 `全部收起` 与 `获取/刷新建议` 净空 `20px` 无遮挡、手机 `390×844` 浅/深双主题无面板溢出、真实 `tagit ×` 删除标签立即弹出过期横幅并禁用采纳按钮、刷新后恢复、采纳追加无误报过期、零存储写入（注：生产库暂无 `GuidePage`/`ProjectPage` 实例，该两类已在隔离测试库 `65/65` 回归覆盖；手动滚到面板顶边贴近 Wagtail 顶栏时，Wagtail 自带浮动 `全部收起` 仍会停留在右上角，属原生布局行为）；
 - [ ] 补测 Draftail/Vditor 复杂正文编辑实时快照与生产环境后续出现 `GuidePage`/`ProjectPage` 后的实页点测；

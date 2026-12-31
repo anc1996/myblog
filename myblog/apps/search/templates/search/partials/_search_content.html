@@ -77,7 +77,7 @@
                     <div class="search-result-content">
                     <div class="search-result-head">
                         <h3 class="search-result-title">
-                            <a href="{{ item.url }}">{{ item.title }}</a>
+                            <a href="{{ item.url }}">{% if item.title_html %}{{ item.title_html }}{% else %}{{ item.title }}{% endif %}</a>
                         </h3>
                         <div class="search-result-badges">
                             <span class="search-type-pill">{{ entry.type_label }}</span>
@@ -111,7 +111,7 @@
                             {% endfor %}
                         </p>
                     {% elif item.summary %}
-                        <p class="search-result-snippet">{{ item.summary }}</p>
+                        <p class="search-result-snippet">{% if item.summary_html %}{{ item.summary_html }}{% else %}{{ item.summary }}{% endif %}</p>
                     {% endif %}
                     {% if entry.tag_links %}
                         <div class="search-item-tags">

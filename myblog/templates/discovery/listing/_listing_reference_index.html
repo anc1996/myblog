@@ -16,7 +16,7 @@
           {% if view_model.show_type_badge and item.type_label %}
             <span class="listing-meta-chip listing-type-badge">{{ item.type_label }}</span>
           {% endif %}
-          <a href="{{ item.url }}" class="ref-item-title">{{ item.title }}</a>
+          <a href="{{ item.url }}" class="ref-item-title">{% if item.title_html %}{{ item.title_html }}{% else %}{{ item.title }}{% endif %}</a>
         </div>
 
         {% if item.highlights %}
