@@ -703,7 +703,7 @@
             while ((node = walker.nextNode())) {
                 if (!node.nodeValue) continue;
                 var p = node.parentElement;
-                if (p && p.closest("code, pre, script, style, textarea, .language-math, .katex")) continue;
+                if (p && p.closest("code, pre, script, style, textarea, .language-math, .katex, .cb-math, mjx-container")) continue;
                 if (
                     node.nodeValue.indexOf("`") !== -1 ||
                     node.nodeValue.indexOf("![") !== -1
@@ -794,40 +794,78 @@
     }
 
     function transformTableMath(table, doc) {
-        var walker = doc.createTreeWalker(table, NodeFilter.SHOW_TEXT);
+        var activeDoc = doc || getActiveDocument();
+        if (!activeDoc || !table || typeof activeDoc.createTreeWalker !== "function") return;
+        var showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
+        var walker = activeDoc.createTreeWalker(table, showText);
         var textNodes = [];
         var node;
         while ((node = walker.nextNode())) {
-            if (!node.nodeValue || node.nodeValue.indexOf("$") === -1) continue;
+            var rawVal = node.nodeValue || "";
+            if (rawVal.indexOf("$") === -1 && rawVal.indexOf("\\(") === -1 && rawVal.indexOf("\\[") === -1) continue;
             var p = node.parentElement;
-            if (p && p.closest("code, pre, script, style, textarea, .language-math, .katex")) continue;
+            if (p && p.closest("code, pre, script, style, textarea, .language-math, .katex, .cb-math, mjx-container")) continue;
             textNodes.push(node);
         }
         textNodes.forEach(function (textNode) {
             var text = textNode.nodeValue;
-            var combined = /\$\$([\s\S]+?)\$\$|(?<!\\)\$(?!\$)([^$\n]+?)(?<!\\)\$/g;
-            var frag = doc.createDocumentFragment();
+            var combined = /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|(?<!\\)\\\[([\s\S]+?)(?<!\\)\\\]|(?<!\\)\\\(([^\n]+?)(?<!\\)\\\)|(?<![\\$])\$(?!\$)(?!\s)([^$\n]+?)(?<!\s)(?<!\\)\$(?![$0-9])/g;
+            var frag = activeDoc.createDocumentFragment();
             var lastIndex = 0;
             var match;
             var changed = false;
             while ((match = combined.exec(text)) !== null) {
+                var isBlock = match[1] !== undefined || match[2] !== undefined;
+                var tex = (match[1] || match[2] || match[3] || match[4] || "").trim();
+                if (!tex) continue;
                 changed = true;
                 if (match.index > lastIndex) {
-                    frag.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
+                    frag.appendChild(activeDoc.createTextNode(text.slice(lastIndex, match.index)));
                 }
-                var tex = (match[1] !== undefined ? match[1] : match[2] || "").trim();
-                var span = doc.createElement("span");
-                span.className = "language-math";
-                span.textContent = tex;
-                frag.appendChild(span);
+                var mathEl = activeDoc.createElement(isBlock ? "div" : "span");
+                mathEl.className = "language-math";
+                if (isBlock) mathEl.setAttribute("data-type", "math-block");
+                mathEl.textContent = tex;
+                frag.appendChild(mathEl);
                 lastIndex = combined.lastIndex;
             }
             if (!changed) return;
             if (lastIndex < text.length) {
-                frag.appendChild(doc.createTextNode(text.slice(lastIndex)));
+                frag.appendChild(activeDoc.createTextNode(text.slice(lastIndex)));
             }
             textNode.replaceWith(frag);
         });
+    }
+
+    // 在 preview.transform 阶段将 .language-math（含 pre > code 与表格）直接转为 .cb-math[data-tex]
+    // 并移除 .language-math，避免 Vditor 自带 KaTeX 抢跑，统一交给公共 renderContentMath（KaTeX + MathJax4）。
+    function transformPreviewMathNodes(root, doc) {
+        var activeDoc = doc || getActiveDocument();
+        if (!root || !activeDoc || typeof root.querySelectorAll !== "function") return 0;
+        var count = 0;
+        Array.from(root.querySelectorAll(".language-math")).forEach(function (node) {
+            if (!node.parentNode || (node.closest && node.closest(".cb-math"))) return;
+            var isPreCode = node.tagName === "CODE" && node.parentElement && node.parentElement.tagName === "PRE";
+            var target = (isPreCode && node.parentElement.textContent.trim() === node.textContent.trim()
+                && (!node.parentElement.children || node.parentElement.children.length === 1))
+                ? node.parentElement
+                : node;
+            if (!target.parentNode) return;
+            var tex = (node.textContent || "").replace(/\u00a0/g, " ").trim();
+            if (!tex) {
+                if (node.classList) node.classList.remove("language-math");
+                return;
+            }
+            var isBlock = node.tagName === "DIV" || isPreCode || node.getAttribute("data-type") === "math-block";
+            var host = activeDoc.createElement(isBlock ? "div" : "span");
+            host.className = isBlock ? "cb-math cb-math-block" : "cb-math cb-math-inline";
+            host.setAttribute("data-cb-math", isBlock ? "display" : "inline");
+            host.setAttribute("data-tex", tex);
+            host.textContent = isBlock ? ("$$" + tex + "$$") : ("$" + tex + "$");
+            target.replaceWith(host);
+            count += 1;
+        });
+        return count;
     }
 
     function transformVditorPreviewHtml(htmlStr, svgCache) {
@@ -940,6 +978,9 @@
             wrap.appendChild(table);
         });
 
+        // 1a. 统一将预览区所有 .language-math（含 pre > code 与表格内公式）转为 .cb-math[data-tex]
+        transformPreviewMathNodes(tpl.content, document);
+
         // 1b. 对所有预览图片应用 `alt|尺寸` 语法（如 |320, |50%, |sm|center）
         tpl.content.querySelectorAll("img").forEach(applyImageSizingToElement);
 
@@ -1042,6 +1083,7 @@
             this.ready = false;
             this.pendingValue = this.input.value || "";
             this._mermaidSvgCache = new Map();
+            this.mathTimer = null;
             this._activeImgContext = null;
             this._imgToolbarEl = null;
             this._chooserOpening = false;
@@ -1175,6 +1217,7 @@
                 }
                 if (self.currentMode === "sv") {
                     self._scheduleMermaidPreview();
+                    self._schedulePreviewMath();
                 }
             }, 0);
             return decision;
@@ -1222,6 +1265,7 @@
                     this._setStatus(reasonMessage, "warning");
                 }
                 this._scheduleMermaidPreview();
+                this._schedulePreviewMath();
                 return true;
             }
             return false;
@@ -1756,6 +1800,9 @@
                         },
                         transform: function (htmlStr) {
                             return transformVditorPreviewHtml(htmlStr, self._mermaidSvgCache);
+                        },
+                        parse: function () {
+                            self._schedulePreviewMath();
                         }
                     },
                     upload: {
@@ -1788,6 +1835,7 @@
                         self._initImageSizeToolbar();
                         self._observePreviewAndLayout();
                         self._scheduleMermaidPreview();
+                        self._schedulePreviewMath();
                     }
                 });
                 this._clearNonFullscreenInlineHeight();
@@ -1887,6 +1935,7 @@
 
             var previewObserver = new win.MutationObserver(function () {
                 self._scheduleMermaidPreview();
+                self._schedulePreviewMath();
                 self._updateFullscreenBounds();
             });
             previewObserver.observe(this.editorEl, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
@@ -1925,6 +1974,10 @@
                     previewObserver.disconnect();
                     themeObserver.disconnect();
                     if (layoutObserver) layoutObserver.disconnect();
+                    if (self.mathTimer) {
+                        clearTimeout(self.mathTimer);
+                        self.mathTimer = null;
+                    }
                     syncBodyFullscreenLock();
                     return;
                 }
@@ -1994,6 +2047,43 @@
             this.mermaidTimer = setTimeout(function () {
                 self._renderMermaidHosts();
             }, 180);
+        }
+
+        _schedulePreviewMath() {
+            var self = this;
+            if (this.mathTimer) clearTimeout(this.mathTimer);
+            this.mathTimer = setTimeout(function () {
+                self.mathTimer = null;
+                self._renderPreviewMath();
+            }, 60);
+        }
+
+        _renderPreviewMath() {
+            var win = getActiveWindow();
+            if (!this.editorEl || !win || typeof win.renderContentMath !== "function") return 0;
+            if (this.root && this.root.isConnected === false) return 0;
+            var previewRoot = this.editorEl.querySelector(".vditor-preview .vditor-reset") ||
+                this.editorEl.querySelector(".vditor-preview");
+            if (!previewRoot || typeof previewRoot.querySelectorAll !== "function") return 0;
+
+            var pending = Array.from(previewRoot.querySelectorAll(".cb-math[data-tex]")).filter(function (node) {
+                return (
+                    !node.getAttribute("data-math-rendered") &&
+                    !node.getAttribute("data-cb-math-dispatched") &&
+                    (!node.closest || !node.closest(".vditor-sv, .vditor-ir, .vditor-wysiwyg"))
+                );
+            });
+            if (pending.length === 0) return 0;
+
+            pending.forEach(function (node) {
+                node.setAttribute("data-cb-math-dispatched", "1");
+            });
+            try {
+                win.renderContentMath(previewRoot);
+            } catch (err) {
+                console.warn("Vditor preview math render error:", err);
+            }
+            return pending.length;
         }
 
         _renderMermaidHosts() {
@@ -2519,6 +2609,8 @@
         normalizeSemanticColorClass: normalizeSemanticColorClass,
         stripSemanticColorWrapper: stripSemanticColorWrapper,
         wrapSemanticColor: wrapSemanticColor,
+        transformTableMath: transformTableMath,
+        transformPreviewMathNodes: transformPreviewMathNodes,
         BoundVditorMarkdownWidget: BoundVditorMarkdownWidget,
         VditorMarkdownWidgetAdapter: VditorMarkdownWidgetAdapter
     };

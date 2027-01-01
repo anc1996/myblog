@@ -31,6 +31,52 @@ def _make_fake_tgz(dest: Path, files: dict[str, bytes]) -> tuple[str, str]:
 
 
 class VendorSyncTests(unittest.TestCase):
+    def test_selective_sync_and_check_leave_other_package_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vendor = root / "vendor"
+            existing = vendor / "other" / "bundle.js"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"existing bundle")
+
+            sha512, sha1 = _make_fake_tgz(
+                root / "selected-1.0.0.tgz", {"package/bundle.js": b"selected bundle"}
+            )
+            spec = {
+                "version": "1.0.0",
+                "registry_url": "https://registry.npmjs.org/selected/-/selected-1.0.0.tgz",
+                "integrity_sha512": sha512,
+                "shasum_sha1": sha1,
+                "extract": [{"src": "package/bundle.js", "dest": "bundle.js"}],
+            }
+            lock_file = root / "vendor.lock.json"
+            lock_file.write_text(
+                json.dumps({
+                    "target_root": str(vendor),
+                    "packages": {
+                        "other": {**spec, "registry_url": "not a download URL"},
+                        "selected": spec,
+                    },
+                }),
+                encoding="utf-8",
+            )
+            args = ["--lock-file", str(lock_file)]
+            selection = ["--package", "selected"]
+
+            with self.assertRaisesRegex(ValueError, "unknown"):
+                sync_vendor_assets.main([
+                    *args, "sync", *selection, "--package", "unknown", "--cache-dir", str(root),
+                ])
+            self.assertFalse((vendor / "selected").exists())
+
+            self.assertEqual(sync_vendor_assets.main([
+                *args, "sync", *selection, "--cache-dir", str(root),
+            ]), 0)
+            self.assertEqual((vendor / "selected" / "bundle.js").read_bytes(), b"selected bundle")
+            self.assertEqual(existing.read_bytes(), b"existing bundle")
+            self.assertEqual(sync_vendor_assets.main([*args, "check", *selection]), 0)
+            self.assertEqual(sync_vendor_assets.main([*args, "check"]), 1)
+
     def test_videojs_entry_in_vendor_lock(self):
         lock = sync_vendor_assets.load_lock(sync_vendor_assets.DEFAULT_LOCK_FILE)
         packages = lock.get("packages", {})

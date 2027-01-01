@@ -1839,6 +1839,11 @@ html.w-theme-dark .Draftail-Toolbar {
     font-weight: 600;
 }
 
+/* Vditor 默认给奇数行铺浅色底，深色后台的文字和 SVG 会看不清。 */
+.cb-vditor-editor .vditor-preview .vditor-reset table tbody tr:nth-child(odd) {
+    background-color: var(--w-color-surface-page, transparent);
+}
+
 .cb-vditor-editor .vditor-reset table tbody tr:nth-child(even),
 .cb-vditor-editor .vditor-ir .vditor-reset table tbody tr:nth-child(even),
 .cb-vditor-editor .vditor-preview .vditor-reset table tbody tr:nth-child(even) {

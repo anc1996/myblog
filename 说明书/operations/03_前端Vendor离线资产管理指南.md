@@ -14,18 +14,20 @@
 |---|---|---|
 | `myblog/static/vendor.lock.json` | **提交** | 第三方库版本锁文件，记录包名、`npm_package` 映射、版本、官方 npm 下载地址、SHA-512/SHA-1 校验值与精确提取路径 |
 | `scripts/sync_vendor_assets.py` | **提交** | 同步、校验与升级脚本（纯 Python 实现，自带路径穿越防护和压缩包校验） |
-| `myblog/static/vendor/` | **不提交（已忽略）** | 实际运行时的第三方静态产物目录（包含下方锁定的全部 14 个包目录，以及自动生成的 `UPSTREAM.md`、`.vendor-manifest.json`） |
+| `myblog/static/vendor/` | **不提交（已忽略）** | 各包的运行时文件和自动生成的 `UPSTREAM.md`、`.vendor-manifest.json` |
 | `myblog/templates/includes/_ui_assets_css.html`<br>`myblog/templates/includes/_ui_assets_js.html` | **提交** | 全站基础 UI 资产引入片段（`htmx`、`tomselect`、`flatpickr`、`splide`、`alpinejs` 与 `ui-components.js`），由 `base.html` 统一加载 |
 | `myblog/static/js/ui-components.js` | **提交** | 全站公共 UI 统一桥接器（`MyblogUI`），负责三态昼夜主题联动、Tom Select、Flatpickr、Splide 挂载及 HTMX CSRF/局部刷新重挂 |
 | `myblog/apps/content_blocks/static/content_blocks/` | **提交** | 我们自己编写的公共积木交互层（`stage-viewer.js`、`mermaid-renderer.js`、`mermaid-block.js`、`math-render.js`、`code-highlighting.js`、`code-copy.js`、`code-runner-engine.js`、`code-runner-ui.js`、`admin-code-runner.js`、`media-player.js`、`admin-vditor-markdown.js`、`admin-media-split.js`、`admin-mermaid-split.js`、`admin-table-split.js`、`content-images.js`、`embed-render.js`、`table-block.js` 及对应 CSS），负责对接调用 `vendor/` |
 | `myblog/apps/content_blocks/templates/content_blocks/includes/` | **提交** | 正文积木资源引入片段（`_block_assets_css.html`、`_block_assets_js.html`），供 `BlogPage`、`GuidePage`、`ProjectPage` 统一复用 |
 
-### 当前已锁定的 14 个公共 Vendor 包（以 `myblog/static/vendor.lock.json` 为准）
+### 当前已锁定的公共 Vendor 包（以 `myblog/static/vendor.lock.json` 为准）
 
 | 本地键名 (`vendor/<键名>/`) | 真实 npm 包名 (`npm_package`) | 锁定版本 | 主要用途与对接入口 |
 |---|---|---|---|
 | `mermaid` | `mermaid` | `11.17.2` | 流程图安全渲染（`mermaid-renderer.js`、`mermaid-block.js`、`admin-mermaid-split.js`） |
 | `katex` | `katex` | `0.19.1` | LaTeX 数学公式与字体（`math-render.js`、`_block_assets_css.html`） |
+| `mathjax` | `mathjax` | `4.1.3` | KaTeX 解析失败时使用的 TeX、SVG 和安全模块 |
+| `mathjax-newcm` | `@mathjax/mathjax-newcm-font` | `4.1.3` | SVG 字形及 `svg/dynamic/` 分片，与 MathJax 配套更新 |
 | `highlightjs` | `@highlightjs/cdn-assets` | `11.12.0` | 前台代码按需语言高亮与后台代码分栏预览（`code-highlighting.js`、`widgets.py`） |
 | `vditor` | `vditor` | `3.11.2` | Wagtail 后台 Markdown 分栏编辑器（`admin-vditor-markdown.js`、`widgets.py`） |
 | `videojs` | `@videojs/cdn` | `10.5.0` | 前台与后台分栏站内音视频播放器增强（`media-player.js`、`_block_assets_js.html`） |
@@ -42,6 +44,8 @@
 ---
 
 ## 三、 新环境拉取代码后怎么恢复（日常使用）
+
+已有环境只补公式兼容模块时，在下面的 `sync` 和 `check` 命令末尾都加 `--package mathjax --package mathjax-newcm`。两个目录须一起发布，保留原文件名和子目录，不能只复制 `startup.js`。验收时用普通公式确认没有请求 MathJax，再用 `$\bbox[4px]{\boxed{x+1}}$` 确认能生成 SVG，且字形请求不走外网。
 
 在项目根目录（WSL2 `/mnt/f/openclaw/workspace/wagtail/myblog`）执行：
 

@@ -24,6 +24,7 @@ from content_blocks.blocks.media import CustomAudioBlock, CustomVideoBlock
 from content_blocks.blocks.mermaid import CustomMermaidBlock
 from content_blocks.blocks.table import CustomTableBlock
 from content_blocks.widgets import (
+    CB_ADMIN_ASSET_VERSION,
     InteractiveHTMLSplitWidget,
     MermaidSplitWidget,
     TableJsonSplitWidget,
@@ -301,6 +302,23 @@ class AdminSplitEditorsTests(TestCase):
         self.assertIn("body.cb-vditor-fullscreen-active", css)
 
 
+class MathPreviewMediaTests(SimpleTestCase):
+    def test_markdown_and_table_share_one_lazy_renderer(self):
+        markdown = VditorMarkdownWidget().media
+        table = TableJsonSplitWidget().media
+        for bundle in (markdown, table, markdown + table):
+            with self.subTest(bundle=str(bundle)):
+                html = str(bundle)
+                for path in ("content_blocks/js/math-render.js", "content_blocks/css/math.css",
+                             "vendor/katex/katex.min.css"):
+                    self.assertEqual(html.count(path), 1)
+                self.assertNotIn("mathjax/startup.js", html)
+                self.assertEqual(html.count('data-katex-url="'), 1)
+                self.assertIn("vendor/katex/katex.min.js", html.split('data-katex-url="')[1].split('"')[0])
+                self.assertNotRegex(html, r'<script src="[^"]*katex/katex\.min\.js')
+        self.assertLess(str(markdown).index("math-render.js"), str(markdown).index("admin-vditor-markdown.js"))
+
+
 class InteractiveHTMLWidgetTests(SimpleTestCase):
     def test_widget_attrs_and_telepath_media(self):
         block = interactive_html.CustomInteractiveHTMLBlock()
@@ -323,7 +341,7 @@ class InteractiveHTMLWidgetTests(SimpleTestCase):
             "content_blocks/js/admin-interactive-html-split.js",
         ):
             self.assertIn(path, media)
-        self.assertIn("v=20261218.1", media)
+            self.assertIn(f"v={CB_ADMIN_ASSET_VERSION}", media.split(path, 1)[1].split('"', 1)[0])
 
 
 @override_settings(

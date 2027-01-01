@@ -9,6 +9,7 @@
 常用命令：
   python scripts/sync_vendor_assets.py check
   python scripts/sync_vendor_assets.py sync
+  python scripts/sync_vendor_assets.py sync --package mathjax --package mathjax-newcm --cache-dir /tmp/pkg-inspect
   python scripts/sync_vendor_assets.py sync --cache-dir /tmp/pkg-inspect --force
   python scripts/sync_vendor_assets.py upgrade mermaid 11.17.2 --dry-run
 """
@@ -192,11 +193,22 @@ def _fix_vditor_markmap_katex_fonts(pkg_root: Path) -> bool:
     return True
 
 
-def cmd_check(lock_path: Path) -> int:
+def _select_packages(
+    packages: dict[str, Any], names: list[str] | None
+) -> dict[str, Any]:
+    if not names:
+        return packages
+    unknown = sorted(set(names) - packages.keys())
+    if unknown:
+        raise ValueError(f"vendor.lock.json 未登记包: {', '.join(unknown)}")
+    return {name: packages[name] for name in names}
+
+
+def cmd_check(lock_path: Path, *, package_names: list[str] | None = None) -> int:
     lock = load_lock(lock_path)
     target_root = REPO_ROOT / lock["target_root"]
     all_ok = True
-    for pkg_name, spec in lock["packages"].items():
+    for pkg_name, spec in _select_packages(lock["packages"], package_names).items():
         pkg_dir = target_root / pkg_name
         ok, reason = package_is_current(pkg_dir, spec)
         status = "OK" if ok else f"FAIL ({reason})"
@@ -331,10 +343,11 @@ def cmd_sync(
     force: bool,
     dry_run: bool,
     cache_dir: Path | None,
+    package_names: list[str] | None = None,
 ) -> int:
     lock = load_lock(lock_path)
     target_root = REPO_ROOT / lock["target_root"]
-    for pkg_name, spec in lock["packages"].items():
+    for pkg_name, spec in _select_packages(lock["packages"], package_names).items():
         sync_one_package(
             pkg_name,
             spec,
@@ -406,9 +419,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command")
 
-    subparsers.add_parser("check", help="校验本地 vendor 目录是否与 vendor.lock.json 一致")
+    check_p = subparsers.add_parser("check", help="校验本地 vendor 目录是否与 vendor.lock.json 一致")
 
     sync_p = subparsers.add_parser("sync", help="按 vendor.lock.json 下载/恢复并校验第三方静态文件")
+    for subparser in (check_p, sync_p):
+        subparser.add_argument(
+            "--package", dest="package_names", action="append",
+            help="只处理指定的锁文件包名（可重复指定；省略时处理全部包）",
+        )
     sync_p.add_argument("--force", action="store_true", help="即使版本一致也强制重新提取")
     sync_p.add_argument("--dry-run", action="store_true", help="仅预览将同步的目录，不写入文件")
     sync_p.add_argument("--cache-dir", type=Path, default=None, help="优先从指定本地目录读取 .tgz 离线包")
@@ -428,13 +446,14 @@ def main(argv: list[str] | None = None) -> int:
     cmd = args.command or "sync"
 
     if cmd == "check":
-        return cmd_check(args.lock_file)
+        return cmd_check(args.lock_file, package_names=args.package_names)
     if cmd == "sync":
         return cmd_sync(
             args.lock_file,
             force=args.force,
             dry_run=args.dry_run,
             cache_dir=args.cache_dir,
+            package_names=args.package_names,
         )
     if cmd == "upgrade":
         return cmd_upgrade(

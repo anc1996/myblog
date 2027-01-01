@@ -12,13 +12,21 @@ from django.urls import reverse
 from wagtail.admin.staticfiles import versioned_static
 
 
-CB_ADMIN_ASSET_VERSION = "20261230.1"
+CB_ADMIN_ASSET_VERSION = "20270101.1"
 
 
 def cb_admin_static(path: str) -> str:
     url = versioned_static(path)
     sep = "&" if "?" in url else "?"
     return f"{url}{sep}v={CB_ADMIN_ASSET_VERSION}"
+
+
+def math_renderer_script():
+    # 仅传入静态资源地址，不在无公式的编辑页预加载 KaTeX。
+    return forms.Script(
+        cb_admin_static("content_blocks/js/math-render.js"),
+        **{"data-katex-url": versioned_static("vendor/katex/katex.min.js")},
+    )
 
 
 class VditorMarkdownWidget(forms.Textarea):
@@ -52,7 +60,9 @@ class VditorMarkdownWidget(forms.Textarea):
                     versioned_static("vendor/vditor/dist/index.css"),
                     versioned_static("css/themes/tokens.css"),
                     versioned_static("css/content-body.css"),
+                    versioned_static("vendor/katex/katex.min.css"),
                     cb_admin_static("content_blocks/css/table.css"),
+                    cb_admin_static("content_blocks/css/math.css"),
                     cb_admin_static("content_blocks/css/content-images.css"),
                     cb_admin_static("content_blocks/css/admin-split-editors.css"),
                 )
@@ -63,6 +73,7 @@ class VditorMarkdownWidget(forms.Textarea):
                 versioned_static("wagtaildocs/js/document-chooser-modal.js"),
                 cb_admin_static("content_blocks/js/admin-upload-coordinator.js"),
                 cb_admin_static("content_blocks/js/mermaid-renderer.js"),
+                math_renderer_script(),
                 cb_admin_static("content_blocks/js/admin-vditor-markdown.js"),
             ),
         )
@@ -150,7 +161,7 @@ class TableJsonSplitWidget(forms.Textarea):
                 )
             },
             js=(
-                cb_admin_static("content_blocks/js/math-render.js"),
+                math_renderer_script(),
                 cb_admin_static("content_blocks/js/code-highlighting.js"),
                 cb_admin_static("content_blocks/js/admin-table-split.js"),
             ),

@@ -1090,3 +1090,118 @@ test("Vditor non-fullscreen adaptive height: clears inline 460px on init and ful
         h.cleanup();
     }
 });
+
+test("transformPreviewMathNodes & transformTableMath: convert .language-math (inline/block/pre-code/table) to .cb-math[data-tex] and drop .language-math", () => {
+    const makeNode = (tag, text = "", extra = {}) => {
+        const node = createMockElement(tag, { textContent: text, attrs: extra.attrs });
+        node.parentNode = null;
+        node.className = extra.className || "";
+        node.replaceWith = (next) => {
+            const p = node.parentNode;
+            const idx = p.children.indexOf(node);
+            if (idx !== -1) p.children.splice(idx, 1, next);
+            next.parentNode = p;
+            next.parentElement = p;
+            node.parentNode = null;
+        };
+        return node;
+    };
+    const doc = {
+        createElement: (tag) => makeNode(tag),
+        createTextNode: (v) => ({ nodeType: 3, nodeValue: String(v) }),
+        createDocumentFragment: () => ({ children: [], appendChild(c) { this.children.push(c); return c; } }),
+        createTreeWalker: (tbl) => {
+            let i = 0;
+            return { nextNode: () => (i < tbl._texts.length ? tbl._texts[i++] : null) };
+        }
+    };
+
+    // 1. 表格公式解析：行内 span、块级 div、跳过货币与 code
+    const td = makeNode("td");
+    const textMath = { nodeValue: "$E=mc^2$ 与 $$\\bbox[yellow]{x}$$ 和 $100 - $200", parentElement: td, replaceWith(frag) { this.out = frag.children; } };
+    const codeEl = makeNode("code");
+    codeEl.closest = (s) => (s.includes("code") ? codeEl : null);
+    const textCode = { nodeValue: "$skip$", parentElement: codeEl, replaceWith() { throw new Error("code must be skipped"); } };
+    vditorHelpers.transformTableMath({ _texts: [textMath, textCode] }, doc);
+    const tblNodes = textMath.out.filter((n) => n.tagName);
+    assert.equal(tblNodes.length, 2);
+    assert.equal(tblNodes[0].tagName, "SPAN");
+    assert.equal(tblNodes[0].textContent, "E=mc^2");
+    assert.equal(tblNodes[1].tagName, "DIV");
+    assert.equal(tblNodes[1].getAttribute("data-type"), "math-block");
+    assert.equal(tblNodes[1].textContent, "\\bbox[yellow]{x}");
+
+    // 2. preview.transform 节点转换：覆盖行内、块级、pre > code、表格块级与空节点
+    const root = makeNode("div");
+    const attach = (p, c) => { p.appendChild(c); c.parentNode = p; return c; };
+    const inlineEl = attach(root, makeNode("span", "a+b", { className: "language-math" }));
+    const blockEl = attach(root, makeNode("div", "\\begin{eqnarray}a&=&b\\end{eqnarray}", { className: "language-math" }));
+    const preEl = attach(root, makeNode("pre"));
+    const codeMath = attach(preEl, makeNode("code", "\\bbox[5px]{y}\u00a0", { className: "language-math" }));
+    preEl.textContent = codeMath.textContent; // 轻量 DOM 不会自动汇总子节点文本。
+    const tblBlock = attach(root, tblNodes[1]);
+    const emptyEl = attach(root, makeNode("span", "   ", { className: "language-math" }));
+    emptyEl.classList.add("language-math");
+    root._selectorAll[".language-math"] = [inlineEl, blockEl, codeMath, tblBlock, emptyEl];
+
+    assert.equal(vditorHelpers.transformPreviewMathNodes(root, doc), 4);
+    assert.equal(emptyEl.classList.contains("language-math"), false);
+    const converted = root.children.filter((n) => n.className.includes("cb-math"));
+    assert.equal(converted.length, 4);
+    assert.equal(converted[0].className, "cb-math cb-math-inline");
+    assert.equal(converted[0].getAttribute("data-tex"), "a+b");
+    assert.equal(converted[1].className, "cb-math cb-math-block");
+    assert.equal(converted[1].getAttribute("data-tex"), "\\begin{eqnarray}a&=&b\\end{eqnarray}");
+    assert.equal(converted[2].tagName, "DIV");
+    assert.equal(converted[2].className, "cb-math cb-math-block");
+    assert.equal(converted[2].getAttribute("data-tex"), "\\bbox[5px]{y}");
+    assert.equal(converted[3].className, "cb-math cb-math-block");
+    assert.equal(converted[3].getAttribute("data-tex"), "\\bbox[yellow]{x}");
+    assert.equal(converted.every((n) => !n.className.includes("language-math")), true);
+    const mixed = attach(root, makeNode("pre", "说明 x"));
+    const code = attach(mixed, makeNode("code", "x", { className: "language-math" }));
+    root._selectorAll[".language-math"] = [code];
+    vditorHelpers.transformPreviewMathNodes(root, doc);
+    assert.ok(root.children.includes(mixed), "保留含其他文字的 pre 容器");
+});
+
+test("BoundVditorMarkdownWidget._renderPreviewMath: dispatches previewRoot once, deduplicates nodes, and never touches editable source", () => {
+    const md = "正文 $E=mc^2$ 与 $$\\bbox[yellow]{x}$$";
+    const h = setupWidgetHarness({ initialMarkdown: md, preferredMode: "sv" });
+    try {
+        const previewReset = createMockElement("div");
+        const cb1 = createMockElement("span", { attrs: { "data-tex": "E=mc^2" } });
+        const cb2 = createMockElement("div", { attrs: { "data-tex": "\\bbox[yellow]{x}" } });
+        const svNode = createMockElement("span", { attrs: { "data-tex": "in_sv" }, closestMap: { ".vditor-sv, .vditor-ir, .vditor-wysiwyg": {} } });
+        previewReset._selectorAll[".cb-math[data-tex]"] = [cb1, cb2, svNode];
+        h.editorEl._selectors[".vditor-preview .vditor-reset"] = previewReset;
+
+        const calls = [];
+        globalThis.window.renderContentMath = (target) => {
+            calls.push(target);
+            cb1.setAttribute("data-math-rendered", "true");
+            cb2.setAttribute("data-math-rendered", "true");
+        };
+
+        assert.equal(typeof h.capturedOptions.preview.parse, "function");
+        assert.equal(h.widget._renderPreviewMath(), 2);
+        assert.deepEqual(calls, [previewReset]);
+        assert.equal(cb1.getAttribute("data-cb-math-dispatched"), "1");
+        assert.equal(cb2.getAttribute("data-cb-math-dispatched"), "1");
+        assert.equal(svNode.getAttribute("data-cb-math-dispatched"), null);
+
+        // 再次触发（如 MutationObserver 回写）严格去重不死循环，编辑源不变
+        assert.equal(h.widget._renderPreviewMath(), 0);
+        assert.equal(calls.length, 1);
+        assert.equal(h.textarea.value, md);
+        assert.equal(h.widget.getValue(), md);
+
+        // 预览刷新出现新节点后重新派发一次
+        const cb3 = createMockElement("div", { attrs: { "data-tex": "\\begin{multline}a\\\\b\\end{multline}" } });
+        previewReset._selectorAll[".cb-math[data-tex]"] = [cb3];
+        assert.equal(h.widget._renderPreviewMath(), 1);
+        assert.equal(calls.length, 2);
+    } finally {
+        h.cleanup();
+    }
+});

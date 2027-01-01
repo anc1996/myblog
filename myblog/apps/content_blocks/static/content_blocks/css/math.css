@@ -1,5 +1,6 @@
 /* ==========================================================================
    LaTeX 数学公式容器样式 (math.css)
+   兼容 KaTeX 主渲染、MathJax 4 SVG 逐式回退与失败保留源码
    ========================================================================== */
 
 .cb-math-block {
@@ -23,8 +24,12 @@
 
 .cb-math-inline {
     display: inline-block;
+    max-width: 100%;
     vertical-align: middle;
-    padding: 0 2px;
+    padding: 0.1em 2px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
 }
 
 /* KaTeX 渲染优化与防撑破 */
@@ -37,4 +42,49 @@
 
 .katex {
     font-size: 1.05em;
+}
+
+/* MathJax 4 SVG 回退：统一块级间距、深浅前景色自适应与窄屏横向滚动 */
+.cb-math mjx-container[jax="SVG"] {
+    display: inline-block;
+    max-width: 100%;
+    color: inherit;
+}
+
+.cb-math mjx-container[jax="SVG"][display="true"] {
+    display: block;
+    margin: 0.5em 0;
+    padding: 2px 0;
+    text-align: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+}
+
+.cb-math-inline mjx-container[jax="SVG"] {
+    margin: 0;
+    vertical-align: middle;
+}
+
+.cb-math mjx-container[jax="SVG"] svg {
+    max-width: none;
+    color: inherit;
+    vertical-align: middle;
+}
+
+/* 双引擎解析失败时的保留源码样式（全令牌驱动，零裸色值） */
+.cb-math-source-fallback {
+    display: inline-block;
+    max-width: 100%;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm, 6px);
+    background-color: var(--code-bg, transparent);
+    border: 1px solid var(--color-danger-border, var(--code-border, currentColor));
+    color: var(--code-text, inherit);
+    font-family: var(--font-mono, monospace);
+    font-size: var(--text-sm, 0.875em);
+    line-height: 1.5;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }

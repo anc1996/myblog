@@ -11,6 +11,23 @@ def render_math_markdown(source):
 
 
 class MarkdownMathRenderingTests(unittest.TestCase):
+    def test_extended_tex_reaches_shared_renderer_without_enabling_guest_math(self):
+        from comments.sanitizer import sanitize_comment_html
+        from content_blocks.blocks.markdown import CustomMarkdownBlock
+        from content_blocks.blocks.table import CustomTableBlock
+
+        tex = r"\bbox[4px]{\boxed{E=mc^2}}"
+        source = f"${tex}$"
+        for html in (
+            CustomMarkdownBlock().render_clean(source).html,
+            CustomMarkdownBlock().render_clean(f"$$\n{tex}\n$$").html,
+            CustomTableBlock().render_clean({"table_data": {"rows": [["公式"], [source]]}}).html,
+            sanitize_comment_html(source, allow_rich_embeds=True),
+        ):
+            self.assertEqual(html.count(f'data-tex="{tex}"'), 1)
+            self.assertNotIn("<svg", html)
+        self.assertNotIn("data-tex=", sanitize_comment_html(source, allow_rich_embeds=False))
+
     def test_fenced_and_indented_code_keeps_dollars(self):
         sql_cases = (
             "~~~sql\nDELIMITER $$\nSELECT 1$$\n~~~",
