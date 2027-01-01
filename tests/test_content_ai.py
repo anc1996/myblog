@@ -2696,6 +2696,17 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         page.refresh_from_db()
         return page
 
+    def test_new_author_without_analytics_access_gets_no_workbench_link(self):
+        self.client.force_login(self.author_b)
+        response = self.client.get(
+            reverse("content_ai_editor_bootstrap"),
+            {"parent_id": self.blog_idx.pk, "type_key": "blog_page"},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(response.json()["supported"])
+        self.assertEqual(response.json()["analytics_operations_url"], "")
+        self.assertEqual(self.client.get(reverse("analytics_admin_operations")).status_code, 403)
+
     def test_bootstrap_phase2_payload_and_adapter_capabilities(self):
         blog_page = self._create_blog_for(self.author_a)
         guide_page = self._create_guide_for(self.superuser)
@@ -2720,6 +2731,10 @@ class ContentAIPhase2WritingAssistantTests(TestCase):
         self.assertEqual(blog_data["endpoints"]["rewrite"], reverse("content_ai_editor_rewrite"))
         self.assertEqual(blog_data["endpoints"]["structure_check"], reverse("content_ai_editor_structure_check"))
         self.assertEqual(blog_data["endpoints"]["image_annotate"], reverse("content_ai_editor_image_annotate"))
+        self.assertEqual(
+            blog_data["analytics_operations_url"],
+            reverse("analytics_admin_operations"),
+        )
 
         self.client.force_login(self.superuser)
         r_guide = self.client.get(bootstrap_url, {"page_id": guide_page.pk})

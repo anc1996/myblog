@@ -630,6 +630,36 @@ test("stale state disables all locate buttons across study and general groups an
     assert.ok(allLocateBtns.every((btn) => btn.disabled === true));
 });
 
+test("workbench quick entry renders only for a same-origin analytics operations path", () => {
+    const { doc } = createMockDom();
+
+    const section = studyCheckApi.createWorkbenchQuickEntry(
+        doc,
+        "/admin/analytics/operations/"
+    );
+    assert.ok(section);
+    assert.equal(section.getAttribute("data-cai-workbench"), "1");
+    assert.match(section.textContent, /工作台 \/ 快捷入口/);
+    assert.match(section.textContent, /打开运营总览/);
+
+    const link = section.querySelector("a");
+    assert.ok(link);
+    assert.equal(link.getAttribute("href"), "/admin/analytics/operations/");
+    assert.equal(link.getAttribute("target"), "_blank");
+    assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+
+    assert.equal(studyCheckApi.createWorkbenchQuickEntry(doc, ""), null);
+    assert.equal(studyCheckApi.createWorkbenchQuickEntry(doc, "/\\example.test/path"), null);
+    assert.equal(
+        studyCheckApi.createWorkbenchQuickEntry(doc, "https://example.test/admin/analytics/operations/"),
+        null
+    );
+    assert.equal(
+        studyCheckApi.normalizeAnalyticsOperationsUrl("//example.test/admin/analytics/operations/"),
+        ""
+    );
+});
+
 test("hygiene assertions: no innerHTML/outerHTML/insertAdjacentHTML, no hex colors, no transition: all, no emoji", () => {
     const jsSource = fs.readFileSync(JS_PATH, "utf8");
     const cssSource = fs.readFileSync(CSS_PATH, "utf8");

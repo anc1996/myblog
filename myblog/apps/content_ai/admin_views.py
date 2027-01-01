@@ -557,6 +557,14 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
         template=tpl_res.template,
     )
     vision_cfg = resolve_runtime_ai_config(site, ability_key="image_annotation")
+    # 复用现有分析菜单权限，只向有权用户暴露运营入口；前端不自行推断权限。
+    from analytics.permissions import can_view_analytics_menu
+
+    analytics_operations_url = (
+        reverse("analytics_admin_operations")
+        if can_view_analytics_menu(user)
+        else ""
+    )
 
     templates_payload = [
         {
@@ -593,6 +601,7 @@ def editor_bootstrap_view(request: HttpRequest) -> JsonResponse:
                 "structure_check": reverse("content_ai_editor_structure_check"),
                 "image_annotate": reverse("content_ai_editor_image_annotate"),
             },
+            "analytics_operations_url": analytics_operations_url,
         }
     )
 

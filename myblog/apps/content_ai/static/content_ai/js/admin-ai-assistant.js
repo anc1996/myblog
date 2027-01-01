@@ -99,6 +99,51 @@
         return svg;
     }
 
+    function normalizeAnalyticsOperationsUrl(rawUrl) {
+        var value = String(rawUrl || "").trim();
+        // Bootstrap supplies a Django-generated same-origin path. Reject
+        // absolute/protocol-relative URLs so this shortcut cannot become an
+        // open redirect if the payload is ever malformed.
+        if (!value || value.charAt(0) !== "/" || value.indexOf("//") === 0) return "";
+        if (/[\\<>"'`\s]/.test(value)) return "";
+        return value;
+    }
+
+    function createWorkbenchQuickEntry(doc, rawUrl) {
+        var url = normalizeAnalyticsOperationsUrl(rawUrl);
+        if (!url || !doc || typeof doc.createElement !== "function") return null;
+
+        var section = doc.createElement("section");
+        section.className = "cai-drawer-section cai-workbench-section";
+        section.setAttribute("data-cai-workbench", "1");
+
+        var heading = doc.createElement("div");
+        heading.className = "cai-field-label-row";
+        var title = doc.createElement("h3");
+        title.className = "cai-issue-title";
+        title.textContent = "工作台 / 快捷入口";
+        heading.appendChild(title);
+        section.appendChild(heading);
+
+        var note = doc.createElement("p");
+        note.className = "cai-note cai-note--block";
+        note.textContent = "从这里查看内容维护、审核和数据分析总览。";
+        section.appendChild(note);
+
+        var actions = doc.createElement("div");
+        actions.className = "cai-button-row";
+        var link = doc.createElement("a");
+        link.className = "button button-small button-secondary";
+        link.setAttribute("href", url);
+        link.setAttribute("target", "_blank");
+        link.setAttribute("rel", "noopener noreferrer");
+        link.setAttribute("aria-label", "打开运营总览（新标签页）");
+        link.textContent = "打开运营总览";
+        actions.appendChild(link);
+        section.appendChild(actions);
+        return section;
+    }
+
     function draftailJsonToText(rawValue) {
         if (rawValue === null || rawValue === undefined) return "";
         if (typeof rawValue !== "string") return String(rawValue);
@@ -2105,6 +2150,7 @@
         var outlineStyles = Array.isArray(bootstrapData.outline_styles) ? bootstrapData.outline_styles : [];
         var rewriteActions = Array.isArray(bootstrapData.rewrite_actions) ? bootstrapData.rewrite_actions : [];
         var endpoints = Object.assign({}, cfg.endpoints || {}, bootstrapData.endpoints || {});
+        var analyticsOperationsUrl = bootstrapData.analytics_operations_url || "";
         var generateUrl = endpoints.generate || cfg.generateUrl || "";
         var outlineUrl = endpoints.outline || cfg.outlineUrl || "";
         var rewriteUrl = endpoints.rewrite || cfg.rewriteUrl || "";
@@ -2312,6 +2358,14 @@
         }
         statusSection.appendChild(reasonEl);
         drawerBody.appendChild(statusSection);
+
+        var workbenchQuickEntry = createWorkbenchQuickEntry(
+            document,
+            analyticsOperationsUrl
+        );
+        if (workbenchQuickEntry) {
+            drawerBody.appendChild(workbenchQuickEntry);
+        }
 
         function updateStatusSectionForTab(tabKey) {
             if (tabKey === "image_annotation") {
@@ -5416,7 +5470,9 @@
             getLocateButtonLabel: getLocateButtonLabel,
             partitionStructureCheckIssues: partitionStructureCheckIssues,
             formatStructureIssueLocation: formatStructureIssueLocation,
-            createStructureCheckRenderer: createStructureCheckRenderer
+            createStructureCheckRenderer: createStructureCheckRenderer,
+            normalizeAnalyticsOperationsUrl: normalizeAnalyticsOperationsUrl,
+            createWorkbenchQuickEntry: createWorkbenchQuickEntry
         };
     }
 
